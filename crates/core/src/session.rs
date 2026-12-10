@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result};
 use futures_util::StreamExt as _;
 use matrix_sdk::event_cache::SearchBackfillStrategy;
 use matrix_sdk::{
-    Client, ClientBuilder, SessionChange,
+    Client, ClientBuilder, SessionChange, SqliteStoreConfig,
     encryption::{BackupDownloadStrategy, EncryptionSettings, recovery::RecoveryState},
     ruma::{OwnedUserId, RoomId},
     sliding_sync::VersionBuilder,
@@ -83,6 +83,25 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// The SQLite connections each store may keep open. The SDK's default is four
+/// per physical core, so 60 on a 15-core Mac, and the pool never closes one
+/// once opened: busy startup syncs filled the crypto store's pool, and each
+/// connection holds a page cache of its own. One writer and three readers is
+/// plenty for one account.
+const STORE_CONNECTIONS: usize = 4;
+
+/// The page cache of each of those connections, in bytes (the SDK's default
+/// is 2 MB). Four stores of [`STORE_CONNECTIONS`] connections cap all page
+/// caches at 16 MB, where the defaults allowed close to 500 MB.
+const STORE_PAGE_CACHE: u32 = 1_000_000;
+
+fn store_config(store_path: &Path, passphrase: &str) -> SqliteStoreConfig {
+    SqliteStoreConfig::new(store_path)
+        .passphrase(Some(passphrase))
+        .pool_max_size(STORE_CONNECTIONS)
+        .cache_size(STORE_PAGE_CACHE)
+}
+
 pub(crate) fn client_builder(store_path: &Path, passphrase: &str) -> ClientBuilder {
     use matrix_sdk::search_index::SearchIndexStoreKind;
     use matrix_sdk_base::crypto::{CollectStrategy, DecryptionSettings, TrustRequirement};
@@ -94,7 +113,7 @@ pub(crate) fn client_builder(store_path: &Path, passphrase: &str) -> ClientBuild
     Client::builder()
         .with_room_key_recipient_strategy(recipients)
         .with_decryption_settings(DecryptionSettings { sender_device_trust_requirement: sender_trust })
-        .sqlite_store(store_path, Some(passphrase))
+        .sqlite_store_with_config_and_cache_path(store_config(store_path, passphrase), None::<&Path>)
         // Message search: the index is encrypted with a key derived from the
         // store passphrase, and lives in the store folder so sign-out wipes it.
         .search_index_store(SearchIndexStoreKind::EncryptedDirectory(
