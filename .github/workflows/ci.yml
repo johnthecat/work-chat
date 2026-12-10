@@ -8,8 +8,22 @@ on:
 permissions:
   contents: read
 
+# A new push to a branch cancels the run still going for the one before, so
+# runs don't queue for runners behind work nobody needs any more.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Every build uses the `ci` profile (Cargo.toml): dependencies unoptimized
+# and no debug info. About half the time and size of the dev profile, and
+# the size counts: GitHub keeps at most 10 GB of caches per repository.
+#
+# The cache is saved even when a check fails (cache-on-failure), so a red run
+# doesn't leave the next one to build everything again. CI only checks; the
+# Release workflow never restores a cache.
+
 jobs:
-  check:
+  macos:
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -21,13 +35,30 @@ jobs:
       # (`rustup show` no longer does.)
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
       - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-      # The Linux and Windows voice and location code, on macOS: its tests
-      # need no microphone or location service. libopus builds with CMake.
-      - run: cargo clippy --locked --all-targets --features portable -- -D warnings
-      - run: cargo test --locked --features portable
+      - run: cargo clippy --locked --profile ci --all-targets -- -D warnings
+      - run: cargo test --locked --profile ci
+
+  # The Linux and Windows voice and location code, on macOS: its tests need
+  # no microphone or location service, and one plays Mac-recorded voice
+  # messages through libopus and back. A job of its own: the feature changes
+  # what much of the tree is built with, so it runs beside the main one.
+  # libopus builds with CMake.
+  macos-portable:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+      - run: cargo clippy --locked --profile ci --all-targets --features portable -- -D warnings
+      - run: cargo test --locked --profile ci --features portable
 
   # Builds and tests on the other desktops. Not yet seen passing: see
   # docs/ROADMAP.md, section 7.
@@ -52,5 +83,7 @@ jobs:
             libwebkit2gtk-4.1-dev libgtk-3-dev cmake
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+        with:
+          cache-on-failure: true
+      - run: cargo clippy --locked --profile ci --all-targets -- -D warnings
+      - run: cargo test --locked --profile ci

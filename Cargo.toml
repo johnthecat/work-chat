@@ -53,3 +53,13 @@ chrono = { version = "=0.4.45", default-features = false, features = ["clock", "
 # Dependencies (gpui, crypto) are slow unoptimized; our own code stays debuggable.
 [profile.dev.package."*"]
 opt-level = 2
+
+# CI's checks and tests (`--profile ci`): dependencies unoptimized and no
+# debug info. Tests don't need the speed, and a cold build takes a fraction
+# of the dev profile's time.
+[profile.ci]
+inherits = "dev"
+debug = false
+
+[profile.ci.package."*"]
+opt-level = 0
