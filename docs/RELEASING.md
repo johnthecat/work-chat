@@ -18,9 +18,10 @@ workflow on `main`), which a tag run then restores; pull-request builds can't
 write it. Run it on `main` shortly before tagging (caches unused for 7 days
 are dropped) and the tag builds much faster.
 
-**Try it without releasing:** Actions > Release > Run workflow, on any
+**Try it without releasing:** Actions > Release > Run workflow, on a
 branch. It builds everything and keeps the files as the run's artifacts.
 It doesn't create a release or an attestation, and it builds macOS unsigned.
+(Run on a tag, it releases: see [macOS built by hand](#macos-built-by-hand).)
 
 ## Attestations
 
@@ -138,6 +139,24 @@ only from this computer.
    Download a file or two and try them, then publish. Installed copies
    find the new version once it is published (and `latest.json` is among
    its files), within about 4 hours.
+
+### macOS built by hand
+
+When GitHub has no macOS runner to spare (the job waits, then is cancelled
+as "not acquired"), build macOS on a Mac instead:
+
+1. Cancel the tag's run, then run Release by hand on the tag with "Build
+   macOS" unticked (`gh workflow run release.yml --ref <tag> -f
+   build_macos=false`). It releases like the tag push, without macOS.
+2. On a Mac, check out the tag and run `MACOS_SIGN_IDENTITY=-
+   scripts/release-macos.sh` (or with a Developer ID, [Building
+   locally](#building-locally)).
+3. `gh release upload <tag>` the `.dmg` and `.app.tar.gz` from
+   `target/release-macos/`, then upload a `SHA256SUMS` that lists them too
+   (`--clobber`).
+4. In the draft's notes, say that the macOS files were built outside the
+   workflow: they have no attestation. `latest.json` has no macOS entry,
+   so installed Macs get a link to the release page rather than the update.
 
 ## macOS
 

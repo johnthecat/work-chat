@@ -8,6 +8,10 @@ name: Release
 #
 # Run it by hand (Actions > Release > Run workflow) to build everything from
 # a branch without releasing: the files are kept as the run's artifacts.
+# Run by hand on a tag, it releases like a tag push. Unticking "Build macOS"
+# leaves macOS out, for when GitHub has no macOS runner to spare: the macOS
+# files are then built on a Mac and added to the draft by hand
+# (docs/RELEASING.md, "macOS built by hand").
 #
 # macOS is signed and notarized when the Developer ID secrets are in the
 # `release` environment, and unsigned (…-macos-unsigned.dmg) otherwise.
@@ -21,6 +25,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      build_macos:
+        description: Build macOS (untick to add a Mac-built one by hand)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -32,10 +41,10 @@ concurrency:
 # Build cache: a tag run can restore only caches saved on its tag or on main,
 # so the builds save theirs only in a run by hand on main (Actions > Release
 # > Run workflow), never on a tag or another branch. Unused caches go after
-# 7 days. Pull request builds can't
-# write main's caches, and the `v0-release` prefix keeps CI's caches out; so
-# only what ran on main can end up in a release, and whoever can run things
-# on main can change the source anyway.
+# 7 days. Pull request builds can't write main's caches, and the
+# `v0-release` prefix keeps CI's caches out; so only what ran on main can
+# end up in a release, and whoever can run things on main can change the
+# source anyway.
 #
 # `rustup toolchain install` installs the toolchain, components and targets
 # in rust-toolchain.toml. (`rustup show` no longer does.)
@@ -61,11 +70,13 @@ jobs:
 
   macos:
     needs: version
+    # Skipped when a run by hand unticks "Build macOS".
+    if: github.event_name != 'workflow_dispatch' || inputs.build_macos
     runs-on: macos-latest
     timeout-minutes: 120
     # The signing secrets live in this environment: give it required
-    # reviewers and limit it to v* tags (Settings > Environments). Runs by
-    # hand use no environment, so they build unsigned.
+    # reviewers and limit it to v* tags (Settings > Environments). Runs on a
+    # branch use no environment, so they build unsigned.
     environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
     outputs:
       signed: ${{ env.SIGNED }}
@@ -200,7 +211,11 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.ref_type == 'tag'
+    # Also without macOS when its job was skipped ("Build macOS" unticked).
+    if: >-
+      always() && github.ref_type == 'tag'
+      && needs.linux.result == 'success' && needs.windows.result == 'success'
+      && (needs.macos.result == 'success' || needs.macos.result == 'skipped')
     needs: [macos, linux, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -233,6 +248,17 @@ jobs:
             exit 0
           fi
           v=${TAG#v}
+          set -- \
+            linux-x86_64="dist/WorkChat-$v-linux-x86_64.tar.gz" \
+            linux-aarch64="dist/WorkChat-$v-linux-aarch64.tar.gz" \
+            windows-x64="dist/WorkChat-$v-windows-x64.exe"
+          macos="dist/WorkChat-$v-macos.app.tar.gz"
+          if [ -f "$macos" ]; then
+            set -- macos="$macos" "$@"
+          else
+            # Installed Macs then get a link to the release page, not the file.
+            echo "::warning::no macOS build: latest.json lists no macOS update"
+          fi
           # The signing tool checks every signature against
           # packaging/update/minisign.pub, the key the app is built with.
           cargo run --locked --release -p work-chat-core --example update-sign -- \
@@ -240,19 +266,18 @@ jobs:
             --base-url "https://github.com/$REPO/releases/download/$TAG" \
             --page "https://github.com/$REPO/releases/tag/$TAG" \
             --out dist \
-            macos="dist/WorkChat-$v-macos.app.tar.gz" \
-            linux-x86_64="dist/WorkChat-$v-linux-x86_64.tar.gz" \
-            linux-aarch64="dist/WorkChat-$v-linux-aarch64.tar.gz" \
-            windows-x64="dist/WorkChat-$v-windows-x64.exe"
-      - run: cd dist && sha256sum * | tee SHA256SUMS
+            "$@"
+      - name: Checksums
+        shell: bash
+        run: |
+          cd dist
+          sha256sum * | tee SHA256SUMS
+          # The files built here, without a macOS build that was left out.
+          shopt -s nullglob
+          sha256sum *.dmg *.deb *.tar.gz *.zip *.exe > "$RUNNER_TEMP/built.sha256"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: |
-            dist/*.dmg
-            dist/*.deb
-            dist/*.tar.gz
-            dist/*.zip
-            dist/*.exe
+          subject-checksums: ${{ runner.temp }}/built.sha256
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
