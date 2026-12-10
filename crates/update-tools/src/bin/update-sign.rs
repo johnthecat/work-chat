@@ -1,7 +1,7 @@
 //! Sign a release's update files and describe them in `latest.json`, the
 //! file the app checks for updates (crates/core/src/update.rs).
 //!
-//!     cargo run -p work-chat-core --example update-sign -- \
+//!     cargo run --release -p work-chat-update-tools --bin update-sign -- \
 //!         --version 0.2.0 \
 //!         --base-url https://github.com/<owner>/<repo>/releases/download/v0.2.0 \
 //!         --page https://github.com/<owner>/<repo>/releases/tag/v0.2.0 \
@@ -13,14 +13,14 @@
 //! UPDATE_SIGNING_KEY_FILE, its password from UPDATE_SIGNING_PASSWORD (or a
 //! prompt). Each file gets a `.minisig` next to it, whose trusted comment
 //! names the version and the file. Every signature is checked against
-//! `packaging/update/minisign.pub` (or WORK_CHAT_UPDATE_KEY), the key the app is built with, before
-//! `latest.json` is written: a release signed with any other key would be
-//! refused by every installed copy.
+//! `packaging/update/minisign.pub` (or WORK_CHAT_UPDATE_KEY), the key the app
+//! is built with, before `latest.json` is written: a release signed with any
+//! other key would be refused by every installed copy.
 
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use work_chat_core::update::trusted_comment;
+use work_chat_update_tools::trusted_comment;
 
 fn main() -> Result<()> {
     let mut version = None;

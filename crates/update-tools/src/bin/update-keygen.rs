@@ -1,6 +1,6 @@
 //! Make the project's update signing key, once.
 //!
-//!     cargo run -p work-chat-core --example update-keygen -- <secret key file>
+//!     cargo run --release -p work-chat-update-tools --bin update-keygen -- <secret key file>
 //!
 //! Asks for a password (or takes UPDATE_SIGNING_PASSWORD) and writes the
 //! password-protected secret key to the file you name: keep it out of the

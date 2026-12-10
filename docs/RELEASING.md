@@ -82,7 +82,7 @@ Do this once. Without the key, releases still build, but they carry no
 1. Make the key:
 
    ```sh
-   cargo run -p work-chat-core --example update-keygen -- ~/work-chat-update.key
+   cargo run --release -p work-chat-update-tools --bin update-keygen -- ~/work-chat-update.key
    ```
 
    It asks for a password and writes the encrypted secret key to the file
@@ -97,7 +97,7 @@ Do this once. Without the key, releases still build, but they carry no
    so a release asks for approval twice: once for macOS signing, once for
    publishing.
 
-The `publish` job runs `examples/update-sign.rs`. It signs each update file,
+The `publish` job runs `update-sign` (`crates/update-tools`). It signs each update file,
 checks each signature against `packaging/update/minisign.pub` (so a wrong
 secret fails the release instead of reaching users), and writes
 `latest.json`. Anyone can check a file by hand with

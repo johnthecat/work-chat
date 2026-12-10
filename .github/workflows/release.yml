@@ -261,7 +261,7 @@ jobs:
           fi
           # The signing tool checks every signature against
           # packaging/update/minisign.pub, the key the app is built with.
-          cargo run --locked --release -p work-chat-core --example update-sign -- \
+          cargo run --locked --release -p work-chat-update-tools --bin update-sign -- \
             --version "$v" \
             --base-url "https://github.com/$REPO/releases/download/$TAG" \
             --page "https://github.com/$REPO/releases/tag/$TAG" \

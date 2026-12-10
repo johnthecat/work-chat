@@ -11972,7 +11972,19 @@ dependencies = [
  "url",
  "windows-native-keyring-store",
  "wiremock",
+ "work-chat-update-tools",
  "zbus-secret-service-keyring-store",
+]
+
+[[package]]
+name = "work-chat-update-tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "minisign",
+ "minisign-verify",
+ "semver",
+ "serde_json",
 ]
 
 [[package]]

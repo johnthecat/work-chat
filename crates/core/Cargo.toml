@@ -51,8 +51,10 @@ zbus-secret-service-keyring-store.workspace = true
 windows-native-keyring-store.workspace = true
 
 [dev-dependencies]
-# Signing updates: tests, and the release tools in examples/.
+# Signing updates in tests.
 minisign = "=0.11.0"
+# The release tool's signature comment, checked to match the app's.
+work-chat-update-tools = { path = "../update-tools" }
 matrix-sdk = { workspace = true, features = ["testing"] }
 wiremock = { version = "=0.6.5", default-features = false }
 matrix-sdk-test = "=0.20.0"

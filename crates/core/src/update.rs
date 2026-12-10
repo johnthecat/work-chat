@@ -672,6 +672,13 @@ mod tests {
         minisign::sign(None, &keys.secret, data, Some(comment), None).unwrap().into_string()
     }
 
+    #[test]
+    fn the_release_tool_signs_what_the_app_checks() {
+        let version = Version::parse("1.2.3-rc.1").unwrap();
+        let file = "WorkChat-1.2.3-rc.1-macos.app.tar.gz";
+        assert_eq!(work_chat_update_tools::trusted_comment(&version, file), trusted_comment(&version, file));
+    }
+
     async fn serve(server: &MockServer, version: &str, file: &str, data: &[u8], signature: &str) {
         let manifest = serde_json::json!({
             "version": version,
