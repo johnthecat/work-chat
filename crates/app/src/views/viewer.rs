@@ -9,14 +9,14 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
     ParentElement as _, PinchEvent, Pixels, Point, Render, ScrollEvent, SharedString, Size,
     StatefulInteractiveElement as _, Styled, StyledImage as _, Task, Window, canvas, div, img, point,
-    prelude::FluentBuilder as _, px, relative, size,
+    prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::{Icon, h_flex, spinner::Spinner, v_flex};
 use gpui_kit_assets::IconName as Lucide;
 use work_chat_core::{Session, media::MediaSize, timeline::MediaItem};
 
-#[cfg(target_os = "macos")]
 use super::modal::{self, Modal};
+#[cfg(target_os = "macos")]
 use crate::video::VideoPlayer;
 use crate::{
     format,
@@ -76,6 +76,8 @@ pub struct MediaViewer {
     stage: Rc<Cell<Bounds<Pixels>>>,
     drag: Option<Drag>,
     video: Video,
+    /// Where the seek bar was drawn, for clicks on it.
+    #[cfg(target_os = "macos")]
     seek_bar: Rc<Cell<Bounds<Pixels>>>,
     scrubbing: bool,
     _load: Option<Task<()>>,
@@ -110,6 +112,7 @@ impl MediaViewer {
             stage: Rc::default(),
             drag: None,
             video: Video::None,
+            #[cfg(target_os = "macos")]
             seek_bar: Rc::default(),
             scrubbing: false,
             _load: None,
@@ -223,8 +226,8 @@ impl MediaViewer {
     }
 
     /// Seek to the point of the bar under the mouse.
+    #[cfg(target_os = "macos")]
     fn seek_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
         if let Video::Playing(player) = &self.video
             && let Some(duration) = player.duration()
         {
@@ -235,7 +238,6 @@ impl MediaViewer {
                 cx.notify();
             }
         }
-        let _ = (x, cx);
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -431,6 +433,8 @@ impl MediaViewer {
         self.place(img(image).object_fit(ObjectFit::Fill)).unwrap_or_else(|| div().into_any_element())
     }
 
+    // Only the macOS player draws with the window.
+    #[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
     fn video_view(&mut self, current: &GalleryItem, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match &mut self.video {
             #[cfg(target_os = "macos")]
@@ -562,7 +566,7 @@ impl MediaViewer {
                                 .h(px(4.))
                                 .rounded_full()
                                 .bg(theme::white().opacity(0.25))
-                                .child(div().h_full().rounded_full().bg(theme::accent()).w(relative(fraction))),
+                                .child(div().h_full().rounded_full().bg(theme::accent()).w(gpui::relative(fraction))),
                         )
                         .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().inset_0())
                         .on_mouse_down(

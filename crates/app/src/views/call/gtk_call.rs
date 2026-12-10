@@ -7,7 +7,7 @@
 
 use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
-use gpui::{App, AppContext as _, Global, Task};
+use gpui::{App, Global, Task};
 use gtk::{glib, prelude::*};
 use work_chat_core::{
     OwnedRoomId, Session,

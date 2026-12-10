@@ -42,7 +42,10 @@ url = "2"
 open = "5"
 keyring-core = "1.1"
 apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
-zbus-secret-service-keyring-store = "1.0"
+# Pure-Rust crypto for the Secret Service session (no OpenSSL). No runtime
+# feature: the store's blocking calls run on zbus's own executor, so they
+# work on any thread, inside the tokio runtime or not.
+zbus-secret-service-keyring-store = { version = "1.0", features = ["crypto-rust"] }
 windows-native-keyring-store = "1.1"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 

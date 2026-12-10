@@ -85,6 +85,10 @@ pub const TURN_ON: &str = if cfg!(target_os = "macos") {
 
 /// Whether the app may use the microphone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(target_os = "macos"),
+    expect(dead_code, reason = "only macOS asks for microphone access; elsewhere it is always allowed")
+)]
 pub enum MicAccess {
     NotAsked,
     Allowed,
@@ -489,6 +493,7 @@ mod portable;
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
     fn tone(rate: f64, seconds: f64) -> Vec<f32> {
         (0..(rate * seconds) as usize)
             .map(|i| (i as f64 * 440.0 * std::f64::consts::TAU / rate).sin() as f32 * 0.5)
