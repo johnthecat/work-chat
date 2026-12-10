@@ -480,6 +480,56 @@ pub fn scrim() -> Hsla {
     black().opacity(0.6)
 }
 
+/// The type scale: every text in the app is drawn in one of these sizes.
+/// Text that sets none is [`font::BODY`], the window's default (see
+/// [`TextScale`] for the roles).
+pub mod font {
+    use gpui::{Pixels, px};
+
+    pub const CAPTION: Pixels = px(12.);
+    pub const SMALL: Pixels = px(13.);
+    pub const BODY: Pixels = px(14.);
+    pub const TITLE: Pixels = px(16.);
+    pub const HEADING: Pixels = px(20.);
+    pub const DISPLAY: Pixels = px(24.);
+    /// An emoji standing for itself: a reaction to pick.
+    pub const EMOJI: Pixels = px(22.);
+    /// An emoji to compare by eye: the verification emoji.
+    pub const EMOJI_LARGE: Pixels = px(34.);
+}
+
+/// The type scale's sizes by role. gpui's own `text_xs`, `text_sm`… are
+/// not used: they follow the rem size, which also sizes the spacing.
+pub trait TextScale: gpui::Styled + Sized {
+    /// Timestamps, counters, badges, the rail's labels.
+    fn text_caption(self) -> Self {
+        self.text_size(font::CAPTION)
+    }
+    /// What explains or qualifies the main text: previews, details, hints,
+    /// field labels, errors under a field.
+    fn text_small(self) -> Self {
+        self.text_size(font::SMALL)
+    }
+    /// Names, messages, values: the default, set on the window.
+    fn text_body(self) -> Self {
+        self.text_size(font::BODY)
+    }
+    /// A dialog's or card's title.
+    fn text_title(self) -> Self {
+        self.text_size(font::TITLE)
+    }
+    /// A person's or room's name over their info.
+    fn text_heading(self) -> Self {
+        self.text_size(font::HEADING)
+    }
+    /// A whole screen's title: sign-in, a space's or room preview's name.
+    fn text_display(self) -> Self {
+        self.text_size(font::DISPLAY)
+    }
+}
+
+impl<T: gpui::Styled> TextScale for T {}
+
 /// A dialog's or floating panel's card: rounded, raised, on the panel colour.
 pub fn card<E: gpui::Styled>(element: E) -> E {
     element.rounded_xl().bg(panel_bg()).border_1().border_color(divider()).shadow_lg()
@@ -551,6 +601,37 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// Text takes its size from the type scale: no view uses gpui's sizes,
+    /// which follow the rem size, or a size of its own.
+    #[test]
+    fn text_sizes_come_from_the_scale() {
+        fn sources(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, files);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        assert!(files.len() > 10);
+        let banned =
+            ["xs", "sm", "base", "lg", "xl", "2xl", "3xl", "4xl", "5xl", "6xl"].map(|size| format!(".text_{size}()"));
+        let mut found = Vec::new();
+        for file in files.iter().filter(|file| !file.ends_with("theme.rs")) {
+            let source = std::fs::read_to_string(file).unwrap();
+            for (ix, line) in source.lines().enumerate() {
+                if banned.iter().any(|size| line.contains(size.as_str())) || line.contains(".text_size(px(") {
+                    found.push(format!("{}:{}: {}", file.display(), ix + 1, line.trim()));
+                }
+            }
+        }
+        assert!(found.is_empty(), "use theme::TextScale:\n{}", found.join("\n"));
     }
 
     /// The floors adjust only what falls short: the palette's text

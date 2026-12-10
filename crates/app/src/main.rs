@@ -22,7 +22,7 @@ mod update;
 mod video;
 mod views;
 
-use gpui::{App, AppContext as _, Bounds, TaskExt as _, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext as _, Bounds, Styled as _, TaskExt as _, WindowBounds, WindowOptions, px, size};
 
 /// The app’s name, for the system.
 pub const APP_NAME: &str = "Work Chat";
@@ -114,7 +114,9 @@ fn main() {
                 })
                 .detach();
             let app = cx.new(|cx| views::AppView::new(window, cx));
-            cx.new(|cx| Root::new(app, window, cx))
+            // The type scale's body size for all text, dialogs and menus
+            // included; the rem size stays the library's, for spacing.
+            cx.new(|cx| Root::new(app, window, cx).text_size(theme::font::BODY))
         })
         .detach_and_log_err(cx);
         cx.on_window_closed(|cx, _| {
@@ -158,7 +160,7 @@ fn already_running() {
         };
         cx.open_window(options, |window, cx| {
             let view = cx.new(|_| AlreadyRunning);
-            cx.new(|cx| Root::new(view, window, cx))
+            cx.new(|cx| Root::new(view, window, cx).text_size(theme::font::BODY))
         })
         .detach_and_log_err(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();

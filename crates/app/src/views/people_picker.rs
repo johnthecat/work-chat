@@ -20,6 +20,7 @@ use work_chat_core::{OwnedRoomId, OwnedUserId, Session, people::Person};
 
 use super::avatar::avatar;
 use super::modal::{self, Modal};
+use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -226,11 +227,9 @@ impl PeoplePicker {
             .cursor_pointer()
             .hover(|this| this.bg(theme::hover()))
             .child(avatar(person.user_id.as_str(), person.display_name(), person.avatar.as_ref(), px(36.), cx))
-            .child(
-                v_flex().flex_1().min_w_0().child(div().truncate().child(person.display_name().to_owned())).child(
-                    div().text_xs().truncate().text_color(theme::text_muted()).child(person.user_id.to_string()),
-                ),
-            )
+            .child(v_flex().flex_1().min_w_0().child(div().truncate().child(person.display_name().to_owned())).child(
+                div().text_caption().truncate().text_color(theme::text_muted()).child(person.user_id.to_string()),
+            ))
             .when(picked, |this| this.child(Icon::new(Lucide::X).size(px(16.)).text_color(theme::text_muted())))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.standard_click() {
@@ -273,7 +272,7 @@ impl Render for PeoplePicker {
             .when(matches!(self.mode, PickerMode::Group), |this| {
                 this.child(
                     div()
-                        .text_xs()
+                        .text_caption()
                         .text_color(theme::text_muted())
                         .child("Groups are private and end-to-end encrypted."),
                 )
@@ -293,11 +292,11 @@ impl Render for PeoplePicker {
                     .children(results)
                     .when(self.loading, |this| this.child(h_flex().justify_center().py_3().child(Spinner::new())))
                     .when(nothing, |this| {
-                        this.child(div().p_4().text_sm().text_color(theme::text_muted()).child("Nobody found"))
+                        this.child(div().p_4().text_small().text_color(theme::text_muted()).child("Nobody found"))
                     }),
             )
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_xs().text_color(theme::danger()).child(error))
+                this.child(div().text_caption().text_color(theme::danger()).child(error))
             })
             .child(
                 h_flex()

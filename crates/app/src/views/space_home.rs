@@ -22,6 +22,7 @@ use work_chat_core::{
 };
 
 use super::{avatar::avatar, chat_list::ChatList};
+use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
 pub enum SpaceHomeEvent {
@@ -145,14 +146,14 @@ impl SpaceHome {
                 .into_any_element(),
             Membership::Joining => h_flex()
                 .gap_2()
-                .text_sm()
+                .text_small()
                 .text_color(theme::text_muted())
                 .child(Spinner::new())
                 .child("Joining\u{2026}")
                 .into_any_element(),
             Membership::Knocked => h_flex()
                 .gap_1()
-                .text_sm()
+                .text_small()
                 .text_color(theme::text_muted())
                 .child(Icon::new(Lucide::Clock).size(px(14.)))
                 .child("Request sent")
@@ -176,7 +177,7 @@ impl SpaceHome {
             }
             Membership::None => h_flex()
                 .gap_1()
-                .text_sm()
+                .text_small()
                 .text_color(theme::text_muted())
                 .child(Icon::new(Lucide::Lock).size(px(14.)))
                 .child("Invite only")
@@ -194,15 +195,15 @@ impl SpaceHome {
             .gap_2()
             .text_center()
             .child(avatar(space.id.as_str(), &space.name, space.avatar.as_ref(), px(96.), cx))
-            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(space.name.clone()))
-            .children(space.alias.clone().map(|alias| div().text_sm().text_color(theme::text_muted()).child(alias)))
+            .child(div().text_display().font_weight(FontWeight::SEMIBOLD).child(space.name.clone()))
+            .children(space.alias.clone().map(|alias| div().text_small().text_color(theme::text_muted()).child(alias)))
             .child(
                 div()
-                    .text_sm()
+                    .text_small()
                     .text_color(theme::text_muted())
                     .child(format!("{} members \u{b7} {rooms} rooms \u{b7} you are in {joined}", space.members)),
             )
-            .children(space.topic.clone().map(|topic| div().max_w(px(560.)).text_sm().child(topic)))
+            .children(space.topic.clone().map(|topic| div().max_w(px(560.)).text_small().child(topic)))
             .when(data.can_manage, |this| this.child(self.add_room_button(data, cx)))
     }
 
@@ -279,12 +280,12 @@ impl SpaceHome {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(child.name.clone()))
-                            .child(div().text_sm().text_color(theme::text_muted()).child(about(child))),
+                            .child(div().text_title().font_weight(FontWeight::SEMIBOLD).child(child.name.clone()))
+                            .child(div().text_small().text_color(theme::text_muted()).child(about(child))),
                     )
                     .child(self.action(child, membership, true, cx)),
             )
-            .children(child.topic.clone().map(|topic| div().text_sm().child(topic)))
+            .children(child.topic.clone().map(|topic| div().text_body().child(topic)))
     }
 
     fn room_row(&self, child: &SpaceChild, can_manage: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -318,7 +319,7 @@ impl SpaceHome {
                     .flex_1()
                     .min_w_0()
                     .child(div().truncate().font_weight(FontWeight::MEDIUM).child(child.name.clone()))
-                    .child(div().truncate().text_sm().text_color(theme::text_muted()).child(match &child.topic {
+                    .child(div().truncate().text_small().text_color(theme::text_muted()).child(match &child.topic {
                         Some(topic) => crate::format::one_line(topic),
                         None => about(child),
                     })),
@@ -378,7 +379,7 @@ impl Render for SpaceHome {
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .text_sm()
+                .text_small()
                 .text_color(theme::text_muted())
                 .when(loading || error.is_none(), |this| this.child(Spinner::new()).child("Loading the space\u{2026}"))
                 .when_some(error.filter(|_| !loading), |this, error| {
@@ -424,7 +425,7 @@ impl Render for SpaceHome {
                             .gap_0p5()
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_small()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme::text_muted())
                                     .child("Rooms"),
@@ -433,7 +434,7 @@ impl Render for SpaceHome {
                                 this.child(
                                     div()
                                         .py_2()
-                                        .text_sm()
+                                        .text_small()
                                         .text_color(theme::text_muted())
                                         .child("This space has no rooms you can see."),
                                 )

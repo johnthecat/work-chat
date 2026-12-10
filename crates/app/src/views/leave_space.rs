@@ -17,6 +17,7 @@ use gpui_component::{
 use work_chat_core::{OwnedRoomId, Session, spaces::LeaveChoice};
 
 use super::modal::{self, Modal};
+use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
 pub enum LeaveSpaceEvent {
@@ -119,7 +120,7 @@ impl Render for LeaveSpaceDialog {
                     this.child(
                         div()
                             .pl_6()
-                            .text_xs()
+                            .text_caption()
                             .text_color(theme::danger())
                             .child("You are its only admin: nobody will be able to manage it."),
                     )
@@ -134,7 +135,7 @@ impl Render for LeaveSpaceDialog {
             .when(space_last_admin, |this| {
                 this.child(
                     div()
-                        .text_sm()
+                        .text_small()
                         .text_color(theme::danger())
                         .child("You are the space's only admin: nobody will be able to manage it."),
                 )
@@ -144,7 +145,11 @@ impl Render for LeaveSpaceDialog {
                 this.child(
                     h_flex()
                         .child(
-                            div().flex_1().text_sm().text_color(theme::text_muted()).child("Also leave these rooms:"),
+                            div()
+                                .flex_1()
+                                .text_small()
+                                .text_color(theme::text_muted())
+                                .child("Also leave these rooms:"),
                         )
                         .child(
                             Button::new("leave-toggle-all")
@@ -163,10 +168,10 @@ impl Render for LeaveSpaceDialog {
                 .child(v_flex().id("leave-space-rooms").flex_1().min_h_0().overflow_y_scroll().children(rows))
             })
             .when(!self.loading && others.is_empty() && self.error.is_none(), |this| {
-                this.child(div().text_sm().text_color(theme::text_muted()).child("You are in none of its rooms."))
+                this.child(div().text_small().text_color(theme::text_muted()).child("You are in none of its rooms."))
             })
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_sm().text_color(theme::danger()).child(error))
+                this.child(div().text_small().text_color(theme::danger()).child(error))
             })
             .child(
                 h_flex()

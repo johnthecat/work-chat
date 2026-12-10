@@ -62,6 +62,7 @@ mod profile;
 mod qr_login;
 mod rail;
 mod recovery;
+mod resizable;
 mod room_menu;
 mod room_preview;
 mod room_settings;
@@ -78,6 +79,7 @@ use gpui::{
 use gpui_component::{TitleBar, spinner::Spinner};
 use work_chat_core::Session;
 
+use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 use login::{LoggedIn, LoginView};
 use main_view::{MainView, SignedOut};
@@ -152,6 +154,13 @@ fn bindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("ctrl-shift-tab", PreviousChat, None),
         KeyBinding::new("ctrl-tab", NextChat, None),
         KeyBinding::new(command!(","), OpenSettings, None),
+        // In the message field the library sends on cmd-enter; there it is
+        // a line break, like shift-enter.
+        KeyBinding::new(
+            command!("enter"),
+            gpui_component::input::Enter { secondary: false, shift: true },
+            Some("Composer > Input"),
+        ),
     ];
     // The app menu's. Elsewhere the window's close button quits, and cmd is
     // the Super/Windows key, which belongs to the desktop.
@@ -296,7 +305,7 @@ impl Render for AppView {
                         .bg(theme::rail_bg())
                         .border_b_1()
                         .border_color(theme::divider())
-                        .child(div().text_sm().text_color(theme::text_muted()).child(crate::APP_NAME)),
+                        .child(div().text_small().text_color(theme::text_muted()).child(crate::APP_NAME)),
                 )
             })
             .child(div().relative().flex_1().min_h_0().w_full().child(crate::motion::fade_in(
@@ -313,6 +322,6 @@ mod tests {
     /// `KeyBinding::new` panics on a keystroke it can't parse, at startup.
     #[test]
     fn every_binding_parses() {
-        assert_eq!(super::bindings().len(), if cfg!(target_os = "macos") { 10 } else { 7 });
+        assert_eq!(super::bindings().len(), if cfg!(target_os = "macos") { 11 } else { 8 });
     }
 }

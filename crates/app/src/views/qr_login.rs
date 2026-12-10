@@ -21,6 +21,7 @@ use work_chat_core::{
     qr_login::{CheckCode, QrEvent, QrStep},
 };
 
+use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
 /// Which side of the sign-in this app is on.
@@ -172,7 +173,7 @@ impl<T: Send + 'static> Render for QrPanel<T> {
                 .py_6()
                 .justify_center()
                 .child(Spinner::new())
-                .child(div().text_sm().text_color(theme::text_muted()).child(text))
+                .child(div().text_small().text_color(theme::text_muted()).child(text))
                 .into_any_element()
         };
         let body = match &self.step {
@@ -180,7 +181,7 @@ impl<T: Send + 'static> Render for QrPanel<T> {
             QrStep::ShowCode(_) => v_flex()
                 .gap_3()
                 .items_center()
-                .child(div().text_sm().text_color(theme::text_muted()).child(scan_hint))
+                .child(div().text_small().text_color(theme::text_muted()).child(scan_hint))
                 .children(self.code_image.clone().map(|image| {
                     div().p_2().rounded_lg().bg(theme::white()).child(img(ImageSource::Image(image)).size(px(240.)))
                 }))
@@ -189,7 +190,7 @@ impl<T: Send + 'static> Render for QrPanel<T> {
                 .gap_3()
                 .child(
                     div()
-                        .text_sm()
+                        .text_small()
                         .text_color(theme::text_muted())
                         .child("The other device shows a two-digit code. Type it here."),
                 )
@@ -213,10 +214,10 @@ impl<T: Send + 'static> Render for QrPanel<T> {
         };
         v_flex()
             .gap_3()
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().text_title().font_weight(FontWeight::SEMIBOLD).child(title))
             .child(body)
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_sm().text_color(theme::danger()).child(error))
+                this.child(div().text_small().text_color(theme::danger()).child(error))
             })
             .child(
                 Button::new("qr-cancel")

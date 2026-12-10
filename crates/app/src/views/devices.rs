@@ -21,6 +21,7 @@ use work_chat_core::{
 };
 
 use super::modal::{self, Modal};
+use crate::theme::TextScale as _;
 use crate::{format, runtime, theme};
 
 pub enum DevicesEvent {
@@ -173,18 +174,20 @@ impl DevicesDialog {
                             .gap_2()
                             .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
                             .when(device.is_current, |this| {
-                                this.child(div().text_xs().text_color(theme::link()).child("This device"))
+                                this.child(div().text_caption().text_color(theme::link()).child("This device"))
                             }),
                     )
                     .child(
                         h_flex()
                             .gap_1()
-                            .text_xs()
+                            .text_caption()
                             .text_color(shield_color)
                             .child(Icon::new(shield).size(px(12.)))
                             .child(trust),
                     )
-                    .child(div().truncate().text_xs().text_color(theme::text_muted()).child(details.join(" \u{b7} "))),
+                    .child(
+                        div().truncate().text_caption().text_color(theme::text_muted()).child(details.join(" \u{b7} ")),
+                    ),
             )
             .when(!device.is_current, |this| {
                 this.child(
@@ -226,7 +229,7 @@ impl DevicesDialog {
                 .p_3()
                 .rounded_lg()
                 .bg(theme::hover())
-                .child(div().text_sm().child(text))
+                .child(div().text_body().child(text))
                 .when(with_password, |this| this.child(Input::new(&self.password)))
                 .child(
                     h_flex()
@@ -273,7 +276,7 @@ impl Render for DevicesDialog {
             .max_height(px(620.))
             .child(
                 div()
-                    .text_sm()
+                    .text_small()
                     .text_color(theme::text_muted())
                     .child("Everywhere your account is signed in. Sign out any session you don\u{2019}t recognise."),
             )
@@ -281,7 +284,7 @@ impl Render for DevicesDialog {
                 this.child(
                     h_flex()
                         .gap_2()
-                        .text_sm()
+                        .text_small()
                         .text_color(theme::danger())
                         .child(Icon::new(Lucide::ShieldAlert).size(px(16.)))
                         .child(if unverified == 1 {
@@ -293,7 +296,7 @@ impl Render for DevicesDialog {
             })
             .children(step)
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_sm().text_color(theme::danger()).child(error))
+                this.child(div().text_small().text_color(theme::danger()).child(error))
             })
             .child(
                 v_flex()

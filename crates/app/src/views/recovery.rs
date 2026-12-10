@@ -19,6 +19,7 @@ use work_chat_core::{
 };
 
 use super::modal::{self, Modal};
+use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
 pub enum RecoveryEvent {
@@ -174,7 +175,7 @@ impl RecoveryDialog {
                 .gap_3()
                 .py_2()
                 .child(Spinner::new())
-                .child(div().text_sm().text_color(theme::text_muted()).child(text))
+                .child(div().text_small().text_color(theme::text_muted()).child(text))
                 .into_any_element()
         };
         match &self.stage {
@@ -191,7 +192,7 @@ impl RecoveryDialog {
                         "Do this only if you have no other signed-in device and lost your \
                          recovery key.",
                     ))
-                    .child(div().text_sm().line_height(px(20.)).text_color(theme::danger()).child(
+                    .child(div().text_small().line_height(px(20.)).text_color(theme::danger()).child(
                         "Messages you can\u{2019}t read on this device now will stay \
                                  unreadable. Your other devices and the people you verified \
                                  will have to verify you again.",
@@ -218,14 +219,14 @@ impl RecoveryDialog {
                         .rounded_lg()
                         .bg(theme::hover())
                         .font_family(mono.clone())
-                        .text_sm()
+                        .text_body()
                         .line_height(px(22.))
                         .child(key.clone()),
                 )
                 .when(self.copied, |this| {
                     this.child(
                         div()
-                            .text_xs()
+                            .text_caption()
                             .text_color(theme::text_muted())
                             .child("Copied. Clear your clipboard once it\u{2019}s saved."),
                     )
@@ -275,7 +276,7 @@ impl RecoveryDialog {
 }
 
 fn text(content: &'static str) -> impl IntoElement {
-    div().text_sm().line_height(px(20.)).child(content)
+    div().text_body().line_height(px(20.)).child(content)
 }
 
 impl Render for RecoveryDialog {
@@ -287,7 +288,7 @@ impl Render for RecoveryDialog {
             .gap_4()
             .child(self.body(gpui_component::ActiveTheme::theme(&**cx).mono_font_family.clone()))
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_sm().text_color(theme::danger()).child(error))
+                this.child(div().text_small().text_color(theme::danger()).child(error))
             })
             .child(self.buttons(cx))
     }

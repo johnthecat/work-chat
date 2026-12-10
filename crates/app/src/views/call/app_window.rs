@@ -177,6 +177,7 @@ impl Render for CallWindow {
             .flex()
             .items_center()
             .justify_center()
+            .text_size(theme::font::BODY)
             .text_color(theme::text_muted())
             .children(message)
     }

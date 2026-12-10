@@ -16,6 +16,7 @@ use work_chat_core::{
 
 use super::avatar::avatar;
 use super::modal::{self, Modal};
+use crate::theme::TextScale as _;
 use crate::{
     runtime,
     theme::{self, Look},
@@ -90,8 +91,8 @@ impl SettingsDialog {
                 .flex_1()
                 .min_w_0()
                 .gap_0p5()
-                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).truncate().child(name))
-                .child(div().text_sm().text_color(theme::text_muted()).truncate().child(user_id.to_string())),
+                .child(div().text_title().font_weight(FontWeight::SEMIBOLD).truncate().child(name))
+                .child(div().text_small().text_color(theme::text_muted()).truncate().child(user_id.to_string())),
         )
     }
 
@@ -186,7 +187,7 @@ impl SettingsDialog {
                 .child(
                     h_flex()
                         .gap_1()
-                        .text_sm()
+                        .text_body()
                         .when(checked, |this| {
                             this.font_weight(FontWeight::SEMIBOLD)
                                 .child(Icon::new(Lucide::Check).size(px(14.)).text_color(theme::accent()))
@@ -217,7 +218,7 @@ impl SettingsDialog {
                         .flex_1()
                         .min_w_0()
                         .child(div().child(format!("Work Chat {}", crate::update::VERSION)))
-                        .child(div().text_sm().text_color(theme::text_muted()).child(status)),
+                        .child(div().text_small().text_color(theme::text_muted()).child(status)),
                 )
                 .into_any_element(),
             self.toggle(
@@ -262,7 +263,7 @@ impl SettingsDialog {
                     .flex_1()
                     .min_w_0()
                     .child(div().child(label))
-                    .child(div().text_sm().text_color(theme::text_muted()).child(description)),
+                    .child(div().text_small().text_color(theme::text_muted()).child(description)),
             )
             .child(
                 Switch::new(SharedString::from(format!("{id}-switch")))
@@ -323,7 +324,7 @@ fn row(id: &'static str, icon: Lucide, label: &'static str, danger: bool) -> gpu
 }
 
 fn section(title: &'static str) -> impl IntoElement {
-    div().px_4().pt_4().pb_1().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::link()).child(title)
+    div().px_4().pt_4().pb_1().text_body().font_weight(FontWeight::SEMIBOLD).text_color(theme::link()).child(title)
 }
 
 fn divider() -> impl IntoElement {

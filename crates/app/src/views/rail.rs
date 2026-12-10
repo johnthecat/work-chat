@@ -20,6 +20,7 @@ use super::{
     settings::{self, SettingsAction},
 };
 use crate::theme;
+use crate::theme::TextScale as _;
 
 /// Room above the first folder: for the window buttons on macOS, which
 /// sit over the content; elsewhere the title bar holds them.
@@ -72,7 +73,7 @@ pub fn render(list: &ChatList, _: &mut Window, cx: &mut Context<ChatList>) -> im
                 .text_color(theme::text_muted())
                 .hover(|this| this.text_color(theme::text()))
                 .child(Icon::new(Lucide::Settings).size(px(22.)))
-                .child(div().text_xs().child("Settings"))
+                .child(div().text_caption().child("Settings"))
                 .on_click(cx.listener(|_, event: &ClickEvent, _, cx| {
                     if event.standard_click() {
                         cx.emit(ChatListEvent::Settings(SettingsAction::Open));
@@ -139,7 +140,7 @@ fn item(
         .text_color(color)
         .hover(|this| this.bg(theme::hover()))
         .child(icon)
-        .child(div().text_xs().max_w(px(76.)).truncate().child(label))
+        .child(div().text_caption().max_w(px(76.)).truncate().child(label))
         .when(unread > 0, |this| {
             this.child(
                 div()
@@ -152,7 +153,7 @@ fn item(
                     .rounded_full()
                     .bg(theme::accent())
                     .text_color(theme::on_accent())
-                    .text_xs()
+                    .text_caption()
                     .flex()
                     .items_center()
                     .justify_center()

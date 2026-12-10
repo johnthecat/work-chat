@@ -18,6 +18,7 @@ use gpui_component::{
 use gpui_kit_assets::IconName as Lucide;
 
 use super::modal::{self, Modal};
+use crate::theme::TextScale as _;
 use crate::{
     theme,
     update::{self, Phase, Updater},
@@ -167,7 +168,7 @@ impl Render for UpdateDialog {
                             .gap_1()
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(headline))
                             .when_some(detail, |this, detail| {
-                                this.child(div().text_sm().text_color(theme::text_muted()).child(detail))
+                                this.child(div().text_small().text_color(theme::text_muted()).child(detail))
                             }),
                     ),
             )
@@ -203,7 +204,7 @@ pub fn banner(cx: &App) -> Option<AnyElement> {
             .cursor_pointer()
             .bg(theme::accent())
             .text_color(theme::on_accent())
-            .text_sm()
+            .text_body()
             .font_weight(FontWeight::SEMIBOLD)
             .hover(|this| this.opacity(0.9))
             .child(Icon::new(if ready { Lucide::RefreshCw } else { Lucide::Download }).size(px(16.)))

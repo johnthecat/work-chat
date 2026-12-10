@@ -11,6 +11,7 @@ use gpui_component::{
 use work_chat_core::{Session, login, qr_login};
 
 use super::qr_login::{QrMode, QrOutcome, QrPanel};
+use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
 pub struct LoggedIn(pub Session);
@@ -195,14 +196,16 @@ impl Render for LoginView {
                     .p_8()
                     .rounded_xl()
                     .bg(theme::panel_bg())
-                    .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("Sign in to Matrix"))
+                    .child(div().text_display().font_weight(FontWeight::SEMIBOLD).child("Sign in to Matrix"))
                     .child(
                         div()
-                            .text_sm()
+                            .text_small()
                             .text_color(theme::text_muted())
                             .child("Use your organisation's homeserver account."),
                     )
-                    .children(self.notice.clone().map(|notice| div().text_sm().text_color(theme::link()).child(notice)))
+                    .children(
+                        self.notice.clone().map(|notice| div().text_small().text_color(theme::link()).child(notice)),
+                    )
                     .child(Input::new(&self.homeserver).disabled(busy))
                     .child(Input::new(&self.username).disabled(busy))
                     .child(Input::new(&self.password).disabled(busy))
@@ -228,7 +231,7 @@ impl Render for LoginView {
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.login_qr(window, cx))),
                     )
-                    .children(message.map(|(text, color)| div().text_sm().text_color(color).child(text)))
+                    .children(message.map(|(text, color)| div().text_body().text_color(color).child(text)))
                     .children(self.cancel_browser.is_some().then(|| {
                         Button::new("login-cancel")
                             .ghost()

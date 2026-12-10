@@ -16,6 +16,7 @@ use gpui_kit_assets::IconName as Lucide;
 use work_chat_core::{Session, media::MediaSize, timeline::MediaItem};
 
 use super::modal::{self, Modal};
+use crate::theme::TextScale as _;
 #[cfg(target_os = "macos")]
 use crate::video::VideoPlayer;
 use crate::{
@@ -587,7 +588,7 @@ impl MediaViewer {
                             }
                         })),
                 )
-                .child(div().flex_none().text_sm().text_color(theme::text_muted()).child(time))
+                .child(div().flex_none().text_small().text_color(theme::text_muted()).child(time))
                 .child(
                     icon_button("viewer-mute", if player.is_muted() { Lucide::VolumeX } else { Lucide::Volume2 })
                         .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
@@ -681,12 +682,15 @@ impl Render for MediaViewer {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(current.sender_name.clone()),
                             )
-                            .child(div().text_sm().text_color(theme::text_muted()).child(when)),
+                            .child(div().text_small().text_color(theme::text_muted()).child(when)),
                     )
-                    .children(counter.map(|counter| div().text_sm().text_color(theme::text_muted()).child(counter)))
+                    .children(counter.map(|counter| div().text_small().text_color(theme::text_muted()).child(counter)))
                     .when(zoomed, |this| {
                         this.child(
-                            div().text_sm().text_color(theme::text_muted()).child(format!("{:.0}%", self.zoom * 100.)),
+                            div()
+                                .text_small()
+                                .text_color(theme::text_muted())
+                                .child(format!("{:.0}%", self.zoom * 100.)),
                         )
                     })
                     .child(

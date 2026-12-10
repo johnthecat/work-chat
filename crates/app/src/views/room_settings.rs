@@ -22,6 +22,7 @@ use work_chat_core::{
 };
 
 use super::modal::{self, Modal};
+use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
 pub struct RoomSettingsClosed;
@@ -168,7 +169,7 @@ impl RoomSettingsDialog {
                 v_flex()
                     .min_w_0()
                     .child(div().child(label))
-                    .child(div().text_xs().text_color(theme::text_muted()).child(detail)),
+                    .child(div().text_caption().text_color(theme::text_muted()).child(detail)),
             )
             .when(clickable, |this| {
                 this.on_click(cx.listener(move |this, _, window, cx| this.request(change.clone(), window, cx)))
@@ -176,7 +177,7 @@ impl RoomSettingsDialog {
     }
 
     fn section(title: &'static str) -> impl IntoElement {
-        div().pt_2().text_sm().font_weight(FontWeight::SEMIBOLD).child(title)
+        div().pt_2().text_body().font_weight(FontWeight::SEMIBOLD).child(title)
     }
 
     fn body(&self, settings: &RoomSettings, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -238,7 +239,7 @@ impl RoomSettingsDialog {
                 |this, rule| {
                     this.child(
                         div()
-                            .text_xs()
+                            .text_caption()
                             .text_color(theme::text_muted())
                             .child(format!("Now: \u{201c}{rule}\u{201d}, set by another app.")),
                     )
@@ -291,7 +292,7 @@ impl RoomSettingsDialog {
                             .size(px(18.))
                             .text_color(if settings.encrypted { theme::link() } else { theme::danger() }),
                     )
-                    .child(div().flex_1().text_sm().child(if settings.encrypted {
+                    .child(div().flex_1().text_small().child(if settings.encrypted {
                         "On. Only members\u{2019} devices can read messages."
                     } else {
                         "Off. The server can read messages."
@@ -332,7 +333,7 @@ impl RoomSettingsDialog {
             .child(
                 div()
                     .px_2()
-                    .text_xs()
+                    .text_caption()
                     .text_color(theme::text_muted())
                     .child("Leave it empty to remove the address. An address only makes the room easier to share; who can join is set above."),
             )
@@ -354,7 +355,7 @@ impl Render for RoomSettingsDialog {
             .gap_2()
             .child(body)
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_sm().text_color(theme::danger()).child(error))
+                this.child(div().text_small().text_color(theme::danger()).child(error))
             })
             .child(
                 h_flex().justify_end().pt_2().child(

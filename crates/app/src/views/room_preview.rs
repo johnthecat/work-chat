@@ -20,6 +20,7 @@ use work_chat_core::{
 };
 
 use super::{avatar::avatar, chat_list::ChatList, room_menu::RoomAction};
+use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
 pub enum PreviewEvent {
@@ -193,7 +194,7 @@ impl RoomPreview {
         if let Some(busy) = self.busy {
             return h_flex()
                 .gap_2()
-                .text_sm()
+                .text_small()
                 .text_color(theme::text_muted())
                 .child(Spinner::new())
                 .child(busy)
@@ -213,7 +214,7 @@ impl RoomPreview {
                 .gap_3()
                 .child(
                     div()
-                        .text_sm()
+                        .text_small()
                         .text_color(theme::text_muted())
                         .child("Request sent. A member of the room has to let you in."),
                 )
@@ -230,7 +231,7 @@ impl RoomPreview {
             }
             (Standing::Outside, Access::InviteOnly) => h_flex()
                 .gap_1()
-                .text_sm()
+                .text_small()
                 .text_color(theme::text_muted())
                 .child(Icon::new(Lucide::Lock).size(px(14.)))
                 .child("Invite only: ask a member to invite you")
@@ -244,7 +245,7 @@ impl Render for RoomPreview {
         let centered = || v_flex().size_full().items_center().justify_center().gap_3().p_6();
         let Some(card) = self.card.clone() else {
             return centered()
-                .text_sm()
+                .text_small()
                 .text_color(theme::text_muted())
                 .when(self.loading, |this| this.child(Spinner::new()).child("Loading\u{2026}"))
                 .when_some(self.error.clone().filter(|_| !self.loading), |this, error| {
@@ -277,20 +278,22 @@ impl Render for RoomPreview {
                     .children(inviter.map(|name| {
                         div()
                             .pb_2()
-                            .text_sm()
+                            .text_small()
                             .text_color(theme::text_muted())
                             .child(format!("{name} invited you to join"))
                     }))
                     .child(avatar(card.id.as_str(), &card.name, card.avatar.as_ref(), px(96.), cx))
-                    .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(card.name.clone()))
+                    .child(div().text_display().font_weight(FontWeight::SEMIBOLD).child(card.name.clone()))
                     .children(
-                        card.alias.clone().map(|alias| div().text_sm().text_color(theme::text_muted()).child(alias)),
+                        card.alias.clone().map(|alias| div().text_small().text_color(theme::text_muted()).child(alias)),
                     )
-                    .child(div().text_sm().text_color(theme::text_muted()).child(about))
-                    .children(card.topic.clone().map(|topic| div().pt_2().text_sm().child(topic)))
+                    .child(div().text_small().text_color(theme::text_muted()).child(about))
+                    .children(card.topic.clone().map(|topic| div().pt_2().text_small().child(topic)))
                     .child(div().pt_4().child(actions))
                     .children(
-                        self.error.clone().map(|error| div().pt_2().text_sm().text_color(theme::danger()).child(error)),
+                        self.error
+                            .clone()
+                            .map(|error| div().pt_2().text_small().text_color(theme::danger()).child(error)),
                     ),
             )
             .into_any_element()

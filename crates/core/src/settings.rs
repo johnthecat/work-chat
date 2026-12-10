@@ -68,6 +68,9 @@ pub struct Settings {
     /// Look for new versions now and then, download them in the background
     /// and install them at the next restart (update.rs).
     pub check_for_updates: bool,
+    /// The chat list's width in pixels, as the user last dragged it;
+    /// `None` for the default.
+    pub chat_list_width: Option<u32>,
 }
 
 impl Default for Settings {
@@ -78,6 +81,7 @@ impl Default for Settings {
             link_previews: false,
             theme: ThemeChoice::default(),
             check_for_updates: true,
+            chat_list_width: None,
         }
     }
 }

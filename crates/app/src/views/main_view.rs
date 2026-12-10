@@ -46,6 +46,7 @@ use super::{
 };
 use gpui_kit_assets::IconName as Lucide;
 
+use crate::theme::TextScale as _;
 use crate::{
     motion,
     notify::{self, DesktopNotification, NotificationClicked},
@@ -1178,7 +1179,7 @@ impl MainView {
                                             .truncate()
                                             .child(format!("{} is calling", call.caller_name)),
                                     )
-                                    .child(div().text_sm().text_color(theme::text_muted()).child(if call.video {
+                                    .child(div().text_small().text_color(theme::text_muted()).child(if call.video {
                                         "Video call"
                                     } else {
                                         "Voice call"
@@ -1306,7 +1307,7 @@ impl MainView {
                 .child(
                     v_flex()
                         .flex_1()
-                        .child(div().text_sm().child(if unverified {
+                        .child(div().text_body().child(if unverified {
                             "Verify this device"
                         } else if no_backup {
                             "Back up your encryption keys"
@@ -1315,7 +1316,7 @@ impl MainView {
                         }))
                         .child(
                             div()
-                                .text_xs()
+                                .text_caption()
                                 .text_color(self.recovery_error.as_ref().map_or(theme::text_muted(), |_| theme::danger()))
                                 .child(self.recovery_error.clone().unwrap_or_else(|| {
                                     match (unverified, needs_key) {
@@ -1417,7 +1418,7 @@ impl Render for MainView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(div().px_3().py_1().rounded_full().bg(theme::pill_bg()).text_sm().child(if self.signing_out {
+                .child(div().px_3().py_1().rounded_full().bg(theme::pill_bg()).text_body().child(if self.signing_out {
                     "Signing out…"
                 } else {
                     "Select a chat to start messaging"
@@ -1442,7 +1443,7 @@ impl Render for MainView {
                     .bg(theme::pill_bg())
                     .border_1()
                     .border_color(theme::divider())
-                    .text_sm()
+                    .text_body()
                     .child(notice),
             ))
         });

@@ -8,8 +8,9 @@ use std::{
 
 use gpui::{
     AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::{
     Icon, IconName, WindowExt as _,
@@ -30,11 +31,13 @@ use work_chat_core::{
     spaces::{SpaceChild, SpaceDirectory},
 };
 
+use super::resizable::ResizablePanel;
 use super::{
     avatar::avatar,
     rail,
     room_menu::{self, RoomAction},
 };
+use crate::theme::TextScale as _;
 use crate::{format, runtime, theme};
 
 /// What the chat list asks the main view to do.
@@ -134,6 +137,12 @@ pub struct ChatList {
     results: SearchResults,
     /// The user's own name and photo, for the rail.
     me: Option<Person>,
+    /// The list's width, as dragged; saved once the drag pauses, or when
+    /// the app quits or the list goes before then.
+    list_width: Pixels,
+    width_saved: bool,
+    _save_width: Option<Task<()>>,
+    _save_width_on_exit: [gpui::Subscription; 2],
     _me_task: Option<Task<()>>,
     _feeds: Vec<Task<()>>,
 }
@@ -141,6 +150,11 @@ pub struct ChatList {
 impl EventEmitter<ChatListEvent> for ChatList {}
 
 const ROW_HEIGHT: f32 = 68.;
+/// The list's width (the rail aside) unless the user drags it, and how far
+/// they may: at most half the window, so the chat keeps the rest.
+const LIST_WIDTH: Pixels = px(340.);
+const LIST_MIN: Pixels = px(260.);
+const LIST_MAX: Pixels = px(560.);
 
 impl ChatList {
     pub fn new(session: &Session, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -208,6 +222,16 @@ impl ChatList {
             others_collapsed: HashSet::new(),
             results: SearchResults::default(),
             me: None,
+            list_width: crate::settings::get(cx).chat_list_width.map_or(LIST_WIDTH, |width| px(width as f32)),
+            width_saved: true,
+            _save_width: None,
+            _save_width_on_exit: [
+                cx.on_app_quit(|this, cx| {
+                    this.save_width(cx);
+                    async {}
+                }),
+                cx.on_release(|this, cx| this.save_width(cx)),
+            ],
             _me_task: None,
             _feeds: vec![rooms_task, spaces_task],
         };
@@ -421,7 +445,7 @@ impl ChatList {
                 .px_3()
                 .pt_3()
                 .pb_1()
-                .text_xs()
+                .text_caption()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::text_muted())
                 .child(title.to_owned())
@@ -477,7 +501,7 @@ impl ChatList {
                         .child(
                             v_flex().min_w_0().child(div().truncate().child(person.display_name().to_owned())).child(
                                 div()
-                                    .text_sm()
+                                    .text_small()
                                     .truncate()
                                     .text_color(theme::text_muted())
                                     .child(person.user_id.to_string()),
@@ -537,12 +561,12 @@ impl ChatList {
                                         .child(
                                             div()
                                                 .flex_none()
-                                                .text_xs()
+                                                .text_caption()
                                                 .text_color(theme::text_muted())
                                                 .child(format::list_time(hit.timestamp)),
                                         ),
                                 )
-                                .child(div().text_sm().truncate().text_color(theme::text_muted()).child(format!(
+                                .child(div().text_small().truncate().text_color(theme::text_muted()).child(format!(
                                     "{}: {}",
                                     hit.sender_name,
                                     snippet(&hit.text, &results.query)
@@ -557,7 +581,7 @@ impl ChatList {
             })
             .when(results.loading, |this| this.child(h_flex().justify_center().py_3().child(Spinner::new())))
             .when(nothing, |this| {
-                this.child(div().p_6().text_sm().text_color(theme::text_muted()).child("Nothing found"))
+                this.child(div().p_6().text_small().text_color(theme::text_muted()).child("Nothing found"))
             })
     }
 
@@ -945,7 +969,7 @@ impl Render for ChatList {
                                 .h(px(ROW_HEIGHT))
                                 .px_4()
                                 .gap_2()
-                                .text_sm()
+                                .text_small()
                                 .text_color(theme::text_muted())
                                 .child(*text)
                                 .into_any_element();
@@ -984,7 +1008,7 @@ impl Render for ChatList {
             .flex_1()
             .min_h_0()
             .when_some(empty, |this, text| {
-                this.child(div().p_6().text_sm().text_color(theme::text_muted()).child(text))
+                this.child(div().p_6().text_small().text_color(theme::text_muted()).child(text))
             })
             .child(list)
             .into_any_element();
@@ -993,15 +1017,39 @@ impl Render for ChatList {
 }
 
 impl ChatList {
+    fn set_list_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        self.list_width = width;
+        self.width_saved = false;
+        cx.notify();
+        // Saved when the drag rests, not on every move.
+        self._save_width = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            this.update(cx, |this, cx| this.save_width(cx)).ok();
+        }));
+    }
+
+    fn save_width(&mut self, cx: &mut gpui::App) {
+        if std::mem::replace(&mut self.width_saved, true) {
+            return;
+        }
+        let width = self.list_width;
+        crate::settings::update(cx, |settings| {
+            settings.chat_list_width = (width != LIST_WIDTH).then_some(f32::from(width) as u32)
+        });
+    }
+
     /// The rail, the search box, and the list (or search results) below.
     fn frame(&mut self, content: gpui::AnyElement, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let max = LIST_MAX.min(window.viewport_size().width / 2.);
+        let list = cx.entity().downgrade();
         h_flex().h_full().flex_none().child(rail::render(self, window, cx)).child(
-            v_flex()
-                .w(px(340.))
-                .h_full()
+            ResizablePanel::new("chat-list-edge", self.list_width, LIST_MIN, max, LIST_WIDTH)
+                .on_resize(move |width, _, cx| {
+                    list.update(cx, |list, cx| list.set_list_width(width, cx)).ok();
+                })
+                .flex()
+                .flex_col()
                 .bg(theme::list_bg())
-                .border_r_1()
-                .border_color(theme::divider())
                 .child(
                     h_flex()
                         .p_2()
@@ -1051,7 +1099,7 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
             .flex()
             .items_center()
             .justify_center()
-            .text_xs()
+            .text_caption()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(fg)
             .child(if room.mentions > 0 {
@@ -1078,7 +1126,7 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
                         div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(room.name.clone()),
                     )
                     .children(mute)
-                    .children(time.map(|t| div().text_xs().text_color(muted).child(t))),
+                    .children(time.map(|t| div().text_caption().text_color(muted).child(t))),
             )
             .child(
                 h_flex()
@@ -1088,7 +1136,7 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
                             .flex_1()
                             .min_w_0()
                             .gap_1()
-                            .text_sm()
+                            .text_small()
                             .child(
                                 div()
                                     .flex_none()
@@ -1106,7 +1154,7 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
                         None => h_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(muted).child(preview)),
+                            .child(div().flex_1().min_w_0().truncate().text_small().text_color(muted).child(preview)),
                     })
                     .children(badge)
                     .children(pin),
@@ -1135,7 +1183,7 @@ fn others_row(count: usize, collapsed: bool) -> gpui::Div {
                 .min_w_0()
                 .gap_0p5()
                 .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child("Other rooms in this space"))
-                .child(div().truncate().text_sm().text_color(theme::text_muted()).child(if count == 1 {
+                .child(div().truncate().text_small().text_color(theme::text_muted()).child(if count == 1 {
                     "1 room you haven\u{2019}t joined".to_owned()
                 } else {
                     format!("{count} rooms you haven\u{2019}t joined")
@@ -1161,7 +1209,7 @@ fn unjoined_row(child: &SpaceChild, selected: bool, cx: &mut gpui::App) -> gpui:
             .min_w_0()
             .gap_0p5()
             .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(child.name.clone()))
-            .child(div().truncate().text_sm().text_color(muted).child(about)),
+            .child(div().truncate().text_small().text_color(muted).child(about)),
     )
 }
 

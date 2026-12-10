@@ -4,13 +4,14 @@
 use std::sync::Arc;
 
 use gpui::{
-    AnimationExt as _, AnyElement, App, ClickEvent, Context, FontWeight, Image, ImageSource, InteractiveElement as _,
-    IntoElement, ObjectFit, ParentElement as _, ScrollEvent, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, WeakEntity, Window, div, img, prelude::FluentBuilder as _, px, relative,
+    AnimationExt as _, AnyElement, App, ClickEvent, ClipboardItem, Context, Focusable as _, FontWeight, HitboxBehavior,
+    Image, ImageSource, InteractiveElement as _, IntoElement, LongPressEvent, MouseButton, MouseUpEvent, ObjectFit,
+    ParentElement as _, Pixels, Point, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, TouchPhase, WeakEntity, Window, canvas, div, img, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::{
-    Icon, IconName, h_flex,
-    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+    Icon, IconName, ThemeStyled as _, h_flex,
+    menu::{PopupMenu, PopupMenuItem},
     spinner::Spinner,
     text::{TextView, TextViewStyle},
     v_flex,
@@ -30,6 +31,7 @@ use super::{
     avatar::avatar,
     chat::{ChatEvent, ChatView, MessageAction, RowContext, Target},
 };
+use crate::theme::TextScale as _;
 use crate::{
     format,
     media::{MediaCache, MediaState},
@@ -102,7 +104,7 @@ fn row_content(
             .py_1()
             .justify_center()
             .bg(theme::pill_bg())
-            .text_sm()
+            .text_small()
             .text_color(theme::link())
             .child("Unread messages")
             .into_any_element(),
@@ -217,7 +219,7 @@ fn notice_in_run(
                         .px_2()
                         .rounded_full()
                         .cursor_pointer()
-                        .text_xs()
+                        .text_caption()
                         .text_color(theme::link())
                         .hover(|this| this.bg(theme::hover()))
                         .on_click(toggle)
@@ -243,7 +245,7 @@ fn notice_in_run(
                 .bg(theme::pill_bg())
                 .cursor_pointer()
                 .hover(|this| this.bg(theme::hover()))
-                .text_sm()
+                .text_small()
                 .font_weight(FontWeight::MEDIUM)
                 .on_click(toggle)
                 .child(div().min_w_0().truncate().child(text.to_owned()))
@@ -272,7 +274,7 @@ fn centred_pill(text: String, roomy: bool) -> impl IntoElement {
             .py(if roomy { px(4.) } else { px(2.) })
             .rounded_xl()
             .bg(theme::pill_bg())
-            .text_sm()
+            .text_small()
             .text_center()
             .font_weight(FontWeight::MEDIUM)
             .child(text),
@@ -284,7 +286,7 @@ fn map_link(id: SharedString, lat: f64, lon: f64, extra: String) -> gpui::Statef
     let url = format!("https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=16/{lat}/{lon}");
     div()
         .id(id)
-        .text_sm()
+        .text_body()
         .text_color(theme::link())
         .cursor_pointer()
         .child(format!("{lat:.5}, {lon:.5}{extra} \u{b7} Show on map"))
@@ -321,7 +323,7 @@ fn bubble_row(
         bubble = bubble.child(
             div()
                 .id(SharedString::from(format!("name-{}", event.key)))
-                .text_sm()
+                .text_body()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::peer_color(event.sender.as_str()))
                 .cursor_pointer()
@@ -339,9 +341,15 @@ fn bubble_row(
                 .on_click(tap(&view, move |chat, _, cx| chat.reveal(jump_to.clone(), None, cx))),
         );
     }
-    bubble = bubble.child(body(event, view.clone(), cx));
+    let reactions = reactions(&target, &view);
+    // Like Telegram, the time sits in the text's last line when it fits
+    // there, and on a line of its own when not; below reactions or a
+    // thread it keeps its own line.
+    let meta_room = (reactions.is_none() && event.thread.is_none()).then(|| meta_width(event, seen, cx));
+    let (content, room_kept) = body(&target, view.clone(), meta_room, cx);
+    bubble = bubble.child(content);
     // Reactions share their line with the time, like Telegram.
-    bubble = match reactions(&target, &view) {
+    bubble = match reactions {
         Some(reactions) => bubble.child(
             h_flex()
                 .items_end()
@@ -349,16 +357,19 @@ fn bubble_row(
                 .child(div().flex_1().min_w_0().child(reactions))
                 .child(div().flex_none().child(meta(event, seen))),
         ),
+        // In the room the text left at its end: the bubble's padding in
+        // from its corner.
+        None if room_kept => bubble.relative().child(div().absolute().right_3().bottom_1p5().child(meta(event, seen))),
         None => bubble.child(meta(event, seen)),
     };
     if let Some(summary) = &event.thread {
         bubble = bubble.child(thread_block(event, summary, thread, own, swipe, &view, cx));
     }
-    let menu_target = target.clone();
-    let menu_view = view.clone();
     let bubble = bubble
         .id(SharedString::from(format!("bubble-{}", event.key)))
-        .context_menu(move |menu, window, cx| message_menu(menu, &menu_target, &menu_view, window, cx));
+        .relative()
+        .child(long_press_menu(&target, &view))
+        .on_mouse_up(MouseButton::Right, open_menu(&target, &view));
 
     let avatar_slot = show_peer.then(|| {
         let slot = div().w(px(AVATAR)).flex_none();
@@ -505,11 +516,144 @@ fn open_user(
     tap(view, move |_, _, cx| cx.emit(ChatEvent::OpenUser(user.clone())))
 }
 
+/// A right click on a message opens its menu there: the quick reactions in a
+/// bar above the pointer, the actions under it, like Telegram. The chat view
+/// draws both (`ChatView::show_message_menu`).
+///
+/// On the release, not the press: a right click on a link in the text is
+/// only reported then, and opens the menu with the link's own items instead
+/// (`text`). The text's handler goes first and stops the event, so one
+/// right click opens one menu.
+fn open_menu(target: &Target, view: &WeakEntity<ChatView>) -> impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static {
+    let (target, view) = (target.clone(), view.clone());
+    move |event, window, cx| {
+        cx.stop_propagation();
+        show_menu(target.clone(), view.clone(), None, event.position, window, cx);
+    }
+}
+
+/// Opens the message's menu on a long press, filling its parent: a finger
+/// has no right button. Selectable text keeps its long press, which selects.
+fn long_press_menu(target: &Target, view: &WeakEntity<ChatView>) -> impl IntoElement {
+    let (target, view) = (target.clone(), view.clone());
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
+                if phase.bubble()
+                    && event.phase == TouchPhase::Started
+                    && !window.default_prevented()
+                    && hitbox.is_hovered(window)
+                    && !gpui_base::TextSelection::is_selectable_at(event.start_position, window, cx)
+                {
+                    window.prevent_default();
+                    show_menu(target.clone(), view.clone(), None, event.start_position, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// A link a message menu was opened on, with what opening it needs.
+#[derive(Clone)]
+struct MenuLink {
+    url: SharedString,
+    /// The message's links whose text says something else (`hidden_links`).
+    hidden: Arc<[String]>,
+}
+
+fn show_menu(
+    target: Target,
+    view: WeakEntity<ChatView>,
+    link: Option<MenuLink>,
+    position: Point<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // Built in the next frame, as the library's context menus are: the
+    // click has settled focus by then, and the chat view isn't being updated
+    // while the menu reads it.
+    window.defer(cx, move |window, cx| {
+        let previous_focus = window.focused(cx);
+        let menu = PopupMenu::build(window, cx, |menu, _, cx| {
+            // Focus goes back there when the menu closes.
+            let menu = match previous_focus {
+                Some(focus) => menu.action_context(focus),
+                None => menu,
+            };
+            message_menu(menu, &target, &view, link.as_ref(), cx)
+        });
+        if menu.read(cx).is_empty() && !reactable(&target.event) {
+            return;
+        }
+        menu.focus_handle(cx).focus(window, cx);
+        view.update(cx, |chat, cx| chat.show_message_menu(target, position, menu, window, cx)).ok();
+    });
+}
+
+/// Whether reactions can be added to `event`.
+fn reactable(event: &EventEntry) -> bool {
+    event.event_id.is_some()
+        && !matches!(event.body, EventBody::Redacted | EventBody::Undecryptable(_) | EventBody::Service { .. })
+}
+
+/// The quick reactions over a message's menu, or `None` when the message
+/// takes none. Ours are marked; a press adds or removes one.
+pub fn reaction_bar(target: &Target, view: &WeakEntity<ChatView>, cx: &App) -> Option<AnyElement> {
+    let event = &target.event;
+    if !reactable(event) {
+        return None;
+    }
+    Some(
+        h_flex()
+            .id("reaction-bar")
+            .p_1()
+            .gap_0p5()
+            .popover_style(cx)
+            .rounded_full()
+            .occlude()
+            .children(QUICK_REACTIONS.iter().map(|key| {
+                let mine = event.reactions.iter().any(|reaction| reaction.by_me && reaction.key == *key);
+                let (target, view) = (target.clone(), view.clone());
+                div()
+                    .id(SharedString::from(format!("quick-reaction-{key}")))
+                    .size(px(REACTION_BUTTON))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .text_size(theme::font::EMOJI)
+                    .cursor_pointer()
+                    .when(mine, |this| this.bg(theme::accent().opacity(0.35)))
+                    .hover(|style| style.bg(theme::hover()))
+                    .child(*key)
+                    // On the press: the menu closes on any press outside it,
+                    // so there is no release to click with. The release is
+                    // kept from the timeline, where it could open a link.
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        view.update(cx, |chat, cx| {
+                            chat.close_message_menu_on_press(cx);
+                            chat.toggle_reaction(target.clone(), key, window, cx);
+                        })
+                        .ok();
+                    })
+            }))
+            .into_any_element(),
+    )
+}
+
+/// The reaction bar's height: its buttons and padding.
+pub const REACTION_BAR_HEIGHT: f32 = REACTION_BUTTON + 8.;
+const REACTION_BUTTON: f32 = 36.;
+
 fn message_menu(
     menu: PopupMenu,
     target: &Target,
     view: &WeakEntity<ChatView>,
-    window: &mut Window,
+    link: Option<&MenuLink>,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let item = |label: &'static str, icon: Lucide, action: MessageAction| {
@@ -520,9 +664,23 @@ fn message_menu(
         })
     };
     let event = &target.event;
-    let reactable = event.event_id.is_some()
-        && !matches!(event.body, EventBody::Redacted | EventBody::Undecryptable(_) | EventBody::Service { .. });
     let mut menu = menu;
+    if let Some(link) = link {
+        let (open, view) = (link.clone(), view.clone());
+        let url = link.url.clone();
+        menu = menu
+            .item(
+                PopupMenuItem::new("Open link")
+                    .icon(Lucide::ExternalLink)
+                    .on_click(move |_, window, cx| follow_link(&open.url, &open.hidden, &view, window, cx)),
+            )
+            .item(
+                PopupMenuItem::new("Copy link")
+                    .icon(Lucide::Link)
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()))),
+            )
+            .separator();
+    }
     if event.send_state == SendState::Failed {
         menu = menu
             .item(item("Send again", Lucide::RotateCw, MessageAction::Retry))
@@ -535,22 +693,6 @@ fn message_menu(
             menu = menu.item(item("Reply in thread", Lucide::MessagesSquare, MessageAction::ReplyInThread));
         }
     }
-    if reactable {
-        let view = view.clone();
-        let target = target.clone();
-        menu = menu.submenu_with_icon(Some(Icon::new(Lucide::Heart)), "React", window, cx, move |menu, _, _| {
-            QUICK_REACTIONS.iter().fold(menu, |menu, key| {
-                let view = view.clone();
-                let target = target.clone();
-                menu.item(PopupMenuItem::new(*key).on_click(move |_, window, cx| {
-                    view.update(cx, |chat, cx| {
-                        chat.message_action(MessageAction::React(key), target.clone(), window, cx)
-                    })
-                    .ok();
-                }))
-            })
-        });
-    }
     if event.text().is_some() {
         menu = menu.item(item("Copy text", Lucide::Copy, MessageAction::Copy));
     }
@@ -562,7 +704,7 @@ fn message_menu(
         menu = menu.item(item("Forward", Lucide::Forward, MessageAction::Forward));
     }
     if event.event_id.is_some() {
-        menu = menu.item(item("Copy link", Lucide::Link, MessageAction::CopyLink));
+        menu = menu.item(item("Copy message link", Lucide::Link, MessageAction::CopyLink));
     }
     if event.can_edit && event.text().is_some() {
         menu = menu.item(item("Edit", Lucide::Pencil, MessageAction::Edit));
@@ -615,7 +757,7 @@ fn reactions(target: &Target, view: &WeakEntity<ChatView>) -> Option<AnyElement>
                     .px_2()
                     .py_0p5()
                     .rounded_full()
-                    .text_sm()
+                    .text_small()
                     .cursor_pointer()
                     .when(reaction.by_me, |this| this.bg(theme::accent()).text_color(theme::on_accent()))
                     .when(!reaction.by_me, |this| this.bg(theme::hover()))
@@ -671,7 +813,7 @@ fn thread_block(
                     .id(SharedString::from(format!("thread-{}", root.key)))
                     .gap_2()
                     .cursor_pointer()
-                    .text_sm()
+                    .text_small()
                     .child(Icon::new(Lucide::MessagesSquare).size(px(16.)).text_color(link))
                     .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(link).child(count))
                     .children(latest.map(|latest| {
@@ -710,7 +852,7 @@ fn thread_block(
                 .id(SharedString::from(format!("thread-{}", root.key)))
                 .gap_2()
                 .cursor_pointer()
-                .text_sm()
+                .text_small()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(link)
                 .child(Icon::new(Lucide::MessagesSquare).size(px(16.)))
@@ -723,7 +865,7 @@ fn thread_block(
         .child(
             div()
                 .id(SharedString::from(format!("thread-write-{}", root.key)))
-                .text_sm()
+                .text_small()
                 .cursor_pointer()
                 .text_color(link)
                 .child("Reply in thread\u{2026}")
@@ -745,8 +887,6 @@ fn thread_reply(
     let name_color = if in_own_bubble { theme::text() } else { theme::peer_color(event.sender.as_str()) };
     let muted = if in_own_bubble { theme::text_muted_out() } else { theme::text_muted() };
     let open_user = open_user(view, &event.sender);
-    let menu_target = target.clone();
-    let menu_view = view.clone();
     // A card of the bubble's colour, so it blends in at rest and a swipe
     // slides it out whole. Its padding hangs into the bubble's, keeping the
     // replies in line with the rest of the bubble.
@@ -775,7 +915,7 @@ fn thread_reply(
                 .child(
                     h_flex()
                         .gap_2()
-                        .text_sm()
+                        .text_body()
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -783,20 +923,22 @@ fn thread_reply(
                                 .truncate()
                                 .child(event.sender_name.clone()),
                         )
-                        .child(div().text_xs().text_color(muted).child(format::time(event.timestamp)))
-                        .children(shield_label(event).map(|label| div().text_xs().child(label)))
-                        .when(event.edited, |this| this.child(div().text_xs().text_color(muted).child("edited")))
+                        .child(div().text_caption().text_color(muted).child(format::time(event.timestamp)))
+                        .children(shield_label(event).map(|label| div().text_caption().child(label)))
+                        .when(event.edited, |this| this.child(div().text_caption().text_color(muted).child("edited")))
                         .when(event.is_own && event.send_state != SendState::Sent, |this| {
-                            this.child(div().text_xs().text_color(muted).child(match event.send_state {
+                            this.child(div().text_caption().text_color(muted).child(match event.send_state {
                                 SendState::Failed => "⚠ not sent \u{b7} right-click to retry",
                                 _ => "🕓",
                             }))
                         }),
                 )
-                .child(body(event, view.clone(), cx))
+                .child(body(&target, view.clone(), None, cx).0)
                 .children(reactions(&target, view)),
         )
-        .context_menu(move |menu, window, cx| message_menu(menu, &menu_target, &menu_view, window, cx));
+        .relative()
+        .child(long_press_menu(&target, view))
+        .on_mouse_up(MouseButton::Right, open_menu(&target, view));
     swipeable(row.into_any_element(), &target, true, swipe, view)
 }
 
@@ -813,28 +955,83 @@ fn reply_quote(reply: &ReplyPreview, own: bool) -> impl IntoElement {
                 .px_2()
                 .py_1()
                 .min_w_0()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(color).child(name))
-                .child(div().text_sm().truncate().child(reply.text.clone().unwrap_or_else(|| "Loading…".to_owned()))),
+                .child(div().text_small().font_weight(FontWeight::SEMIBOLD).text_color(color).child(name))
+                .child(
+                    div().text_small().truncate().child(reply.text.clone().unwrap_or_else(|| "Loading…".to_owned())),
+                ),
         )
 }
 
+/// Between the parts of the time line.
+const META_GAP: f32 = 4.;
+/// The send state's ticks.
+const META_ICON: f32 = 14.;
+/// Between a message's last word and its time.
+const META_SPACE: f32 = 8.;
+
+/// The time line: a trust warning, "edited", the time, and for one's own
+/// messages how far they got: a clock while sending, a tick once sent,
+/// two once seen, or "not sent".
 fn meta(event: &EventEntry, seen: bool) -> impl IntoElement {
     let color = if event.is_own { theme::text_muted_out() } else { theme::text_muted() };
-    let status = match (event.is_own, event.send_state) {
-        (false, _) => "",
-        (true, SendState::Sending) => " 🕓",
-        (true, SendState::Sent) if seen => " ✓✓",
-        (true, SendState::Sent) => " ✓",
-        (true, SendState::Failed) => " ⚠ not sent",
-    };
+    let failed = event.is_own && event.send_state == SendState::Failed;
     h_flex()
         .justify_end()
-        .gap_1()
-        .text_xs()
-        .text_color(if event.send_state == SendState::Failed { theme::danger() } else { color })
+        .gap(px(META_GAP))
+        .text_caption()
+        .text_color(if failed { theme::danger() } else { color })
         .children(shield_label(event))
         .when(event.edited, |this| this.child("edited"))
-        .child(format!("{}{status}", format::time(event.timestamp)))
+        .child(format::time(event.timestamp))
+        .when(failed, |this| this.child(NOT_SENT))
+        .children(send_icon(event, seen).map(|icon| Icon::new(icon).size(px(META_ICON))))
+}
+
+const NOT_SENT: &str = "\u{26a0} not sent";
+
+fn send_icon(event: &EventEntry, seen: bool) -> Option<Lucide> {
+    match (event.is_own, event.send_state) {
+        (true, SendState::Sending) => Some(Lucide::Clock),
+        (true, SendState::Sent) if seen => Some(Lucide::CheckCheck),
+        (true, SendState::Sent) => Some(Lucide::Check),
+        _ => None,
+    }
+}
+
+/// How wide [`meta`] draws, so a message's text can leave that much room
+/// at its end.
+fn meta_width(event: &EventEntry, seen: bool, cx: &App) -> Pixels {
+    use gpui_component::ActiveTheme as _;
+    let failed = event.is_own && event.send_state == SendState::Failed;
+    let texts = [
+        shield_text(event),
+        event.edited.then(|| "edited".to_owned()),
+        Some(format::time(event.timestamp)),
+        failed.then(|| NOT_SENT.to_owned()),
+    ];
+    let text_system = cx.text_system();
+    let font = text_system.resolve_font(&gpui::font(cx.theme().font_family.clone()));
+    let size = theme::font::CAPTION;
+    // A glyph the font lacks (the warning sign) counts as a square.
+    let text_width = |text: &str| {
+        text.chars()
+            .fold(px(0.), |sum, ch| sum + text_system.advance(font, size, ch).map_or(size, |advance| advance.width))
+    };
+    let mut parts = 0;
+    let mut width = px(0.);
+    for text in texts.iter().flatten() {
+        parts += 1;
+        width += text_width(text);
+    }
+    if send_icon(event, seen).is_some() {
+        parts += 1;
+        width += px(META_ICON);
+    }
+    width + px(META_GAP) * (parts - 1) as f32 + px(META_SPACE)
+}
+
+fn shield_text(event: &EventEntry) -> Option<String> {
+    event.shield.map(|shield| format!("\u{26a0} {}", shield.reason))
 }
 
 /// "⚠ Not encrypted" and the like, for messages that can't be fully trusted.
@@ -847,11 +1044,15 @@ fn shield_label(event: &EventEntry) -> Option<impl IntoElement + use<>> {
     } else {
         theme::text_muted()
     };
-    Some(div().text_color(color).child(format!("\u{26a0} {}", shield.reason)))
+    Some(div().text_color(color).child(shield_text(event)?))
 }
 
-fn body(event: &EventEntry, view: WeakEntity<ChatView>, cx: &mut App) -> AnyElement {
-    match &event.body {
+/// What the message holds. Given `meta_room`, text ends with that much
+/// room for the time; the flag says whether it did, which only a text
+/// alone (with no link preview under it) can.
+fn body(target: &Target, view: WeakEntity<ChatView>, meta_room: Option<Pixels>, cx: &mut App) -> (AnyElement, bool) {
+    let event = &target.event;
+    let element = match &event.body {
         EventBody::Text { kind, body, html } => {
             let marks =
                 event.event_id.as_ref().and_then(|id| view.upgrade().and_then(|chat| chat.read(cx).find_highlight(id)));
@@ -866,11 +1067,12 @@ fn body(event: &EventEntry, view: WeakEntity<ChatView>, cx: &mut App) -> AnyElem
             .then(|| first_url(shown.as_deref().unwrap_or(body)))
             .flatten()
             .and_then(|url| link_preview_card(&event.key, url, view.clone(), cx));
-            let text = text(&event.key, kind, body, html.as_deref(), marks.as_deref(), revealed, view);
-            match card {
-                Some(card) => v_flex().gap_1p5().child(text).child(card).into_any_element(),
-                None => text,
-            }
+            let room = meta_room.filter(|_| card.is_none());
+            let text = text(target, kind, body, html.as_deref(), marks.as_deref(), revealed, room, view);
+            return match card {
+                Some(card) => (v_flex().gap_1p5().child(text).child(card).into_any_element(), false),
+                None => (text, room.is_some()),
+            };
         }
         EventBody::Image(item) => media_box(&event.key, item, false, view, cx),
         EventBody::Video(item) => media_box(&event.key, item, true, view, cx),
@@ -885,7 +1087,8 @@ fn body(event: &EventEntry, view: WeakEntity<ChatView>, cx: &mut App) -> AnyElem
         EventBody::Location { description, geo_uri } => location(description, geo_uri),
         EventBody::LiveLocation(live) => live_location(live),
         EventBody::Call(call) => call_card(event, call, view),
-    }
+    };
+    (element, false)
 }
 
 /// A poll: pick answers; results show once voted (open polls) or ended.
@@ -908,7 +1111,10 @@ fn poll_view(event: &EventEntry, poll: &work_chat_core::timeline::Poll, view: We
         .child(div().font_weight(FontWeight::SEMIBOLD).child(poll.question.clone()))
         .when(multiple, |this| {
             this.child(
-                div().text_xs().text_color(theme::text_muted()).child(format!("Choose up to {}", poll.max_selections)),
+                div()
+                    .text_caption()
+                    .text_color(theme::text_muted())
+                    .child(format!("Choose up to {}", poll.max_selections)),
             )
         })
         .children(poll.answers.iter().enumerate().map(|(ix, answer)| {
@@ -943,7 +1149,7 @@ fn poll_view(event: &EventEntry, poll: &work_chat_core::timeline::Poll, view: We
                         .when(show_results, |this| {
                             this.child(
                                 div()
-                                    .text_sm()
+                                    .text_small()
                                     .text_color(theme::text_muted())
                                     .child(format!("{}%", (share * 100.).round())),
                             )
@@ -979,7 +1185,7 @@ fn poll_view(event: &EventEntry, poll: &work_chat_core::timeline::Poll, view: We
                     })
                 })
         }))
-        .child(div().text_xs().text_color(theme::text_muted()).child(footer))
+        .child(div().text_caption().text_color(theme::text_muted()).child(footer))
         .into_any_element()
 }
 
@@ -1067,7 +1273,7 @@ fn call_card(event: &EventEntry, call: &work_chat_core::timeline::Call, view: We
             v_flex()
                 .flex_1()
                 .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                .child(div().text_sm().text_color(theme::text_muted()).child(detail)),
+                .child(div().text_small().text_color(theme::text_muted()).child(detail)),
         )
         .when(can_join, |this| {
             this.child(
@@ -1106,7 +1312,7 @@ fn live_location(live: &work_chat_core::timeline::LiveLocation) -> AnyElement {
                             .unwrap_or_else(|| "Live location".to_owned()),
                     ),
                 )
-                .child(div().text_xs().text_color(theme::text_muted()).child(status))
+                .child(div().text_caption().text_color(theme::text_muted()).child(status))
                 .child(match coords {
                     Some((lat, lon)) => {
                         let updated =
@@ -1114,7 +1320,7 @@ fn live_location(live: &work_chat_core::timeline::LiveLocation) -> AnyElement {
                         map_link(format!("live-map-{lat}-{lon}").into(), lat, lon, updated).into_any_element()
                     }
                     None => div()
-                        .text_sm()
+                        .text_small()
                         .text_color(theme::text_muted())
                         .child(if live.live {
                             "Waiting for the first position\u{2026}"
@@ -1132,14 +1338,17 @@ fn muted(text: &str) -> AnyElement {
 }
 
 fn text(
-    key: &str,
+    target: &Target,
     kind: &TextKind,
     body: &str,
     html: Option<&str>,
     marks: Option<&[String]>,
     revealed: bool,
+    meta_room: Option<Pixels>,
     chat: WeakEntity<ChatView>,
 ) -> AnyElement {
+    let key = target.event.key.as_str();
+    let target = target.clone();
     let id = SharedString::from(format!("text-{key}"));
     // Links whose text says something other than where they go: these
     // show the real address before opening.
@@ -1152,29 +1361,96 @@ fn text(
         Some(words) => mark_words(&html, words),
         None => html,
     };
+    let html = match meta_room {
+        Some(width) => with_meta_room(&html, width),
+        None => html,
+    };
     let view = TextView::html(id, html);
     let view = view
         .style(TextViewStyle::default().paragraph_gap(gpui::rems(0.4)))
         .selectable(true)
         // Never fetch images embedded in message HTML: they can be remote
         // URLs used to track who read a message.
-        .image_source(|_| ImageSource::Image(Arc::new(Image::empty())))
-        .on_link_click(move |url, _, window, cx| {
-            if hidden.iter().any(|href| href == url.as_ref()) && crate::external::is_web(url) {
-                let url = url.to_string();
-                let title = "Open this link?";
-                let text = format!("The link\u{2019}s text doesn\u{2019}t match where it goes:\n{url}");
-                super::confirm(window, cx, chat.clone(), title, text, "Open", false, move |_, _, _| {
-                    crate::external::open_web(&url)
-                });
+        .image_source(|uri| {
+            if uri.as_ref() == META_ROOM_SRC {
+                ImageSource::Image(META_ROOM_IMAGE.clone())
             } else {
-                open_link(url, &chat, cx);
+                ImageSource::Image(Arc::new(Image::empty()))
+            }
+        })
+        .on_link_click(move |url, click, window, cx| {
+            // A right click or a long press opens the message's menu, with
+            // the link's items; a spoiler's cover is no link to offer.
+            let menu_at = match click {
+                ClickEvent::Mouse(click) if click.up.button == MouseButton::Right => Some(click.up.position),
+                ClickEvent::Touch(touch) if touch.long_press => Some(touch.position),
+                // Other buttons, such as back and forward, open nothing.
+                ClickEvent::Mouse(click) if !matches!(click.up.button, MouseButton::Left | MouseButton::Middle) => {
+                    return;
+                }
+                _ => None,
+            };
+            match menu_at {
+                Some(position) => {
+                    let link =
+                        (!url.starts_with(SPOILER_LINK)).then(|| MenuLink { url: url.clone(), hidden: hidden.clone() });
+                    show_menu(target.clone(), chat.clone(), link, position, window, cx);
+                }
+                None => follow_link(url, &hidden, &chat, window, cx),
             }
         });
     match kind {
         TextKind::Normal => view.into_any_element(),
         TextKind::Notice => div().text_color(theme::text_muted()).child(view).into_any_element(),
         TextKind::Emote => div().italic().child(view).into_any_element(),
+    }
+}
+
+/// The room a message's text leaves at its end for the time: a clear image
+/// as wide as the time, so the time fits in the last line when that has
+/// room, and the text wraps to give it a line of its own when not.
+const META_ROOM_SRC: &str = "work-chat-meta:";
+/// One transparent pixel, as PNG. Message HTML may name it too, which only
+/// draws a clear box: no image a message names is fetched.
+static META_ROOM_IMAGE: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
+    const PNG: [u8; 68] = [
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+        0x0b, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x00, 0x02, 0x00, 0x00, 0x05, 0x00, 0x01, 0x7a, 0x5e,
+        0xab, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    Arc::new(Image::from_bytes(gpui::ImageFormat::Png, PNG.to_vec()))
+});
+
+/// The text with [`META_ROOM_SRC`] at the end of its last line: inside the
+/// blocks it closes (the last paragraph or list item), after the inline
+/// elements. A code block or table holds no images, so after one the room
+/// takes a line below it.
+fn with_meta_room(html: &str, width: Pixels) -> String {
+    // In a span: an image straight in the document is a block of its own.
+    let room =
+        format!(r#"<span><img src="{META_ROOM_SRC}" width="{}" height="1" alt=""></span>"#, f32::from(width).ceil());
+    let html = html.trim_end();
+    // The closing tags the text ends with, last first.
+    let mut closings = Vec::new();
+    let mut end = html.len();
+    while let Some(start) = html[..end].strip_suffix('>').and_then(|rest| rest.rfind("</")) {
+        let name = html[start + 2..end - 1].trim().to_ascii_lowercase();
+        if !name.chars().all(|ch| ch.is_ascii_alphanumeric()) || name.is_empty() {
+            break;
+        }
+        closings.push((start, name));
+        end = html[..start].trim_end().len();
+    }
+    const BLOCKS: [&str; 13] = ["p", "li", "ul", "ol", "blockquote", "div", "h1", "h2", "h3", "h4", "h5", "h6", "body"];
+    if closings.iter().any(|(_, name)| name == "pre" || name == "table") {
+        return format!("{html}{room}");
+    }
+    // Before the first block closing: inside the innermost block, after
+    // the inline elements that end there.
+    match closings.iter().rev().find(|(_, name)| BLOCKS.contains(&name.as_str())) {
+        Some((at, _)) => format!("{}{room}{}", &html[..*at], &html[*at..]),
+        None => format!("{html}{room}"),
     }
 }
 
@@ -1269,6 +1545,21 @@ fn strip_tags(html: &str) -> String {
         }
     }
     out
+}
+
+/// Opens a link of a message: one whose text says something else
+/// (`hidden`) only once the reader has seen where it goes.
+fn follow_link(url: &str, hidden: &[String], chat: &WeakEntity<ChatView>, window: &mut Window, cx: &mut App) {
+    if hidden.iter().any(|href| href == url) && crate::external::is_web(url) {
+        let url = url.to_owned();
+        let title = "Open this link?";
+        let text = format!("The link\u{2019}s text doesn\u{2019}t match where it goes:\n{url}");
+        super::confirm(window, cx, chat.clone(), title, text, "Open", false, move |_, _, _| {
+            crate::external::open_web(&url)
+        });
+    } else {
+        open_link(url, chat, cx);
+    }
 }
 
 /// Matrix links (people, rooms, messages) open in the app; web and mail
@@ -1520,12 +1811,12 @@ fn link_preview_card(key: &str, url: &str, chat: WeakEntity<ChatView>, cx: &mut 
                     .flex_1()
                     .min_w_0()
                     .children(preview.site.map(|site| {
-                        div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::accent()).child(site)
+                        div().text_small().font_weight(FontWeight::SEMIBOLD).text_color(theme::accent()).child(site)
                     }))
                     .children(
                         preview.title.map(|title| div().font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(title)),
                     )
-                    .children(preview.description.map(|text| div().text_sm().line_clamp(3).child(text))),
+                    .children(preview.description.map(|text| div().text_small().line_clamp(3).child(text))),
             )
             .children(match image {
                 Some(MediaState::Ready(image)) => {
@@ -1646,7 +1937,7 @@ fn media_box(key: &str, item: &MediaItem, is_video: bool, view: WeakEntity<ChatV
                             .px_1p5()
                             .rounded_md()
                             .bg(theme::pill_bg())
-                            .text_xs()
+                            .text_caption()
                             .child(format::duration(secs))
                     }))
                 })
@@ -1753,7 +2044,7 @@ fn voice(key: &str, item: &MediaItem, waveform: &[f32], cx: &mut App) -> AnyElem
                         }),
                 )
                 .child(
-                    h_flex().gap_2().child(div().text_sm().text_color(theme::text_muted()).child(label)).children(
+                    h_flex().gap_2().child(div().text_small().text_color(theme::text_muted()).child(label)).children(
                         match state {
                             VoiceState::Playing { rate, .. } => Some(
                                 div()
@@ -1761,7 +2052,7 @@ fn voice(key: &str, item: &MediaItem, waveform: &[f32], cx: &mut App) -> AnyElem
                                     .px_1()
                                     .rounded_sm()
                                     .bg(theme::divider())
-                                    .text_xs()
+                                    .text_caption()
                                     .cursor_pointer()
                                     .child(match rate {
                                         r if r > 1.75 => "2\u{d7}",
@@ -1819,7 +2110,7 @@ fn file(key: &str, item: &MediaItem, view: WeakEntity<ChatView>) -> AnyElement {
                 .child(div().truncate().font_weight(FontWeight::MEDIUM).child(item.filename.clone()))
                 .child(
                     div()
-                        .text_sm()
+                        .text_small()
                         .text_color(theme::text_muted())
                         .child(item.size_bytes.map(format::bytes).unwrap_or_else(|| "Open".to_owned())),
                 ),
@@ -1841,6 +2132,22 @@ fn undecryptable_text(reason: Undecryptable) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_time_room_ends_the_last_line() {
+        let room = |html: &str| {
+            super::with_meta_room(html, gpui::px(40.3))
+                .replace(r#"<span><img src="work-chat-meta:" width="41" height="1" alt=""></span>"#, "[]")
+        };
+        assert_eq!(room("hello <a href=\"x\">there</a>"), "hello <a href=\"x\">there</a>[]");
+        assert_eq!(room("one<br>two "), "one<br>two[]");
+        assert_eq!(room("<p>a</p><p>b</p>"), "<p>a</p><p>b[]</p>");
+        assert_eq!(room("<p>use <code>x</code></p>"), "<p>use <code>x</code>[]</p>");
+        assert_eq!(room("<ul><li>a</li><li>b</li></ul>\n"), "<ul><li>a</li><li>b[]</li></ul>");
+        assert_eq!(room("<blockquote><p>q</p></blockquote>"), "<blockquote><p>q[]</p></blockquote>");
+        // Code blocks and tables hold no images: the time gets a line below.
+        assert_eq!(room("<pre><code>x</code></pre>"), "<pre><code>x</code></pre>[]");
+    }
+
     #[test]
     fn trailing_breaks_are_trimmed() {
         assert_eq!(trim_html_end("hi<br><br />\n"), "hi");

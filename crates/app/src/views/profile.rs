@@ -18,6 +18,7 @@ use work_chat_core::{
 };
 
 use super::avatar::avatar;
+use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 use gpui_kit_assets::IconName as Lucide;
 
@@ -386,17 +387,17 @@ impl ProfilePanel {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_sm().truncate().child(person.display_name().to_owned()))
+                            .child(div().text_body().truncate().child(person.display_name().to_owned()))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_small()
                                     .truncate()
                                     .text_color(theme::text_muted())
                                     .child(person.user_id.to_string()),
                             ),
                     )
                     .when_some(person.power_level.filter(|level| *level >= 50), |this, level| {
-                        this.child(div().text_xs().text_color(theme::text_muted()).child(role(level)))
+                        this.child(div().text_small().text_color(theme::text_muted()).child(role(level)))
                     })
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(ProfileEvent::Open(target.clone()))))
             }))
@@ -412,14 +413,14 @@ impl ProfilePanel {
 }
 
 fn section_title(text: String) -> impl IntoElement {
-    div().pt_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_muted()).child(text)
+    div().pt_2().text_small().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_muted()).child(text)
 }
 
 fn field(label: &'static str, value: impl Into<SharedString>) -> impl IntoElement {
     v_flex()
         .gap_0p5()
-        .child(div().text_sm().child(value.into()))
-        .child(div().text_xs().text_color(theme::text_muted()).child(label))
+        .child(div().text_body().child(value.into()))
+        .child(div().text_small().text_color(theme::text_muted()).child(label))
 }
 
 /// After making someone as powerful as oneself, nothing more can be done
@@ -479,7 +480,7 @@ impl Render for ProfilePanel {
                             .gap_2()
                             .py_4()
                             .child(avatar(user.id.as_str(), &name, user.avatar.as_ref(), px(110.), cx))
-                            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(name)),
+                            .child(div().text_heading().font_weight(FontWeight::SEMIBOLD).child(name)),
                     )
                     .child(field("Matrix ID", user.id.to_string()))
                     // Roles mean nothing between two people.
@@ -519,7 +520,7 @@ impl Render for ProfilePanel {
                     })
                     .when(user.id != self.own_user, |this| this.child(self.moderation(user, cx)))
                     .when_some(self.error.clone(), |this, error| {
-                        this.child(div().text_sm().text_color(theme::danger()).child(error))
+                        this.child(div().text_small().text_color(theme::danger()).child(error))
                     })
                     .into_any_element()
             }
@@ -532,10 +533,10 @@ impl Render for ProfilePanel {
                         .gap_2()
                         .py_4()
                         .child(avatar(room.id.as_str(), &room.name, room.avatar.as_ref(), px(110.), cx))
-                        .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(room.name.clone()))
+                        .child(div().text_heading().font_weight(FontWeight::SEMIBOLD).child(room.name.clone()))
                         .child(
                             div()
-                                .text_sm()
+                                .text_small()
                                 .text_color(theme::text_muted())
                                 .child(format!("{} members", room.member_count)),
                         ),

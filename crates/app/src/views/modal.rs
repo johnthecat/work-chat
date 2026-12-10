@@ -31,6 +31,7 @@ use gpui_component::{
 use gpui_kit_assets::IconName as Lucide;
 
 use super::{FindInChat, FocusSearch, NextChat, OpenSettings, PreviousChat};
+use crate::theme::TextScale as _;
 use crate::{motion, theme};
 
 type Close = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -249,7 +250,7 @@ impl Modal {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_lg()
+                    .text_title()
                     .font_weight(FontWeight::SEMIBOLD)
                     .children(self.title.clone()),
             )

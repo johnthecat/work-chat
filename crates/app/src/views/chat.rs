@@ -11,11 +11,13 @@ use std::{
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AppContext as _, ClickEvent, ClipboardEntry, ClipboardItem, Context,
-    DispatchPhase, ElementId, Entity, EventEmitter, ExternalPaths, FontWeight, Image, ImageSource,
+    DismissEvent, DispatchPhase, ElementId, Entity, EventEmitter, ExternalPaths, FontWeight, Image, ImageSource,
     InteractiveElement as _, IntoElement, MouseButton, ObjectFit, ParentElement as _, PathPromptOptions, Pixels, Point,
     Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
-    StyledImage as _, Task, TouchPhase, Window, canvas, div, img, prelude::FluentBuilder as _, px,
+    StyledImage as _, Subscription, Task, TouchPhase, Window, anchored, canvas, deferred, div, img,
+    prelude::FluentBuilder as _, px,
 };
+use gpui_base::POPUP_PRIORITY;
 use gpui_component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -24,7 +26,7 @@ use gpui_component::{
         Enter as InputEnter, Escape as InputEscape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp,
         Paste, Textarea, TextareaState,
     },
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     message_scroller::{MessageScroller, MessageScrollerState},
     notification::Notification,
     spinner::Spinner,
@@ -47,6 +49,7 @@ use super::{
     modal::{self, Modal},
     viewer::GalleryItem,
 };
+use crate::theme::TextScale as _;
 use crate::{format, motion, runtime, theme};
 
 /// A file waiting in the composer until the message is sent.
@@ -83,6 +86,18 @@ pub enum ChatEvent {
     Report(OwnedEventId),
 }
 
+/// The open menu of a message (`ChatView::show_message_menu`).
+struct MessageMenu {
+    target: Target,
+    /// Where it was opened, in the window.
+    position: Point<Pixels>,
+    menu: Entity<PopupMenu>,
+    _dismissed: Subscription,
+}
+
+/// Between the reaction bar and the menu under it.
+const MENU_GAP: f32 = 6.;
+
 /// A message an action applies to, and which timeline it lives in.
 #[derive(Clone)]
 pub struct Target {
@@ -96,7 +111,6 @@ pub enum MessageAction {
     Reply,
     /// Reply in the message's thread (starting one if needed).
     ReplyInThread,
-    React(&'static str),
     Copy,
     /// Copy a matrix.to link to the message.
     CopyLink,
@@ -329,6 +343,11 @@ pub struct ChatView {
     swipe_count: usize,
     /// Runs of room changes opened up, by the key of their first event.
     expanded_notices: HashSet<String>,
+    /// The menu of a message, open where it was right-clicked.
+    message_menu: Option<MessageMenu>,
+    /// A press closed the message menu: until its release the timeline
+    /// takes no clicks, so the release doesn't open a link under the menu.
+    menu_press: bool,
     composer: Entity<TextareaState>,
     /// Whether the composer was empty when last seen, to re-render when that flips.
     composer_empty: bool,
@@ -620,6 +639,8 @@ impl ChatView {
             swipe_back: None,
             swipe_count: 0,
             expanded_notices: HashSet::new(),
+            message_menu: None,
+            menu_press: false,
             composer,
             composer_empty: true,
             attachments: Vec::new(),
@@ -804,7 +825,7 @@ impl ChatView {
                 .rounded_xl()
                 .bg(theme::pill_bg())
                 .shadow_md()
-                .text_sm()
+                .text_small()
                 .font_weight(FontWeight::MEDIUM)
                 .child(label),
         );
@@ -1124,20 +1145,20 @@ impl ChatView {
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
-                                            .text_sm()
+                                            .text_body()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(thread.sender_name.clone()),
                                     )
                                     .child(
                                         div()
                                             .flex_none()
-                                            .text_xs()
+                                            .text_caption()
                                             .text_color(theme::text_muted())
                                             .child(format::list_time(thread.last_activity)),
                                     ),
                             )
-                            .child(div().text_sm().line_clamp(2).child(thread.text.clone()))
-                            .child(div().text_xs().text_color(theme::link()).child(replies)),
+                            .child(div().text_body().line_clamp(2).child(thread.text.clone()))
+                            .child(div().text_caption().text_color(theme::link()).child(replies)),
                     )
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                         if event.standard_click() {
@@ -1186,13 +1207,13 @@ impl ChatView {
                             this.child(
                                 div()
                                     .p_4()
-                                    .text_sm()
+                                    .text_small()
                                     .text_color(theme::text_muted())
                                     .child("No threads in this chat yet."),
                             )
                         })
                         .when_some(list.error.clone(), |this, error| {
-                            this.child(div().p_4().text_sm().text_color(theme::danger()).child(error))
+                            this.child(div().p_4().text_small().text_color(theme::danger()).child(error))
                         })
                         .when(list.loading, |this| this.child(h_flex().justify_center().py_3().child(Spinner::new())))
                         .when(more, |this| {
@@ -1409,8 +1430,8 @@ impl ChatView {
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_xs().text_color(theme::link()).child(title))
-                        .child(div().truncate().text_sm().child(text)),
+                        .child(div().text_caption().text_color(theme::link()).child(title))
+                        .child(div().truncate().text_small().child(text)),
                 )
                 .child(Icon::new(Lucide::Pin).size(px(16.)).text_color(theme::text_muted()))
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -1631,7 +1652,7 @@ impl ChatView {
                 .border_color(theme::divider())
                 .child(Icon::new(Lucide::Search).text_color(theme::text_muted()))
                 .child(div().flex_1().child(Input::new(&find.input).appearance(false).cleanable(true)))
-                .child(div().text_sm().text_color(theme::text_muted()).child(status))
+                .child(div().text_small().text_color(theme::text_muted()).child(status))
                 .child(
                     Button::new("find-older")
                         .ghost()
@@ -1754,12 +1775,12 @@ impl ChatView {
                     .child(
                         h_flex()
                             .gap_2()
-                            .text_xs()
+                            .text_caption()
                             .text_color(theme::text_muted())
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
                             .child(format!("{}, {}", format::day(version.timestamp), format::time(version.timestamp))),
                     )
-                    .child(div().text_sm().child(version.text.clone()))
+                    .child(div().text_body().child(version.text.clone()))
                     .into_any_element()
             })
             .collect();
@@ -1783,7 +1804,7 @@ impl ChatView {
             .children(rows)
             .when(history.loading, |this| this.child(h_flex().justify_center().py_4().child(Spinner::new())))
             .when_some(history.error.clone(), |this, error| {
-                this.child(div().p_4().text_sm().text_color(theme::danger()).child(error))
+                this.child(div().p_4().text_small().text_color(theme::danger()).child(error))
             }),
         )
     }
@@ -1863,7 +1884,7 @@ impl ChatView {
                 .child(
                     div()
                         .flex_1()
-                        .text_sm()
+                        .text_small()
                         .child(format!("You\u{2019}re sharing your live location until {}", format::time(until))),
                 )
                 .child(Button::new("stop-live-share").small().danger().label("Stop").on_click(cx.listener(
@@ -1905,8 +1926,8 @@ impl ChatView {
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(title))
-                        .child(div().truncate().text_xs().text_color(theme::text_muted()).child(detail)),
+                        .child(div().truncate().text_small().font_weight(FontWeight::MEDIUM).child(title))
+                        .child(div().truncate().text_caption().text_color(theme::text_muted()).child(detail)),
                 )
                 .child(Button::new("request-decline").ghost().small().label("Decline").on_click(decline))
                 .child(Button::new("request-admit").primary().small().label("Let in").on_click(admit)),
@@ -1941,7 +1962,7 @@ impl ChatView {
                 .border_b_1()
                 .border_color(theme::divider())
                 .child(Icon::new(Lucide::ShieldAlert).size(px(20.)).text_color(theme::danger()))
-                .child(div().flex_1().min_w_0().text_sm().child(text))
+                .child(div().flex_1().min_w_0().text_small().child(text))
                 .child(
                     Button::new("identity-verify")
                         .primary()
@@ -2127,7 +2148,6 @@ impl ChatView {
                     cx.write_to_clipboard(ClipboardItem::new_string(link));
                 }
             }
-            MessageAction::React(key) => self.toggle_reaction(target, key, window, cx),
             MessageAction::Delete => self.confirm_delete(target, window, cx),
             MessageAction::EndPoll => self.confirm_end_poll(target, window, cx),
             MessageAction::Report => {
@@ -2168,6 +2188,103 @@ impl ChatView {
             }
         }
         cx.notify();
+    }
+
+    /// Shows `menu` for `target` at `position`, under its reaction bar,
+    /// until it closes.
+    pub fn show_message_menu(
+        &mut self,
+        target: Target,
+        position: Point<Pixels>,
+        menu: Entity<PopupMenu>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dismissed = cx.subscribe_in(&menu, window, |this, menu, _: &DismissEvent, _, cx| {
+            // A press on another message may have opened its menu already.
+            if this.message_menu.as_ref().is_some_and(|open| &open.menu == menu) {
+                this.close_message_menu(cx);
+            }
+        });
+        self.message_menu = Some(MessageMenu { target, position, menu, _dismissed: dismissed });
+        cx.notify();
+    }
+
+    pub fn close_message_menu(&mut self, cx: &mut Context<Self>) {
+        if self.message_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Closes the menu on a press, and holds the timeline's clicks until the
+    /// press is released.
+    pub fn close_message_menu_on_press(&mut self, cx: &mut Context<Self>) {
+        self.menu_press = true;
+        self.close_message_menu(cx);
+    }
+
+    /// The open message menu, over everything: the reaction bar just above
+    /// where it was opened and the actions below, kept inside the window.
+    /// Behind them, a layer that keeps the timeline from scrolling or taking
+    /// the press that closes the menu: that stays until its release.
+    fn message_menu_layer(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.message_menu.is_none() && !self.menu_press {
+            return None;
+        }
+        let blocker = div()
+            .id("message-menu-blocker")
+            .w(window.bounds().size.width)
+            .h(window.bounds().size.height)
+            .occlude()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            // A right click goes through, to open another message's menu.
+            .on_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                if event.button != MouseButton::Right {
+                    this.menu_press = true;
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|this, _, _, cx| {
+                if std::mem::take(&mut this.menu_press) {
+                    cx.notify();
+                }
+            }));
+        let layer = div()
+            .absolute()
+            .child(deferred(anchored().position(Point::default()).child(blocker)).with_priority(POPUP_PRIORITY));
+        let Some(open) = self.message_menu.as_ref() else {
+            return Some(layer.into_any_element());
+        };
+        // The message as it is now: reactions sync in while the menu is open.
+        let items = match &open.target.thread {
+            Some(root) => self.threads.get(root).map(|thread| &thread.items),
+            None => Some(&self.items),
+        };
+        let live = items.and_then(|items| {
+            items.iter().find_map(|entry| match entry {
+                TimelineEntry::Event(event) if event.key == open.target.event.key => Some(event.clone()),
+                _ => None,
+            })
+        });
+        let target = match live {
+            Some(event) => Target { thread: open.target.thread.clone(), event },
+            None => open.target.clone(),
+        };
+        let bar = message::reaction_bar(&target, &cx.entity().downgrade(), cx);
+        let rise = if bar.is_some() { px(message::REACTION_BAR_HEIGHT + MENU_GAP) } else { px(0.) };
+        let menu = v_flex().items_start().gap(px(MENU_GAP)).children(bar).child(open.menu.clone());
+        Some(
+            layer
+                .child(
+                    deferred(
+                        anchored()
+                            .position(open.position - Point::new(px(0.), rise))
+                            .snap_to_window_with_margin(px(8.))
+                            .child(motion::fade_in("message-menu", motion::QUICK, menu)),
+                    )
+                    .with_priority(POPUP_PRIORITY),
+                )
+                .into_any_element(),
+        )
     }
 
     pub fn toggle_reaction(&mut self, target: Target, key: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -2369,7 +2486,7 @@ impl ChatView {
                     .child(
                         div()
                             .w(px(48.))
-                            .text_sm()
+                            .text_body()
                             .child(format::duration(if playing { position } else { seconds }.round() as u64)),
                     )
                     .child(send)
@@ -2386,7 +2503,7 @@ impl ChatView {
                 .gap_3()
                 .child(discard)
                 .child(motion::pulse("recording-dot", div().size(px(10.)).rounded_full().bg(theme::danger())))
-                .child(div().w(px(48.)).text_sm().child(format::duration(seconds as u64)))
+                .child(div().w(px(48.)).text_body().child(format::duration(seconds as u64)))
                 .child(
                     div()
                         .flex_1()
@@ -2396,7 +2513,7 @@ impl ChatView {
                         .child(div().h_full().rounded_full().bg(theme::link()).w(gpui::relative(level))),
                 )
                 .when(at_limit, |this| {
-                    this.child(div().text_sm().text_color(theme::text_muted()).child("Limit reached"))
+                    this.child(div().text_small().text_color(theme::text_muted()).child("Limit reached"))
                 })
                 .child(
                     Button::new("stop-recording")
@@ -2701,7 +2818,7 @@ impl ChatView {
                     .child(div().truncate().child(person.display_name().to_owned()))
                     .child(
                         div()
-                            .text_sm()
+                            .text_small()
                             .truncate()
                             .text_color(if ix == self.mention_ix { theme::on_selected() } else { theme::text_muted() })
                             .child(person.user_id.to_string()),
@@ -2926,8 +3043,8 @@ impl ChatView {
                     .bg(theme::hover())
                     .child(thumb)
                     .child(
-                        v_flex().min_w_0().child(div().text_sm().truncate().child(attachment.name.clone())).child(
-                            div().text_xs().text_color(theme::text_muted()).child(format::bytes(attachment.size)),
+                        v_flex().min_w_0().child(div().text_small().truncate().child(attachment.name.clone())).child(
+                            div().text_caption().text_color(theme::text_muted()).child(format::bytes(attachment.size)),
                         ),
                     )
                     .child(
@@ -2966,7 +3083,6 @@ impl ChatView {
                 .px_4()
                 .pt_2()
                 .gap_3()
-                .bg(theme::panel_bg())
                 .child(Icon::new(icon).size(px(20.)).text_color(theme::accent()))
                 .child(
                     v_flex()
@@ -2976,9 +3092,13 @@ impl ChatView {
                         .border_color(theme::accent())
                         .pl_2()
                         .child(
-                            div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::accent()).child(title),
+                            div()
+                                .text_small()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme::accent())
+                                .child(title),
                         )
-                        .child(div().text_sm().truncate().child(text)),
+                        .child(div().text_small().truncate().child(text)),
                 )
                 .child(
                     div()
@@ -3056,7 +3176,7 @@ impl ChatView {
                     )
                     .child({
                         let line = div()
-                            .text_sm()
+                            .text_small()
                             .truncate()
                             .text_color(if typing.is_some() { theme::link() } else { theme::text_muted() })
                             .child(subtitle);
@@ -3172,7 +3292,7 @@ fn preview_text(event: &EventEntry) -> String {
 }
 
 impl Render for ChatView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.maybe_paginate(cx);
 
         let context = Rc::new(RowContext {
@@ -3239,6 +3359,7 @@ impl Render for ChatView {
             .capture_action(cx.listener(Self::composer_down))
             .capture_action(cx.listener(Self::composer_enter))
             .capture_action(cx.listener(Self::composer_tab))
+            .children(self.message_menu_layer(window, cx))
             .child(self.header(cx))
             .children(self.find_bar(cx).map(|bar| motion::rise_in("find-bar", div().child(bar))))
             .children(self.live_share_bar(cx))
@@ -3267,14 +3388,11 @@ impl Render for ChatView {
                     }),
             )
             .when_some(self.error.clone().filter(|_| self.timeline.is_some()), |this, error| {
-                this.child(div().px_4().py_1().text_sm().text_color(theme::danger()).child(error))
+                this.child(div().px_4().py_1().text_small().text_color(theme::danger()).child(error))
             })
             .child(
                 v_flex()
                     .flex_none()
-                    .bg(theme::panel_bg())
-                    .border_t_1()
-                    .border_color(theme::divider())
                     .children(self.identity_banner(cx))
                     .children(self.mention_list(cx).map(|list| motion::rise_in("mention-list", div().child(list))))
                     .children(banner.map(|banner| motion::rise_in("compose-banner", div().child(banner))))
@@ -3291,7 +3409,7 @@ impl Render for ChatView {
                                         .min_w_0()
                                         .child(div().child("This room has been replaced and is no longer active."))
                                         .children(reason.map(|reason| {
-                                            div().text_sm().text_color(theme::text_muted()).child(reason)
+                                            div().text_small().text_color(theme::text_muted()).child(reason)
                                         })),
                                 )
                                 .child(Button::new("open-successor").primary().label("Go to the new room").on_click(
@@ -3303,9 +3421,9 @@ impl Render for ChatView {
                     .when(self.session.successor(&self.room.id).is_none() && self.recording.is_none(), |this| {
                         this.child(
                             h_flex()
-                                .px_4()
-                                .py_3()
-                                .gap_3()
+                                .px_2()
+                                .py_1()
+                                .gap_1()
                                 .when(!editing, |this| {
                                     let view = cx.entity().downgrade();
                                     this.child(
@@ -3355,7 +3473,13 @@ impl Render for ChatView {
                                             }),
                                     )
                                 })
-                                .child(div().flex_1().child(Textarea::new(&self.composer)))
+                                // Plain text on the chat background, no field frame.
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .key_context("Composer")
+                                        .child(Textarea::new(&self.composer).appearance(false)),
+                                )
                                 .when(editing || has_content, |this| {
                                     this.child(
                                         Button::new("send")

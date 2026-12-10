@@ -16,6 +16,7 @@ use work_chat_core::rooms::RoomEntry;
 use super::avatar::avatar;
 use super::modal::{self, Modal};
 use crate::theme;
+use crate::theme::TextScale as _;
 
 /// Rows shown at once; the search narrows the rest down.
 const ROWS_SHOWN: usize = 200;
@@ -77,7 +78,7 @@ impl Render for ForwardDialog {
             .when(self.encrypted_only, |this| {
                 this.child(
                     div()
-                        .text_xs()
+                        .text_caption()
                         .text_color(theme::text_muted())
                         .child("This chat is encrypted, so only encrypted chats are shown."),
                 )
@@ -108,7 +109,7 @@ impl Render for ForwardDialog {
                             }))
                     }))
                     .when(empty, |this| {
-                        this.child(div().p_4().text_sm().text_color(theme::text_muted()).child("No chats found"))
+                        this.child(div().p_4().text_small().text_color(theme::text_muted()).child("No chats found"))
                     }),
             )
             .child(

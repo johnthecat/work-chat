@@ -16,6 +16,7 @@ use gpui_component::{
 
 use super::modal::{self, Modal};
 use crate::theme;
+use crate::theme::TextScale as _;
 
 pub enum EditEvent {
     /// The fields' values, in order.
@@ -137,12 +138,12 @@ impl Render for EditDialog {
             .children(
                 self.description
                     .clone()
-                    .map(|description| div().text_sm().text_color(theme::text_muted()).child(description)),
+                    .map(|description| div().text_small().text_color(theme::text_muted()).child(description)),
             )
             .children(self.fields.iter().map(|(label, input)| {
                 v_flex()
                     .gap_1()
-                    .child(div().text_sm().text_color(theme::text_muted()).child(label.clone()))
+                    .child(div().text_small().text_color(theme::text_muted()).child(label.clone()))
                     .child(Input::new(input))
             }))
             .children(self.checks.iter().enumerate().map(|(ix, (label, value))| {
@@ -156,7 +157,7 @@ impl Render for EditDialog {
                 ))
             }))
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_sm().text_color(theme::danger()).child(error))
+                this.child(div().text_small().text_color(theme::danger()).child(error))
             })
             .child(
                 h_flex()

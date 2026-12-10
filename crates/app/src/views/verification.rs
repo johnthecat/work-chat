@@ -17,6 +17,7 @@ use std::sync::Arc;
 use work_chat_core::verification::{Verification, VerificationStep};
 
 use super::modal::{self, Modal};
+use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
 pub enum VerificationEvent {
@@ -156,7 +157,7 @@ impl VerificationDialog {
                                 .rounded_lg()
                                 .bg(theme::hover())
                                 .child(Icon::new(Lucide::Monitor).size(px(18.)))
-                                .child(div().text_sm().child(device)),
+                                .child(div().text_body().child(device)),
                         )
                     })
                     .into_any_element()
@@ -169,8 +170,8 @@ impl VerificationDialog {
                         .w(px(56.))
                         .items_center()
                         .gap_1()
-                        .child(div().text_size(px(34.)).child(emoji.symbol))
-                        .child(div().text_xs().text_color(theme::text_muted()).child(emoji.description))
+                        .child(div().text_size(theme::font::EMOJI_LARGE).child(emoji.symbol))
+                        .child(div().text_caption().text_color(theme::text_muted()).child(emoji.description))
                 })))
                 .into_any_element(),
             Some(VerificationStep::Confirmed) => waiting("Waiting for the other side to confirm…").into_any_element(),
@@ -192,7 +193,7 @@ impl VerificationDialog {
                 } else {
                     "The other side cancelled the verification.".to_owned()
                 }))
-                .child(div().text_xs().text_color(theme::text_muted()).child(reason.clone()))
+                .child(div().text_caption().text_color(theme::text_muted()).child(reason.clone()))
                 .into_any_element(),
         }
     }
@@ -276,7 +277,7 @@ impl VerificationDialog {
 }
 
 fn text(content: String) -> impl IntoElement {
-    div().text_sm().line_height(px(20.)).child(content)
+    div().text_body().line_height(px(20.)).child(content)
 }
 
 fn waiting(message: impl Into<SharedString>) -> impl IntoElement {
@@ -284,7 +285,7 @@ fn waiting(message: impl Into<SharedString>) -> impl IntoElement {
         .gap_3()
         .py_2()
         .child(Spinner::new())
-        .child(div().text_sm().text_color(theme::text_muted()).child(message.into()))
+        .child(div().text_small().text_color(theme::text_muted()).child(message.into()))
 }
 
 impl Render for VerificationDialog {
@@ -296,7 +297,7 @@ impl Render for VerificationDialog {
             .gap_4()
             .child(self.body())
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_xs().text_color(theme::danger()).child(error))
+                this.child(div().text_caption().text_color(theme::danger()).child(error))
             })
             .child(self.buttons(cx))
     }
