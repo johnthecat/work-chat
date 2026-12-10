@@ -13,8 +13,10 @@ with a `SHA256SUMS`, to a **draft** GitHub release, which you publish by hand.
 | `latest.json`, `WorkChat-<v>-macos.app.tar.gz`, `WorkChat-<v>-windows-x64.exe` and a `.minisig` for each update file | the `publish` job ([Updates](#updates)) | `ubuntu-24.04` |
 
 The workflow stops if the tag doesn't match `version` in `[workspace.package]`
-of `Cargo.toml`. It uses no build cache, so a release can't be built from
-files that a pull-request build wrote.
+of `Cargo.toml`. Its build cache is saved only by runs on `main` (Run
+workflow on `main`), which a tag run then restores; pull-request builds can't
+write it. Run it on `main` shortly before tagging (caches unused for 7 days
+are dropped) and the tag builds much faster.
 
 **Try it without releasing:** Actions > Release > Run workflow, on any
 branch. It builds everything and keeps the files as the run's artifacts.
@@ -129,8 +131,8 @@ only from this computer.
    installed copies don't update to it.
 3. Approve the `release` deployments in the Actions run, if the environment
    has reviewers: one for the macOS build, one for publishing (it signs the
-   updates). Building takes a while: no cache, and two architectures for
-   macOS.
+   updates). Building takes a while, longest for macOS (two architectures),
+   unless a run on `main` saved the cache.
 4. Open the draft release and check the notes. The workflow puts the files in
    `packaging/*/release-notes*.md` above GitHub's generated changelog.
    Download a file or two and try them, then publish. Installed copies
