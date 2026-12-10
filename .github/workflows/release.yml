@@ -1,0 +1,262 @@
+name: Release
+
+# Pushing a tag vX.Y.Z (matching the version in Cargo.toml) builds Work Chat
+# for macOS, Linux and Windows, attests every file as built here from that
+# tag, and attaches them to a draft GitHub release. Publish the draft by hand
+# after a look. See docs/RELEASING.md. A tag with a pre-release part
+# (v1.0.0-rc.1) makes a pre-release, which installed copies don’t update to.
+#
+# Run it by hand (Actions > Release > Run workflow) to build everything from
+# a branch without releasing: the files are kept as the run's artifacts.
+#
+# macOS is signed and notarized when the Developer ID secrets are in the
+# `release` environment, and unsigned (…-macos-unsigned.dmg) otherwise.
+# Linux and Windows builds are not signed.
+#
+# The publish job also signs the files installed copies update from with the
+# project's update key (UPDATE_SIGNING_KEY in the `release` environment) and
+# lists them in latest.json, which the app checks. See docs/RELEASING.md,
+# "Updates".
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+# No build cache in any job: a release is built only from the tagged source,
+# never from artifacts that other (pull request) builds could have written.
+#
+# `rustup toolchain install` installs the toolchain, components and targets
+# in rust-toolchain.toml. (`rustup show` no longer does.)
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag matches the version in Cargo.toml
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          echo "version $version"
+          if [ "$REF_TYPE" = tag ] && [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG does not match version $version in Cargo.toml"
+            exit 1
+          fi
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    timeout-minutes: 120
+    # The signing secrets live in this environment: give it required
+    # reviewers and limit it to v* tags (Settings > Environments). Runs by
+    # hand use no environment, so they build unsigned.
+    environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
+    outputs:
+      signed: ${{ env.SIGNED }}
+    env:
+      SIGNED: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+
+      - name: Signing keychain (temporary)
+        if: env.SIGNED == 'true'
+        env:
+          CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -eu
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/certificate.p12"
+          # Apple's intermediate, from the repository (SHA-256 checked), so
+          # the chain resolves whatever the runner image ships.
+          echo "f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a  packaging/macos/DeveloperIDG2CA.cer" | shasum -a 256 -c
+          security import packaging/macos/DeveloperIDG2CA.cer -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$keychain"
+          # The App Store Connect API key, for notarytool.
+          printf '%s' "$API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary_key.p8"
+          echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+
+      - name: Build, sign, notarize
+        if: env.SIGNED == 'true'
+        env:
+          APPLE_API_KEY_PATH: ${{ runner.temp }}/notary_key.p8
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          MACOS_SIGN_IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN" |
+            awk '/"Developer ID Application: /{print $2; exit}')
+          export MACOS_SIGN_IDENTITY
+          scripts/release-macos.sh
+
+      - name: Build, unsigned
+        if: env.SIGNED != 'true'
+        run: |
+          echo "::warning::no Developer ID secrets: building an unsigned macOS app"
+          MACOS_SIGN_IDENTITY=- scripts/release-macos.sh
+
+      - name: Remove the keychain and the API key
+        if: always()
+        run: |
+          [ -z "${KEYCHAIN:-}" ] || security delete-keychain "$KEYCHAIN" || true
+          rm -f "$RUNNER_TEMP/notary_key.p8" "$RUNNER_TEMP/certificate.p12"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-macos
+          path: |
+            target/release-macos/*.dmg
+            target/release-macos/*.app.tar.gz
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    strategy:
+      matrix:
+        # The oldest Ubuntu LTS runners, so the binary needs only glibc 2.35.
+        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: System libraries (gpui, ALSA for voice, WebKitGTK for calls)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev cmake dpkg-dev jq
+      - run: rustup toolchain install
+      - run: scripts/release-linux.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.runner }}
+          path: |
+            target/release-linux/*.deb
+            target/release-linux/*.tar.gz
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: rustup target add x86_64-pc-windows-msvc
+      - run: ./scripts/release-windows.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-windows
+          path: |
+            target/release-windows/*.zip
+            target/release-windows/*.exe
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [macos, linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # The update signing key lives in this environment.
+    environment: release
+    permissions:
+      contents: write # create the draft release
+      id-token: write # sign the build attestation
+      attestations: write # store it
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - run: rustup toolchain install
+      - name: Sign the updates (latest.json)
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          UPDATE_SIGNING_PASSWORD: ${{ secrets.UPDATE_SIGNING_PASSWORD }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::warning::no UPDATE_SIGNING_KEY: no latest.json, so installed copies won't see this release"
+            exit 0
+          fi
+          v=${TAG#v}
+          # The signing tool checks every signature against
+          # packaging/update/minisign.pub, the key the app is built with.
+          cargo run --locked --release -p work-chat-core --example update-sign -- \
+            --version "$v" \
+            --base-url "https://github.com/$REPO/releases/download/$TAG" \
+            --page "https://github.com/$REPO/releases/tag/$TAG" \
+            --out dist \
+            macos="dist/WorkChat-$v-macos.app.tar.gz" \
+            linux-x86_64="dist/WorkChat-$v-linux-x86_64.tar.gz" \
+            linux-aarch64="dist/WorkChat-$v-linux-aarch64.tar.gz" \
+            windows-x64="dist/WorkChat-$v-windows-x64.exe"
+      - run: cd dist && sha256sum * | tee SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.dmg
+            dist/*.deb
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.exe
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          MACOS_SIGNED: ${{ needs.macos.outputs.signed }}
+        run: |
+          set -eu
+          if [ "$MACOS_SIGNED" = true ]; then
+            macos_notes=packaging/macos/release-notes-signed.md
+          else
+            macos_notes=packaging/macos/release-notes-unsigned.md
+          fi
+          notes=$(for f in "$macos_notes" packaging/linux/release-notes.md packaging/windows/release-notes.md packaging/release-notes-verify.md; do
+            cat "$f"; echo
+          done | sed "s|{{REPO}}|$GH_REPO|g")
+          # A pre-release never becomes the latest release, so the updater,
+          # which reads the latest release, skips it.
+          case "$TAG" in
+            *-*) prerelease=--prerelease ;;
+            *) prerelease= ;;
+          esac
+          gh release create "$TAG" --draft $prerelease --verify-tag --title "Work Chat $TAG" \
+            --notes "$notes" --generate-notes dist/*

@@ -1,0 +1,26 @@
+//! Reporting messages and people to the homeserver's admins.
+
+use anyhow::{Context as _, Result};
+use matrix_sdk::ruma::{EventId, RoomId, UserId, api::client::reporting::report_user};
+
+use crate::Session;
+
+impl Session {
+    /// Report a message. The admins get its ID and the reason; in an
+    /// encrypted chat they can't read the message itself.
+    pub async fn report_message(&self, room_id: &RoomId, event_id: &EventId, reason: &str) -> Result<()> {
+        let reason = reason.trim();
+        self.room(room_id)?
+            .report_content(event_id.to_owned(), (!reason.is_empty()).then(|| reason.to_owned()))
+            .await
+            .context("reporting the message")?;
+        Ok(())
+    }
+
+    /// Report a person.
+    pub async fn report_user(&self, user_id: &UserId, reason: &str) -> Result<()> {
+        let request = report_user::v3::Request::new(user_id.to_owned(), reason.trim().to_owned());
+        self.client().send(request).await.context("reporting the person")?;
+        Ok(())
+    }
+}

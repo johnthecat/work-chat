@@ -1,0 +1,122 @@
+//! Device preferences, kept in `<data dir>/work-chat/settings.json`.
+//! Nothing secret or account-specific goes here.
+
+use anyhow::{Context as _, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::store::{create_private_dir, data_dir, write_private};
+
+/// How much a desktop notification reveals. The OS keeps delivered
+/// notifications in its notification center (on disk, unencrypted, and
+/// visible on the lock screen), so the default shows who wrote, never what.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationContent {
+    /// No desktop notifications.
+    Off,
+    /// "New message", without the chat or the sender.
+    Hidden,
+    /// The chat and the sender, without the message.
+    #[default]
+    Sender,
+    /// The chat, the sender and the start of the message.
+    Message,
+}
+
+/// The colour theme: Day or Night, or whichever of them matches the system
+/// appearance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeChoice {
+    Day,
+    Night,
+    /// Day while the system is light, Night while it is dark.
+    #[default]
+    // A theme this version no longer has follows the system too, rather
+    // than failing to read (and so resetting) every other setting.
+    #[serde(other)]
+    System,
+}
+
+impl ThemeChoice {
+    /// Every choice, in the order they are offered.
+    pub const ALL: [Self; 3] = [Self::System, Self::Day, Self::Night];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Day => "Day",
+            Self::Night => "Night",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub notifications: NotificationContent,
+    /// Share message keys only with sessions their owner has verified, and
+    /// refuse messages sent from sessions nobody verified. A stolen or
+    /// planted login then cannot read new messages or pose as its owner.
+    /// Read when signing in, so a change applies after a restart.
+    pub verified_sessions_only: bool,
+    /// Show previews of web links in messages. Off by default: the server
+    /// fetches each linked page, so it (and the linked site) learns which
+    /// links were read, including links from encrypted chats.
+    pub link_previews: bool,
+    pub theme: ThemeChoice,
+    /// Look for new versions now and then, download them in the background
+    /// and install them at the next restart (update.rs).
+    pub check_for_updates: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            notifications: NotificationContent::default(),
+            verified_sessions_only: true,
+            link_previews: false,
+            theme: ThemeChoice::default(),
+            check_for_updates: true,
+        }
+    }
+}
+
+impl Settings {
+    /// The saved settings, or the defaults.
+    pub fn load() -> Self {
+        let read = || -> Result<Self> {
+            let path = data_dir()?.join("settings.json");
+            match std::fs::read(&path) {
+                Ok(bytes) => serde_json::from_slice(&bytes).context("reading settings"),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+                Err(error) => Err(error).context("reading settings"),
+            }
+        };
+        read().unwrap_or_else(|error| {
+            tracing::warn!("{error:#}; using default settings");
+            Self::default()
+        })
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let dir = data_dir()?;
+        create_private_dir(&dir).context("creating the data folder")?;
+        write_private(&dir.join("settings.json"), &serde_json::to_vec_pretty(self)?).context("saving settings")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn themes_survive_removed_ones() {
+        let theme = |json: &str| serde_json::from_str::<Settings>(json).unwrap().theme;
+        assert_eq!(theme(r#"{"theme":"night"}"#), ThemeChoice::Night);
+        // A removed theme must not throw away the other settings.
+        let settings: Settings = serde_json::from_str(r#"{"theme":"tokyo_day","link_previews":true}"#).unwrap();
+        assert_eq!(settings.theme, ThemeChoice::System);
+        assert!(settings.link_previews);
+    }
+}

@@ -1,0 +1,1950 @@
+//! Rendering one timeline row: bubbles, service lines and date pills. A
+//! thread's replies render inside its root's bubble.
+
+use std::sync::Arc;
+
+use gpui::{
+    AnimationExt as _, AnyElement, App, ClickEvent, Context, FontWeight, Image, ImageSource, InteractiveElement as _,
+    IntoElement, ObjectFit, ParentElement as _, ScrollEvent, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, WeakEntity, Window, div, img, prelude::FluentBuilder as _, px, relative,
+};
+use gpui_component::{
+    Icon, IconName, h_flex,
+    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+    spinner::Spinner,
+    text::{TextView, TextViewStyle},
+    v_flex,
+};
+use gpui_kit_assets::IconName as Lucide;
+use work_chat_core::{
+    OwnedEventId, Vector,
+    links::Permalink,
+    media::MediaSize,
+    timeline::{
+        EventBody, EventEntry, MediaItem, ReplyPreview, SendState, TextKind, ThreadSummary, TimelineEntry,
+        Undecryptable,
+    },
+};
+
+use super::{
+    avatar::avatar,
+    chat::{ChatEvent, ChatView, MessageAction, RowContext, Target},
+};
+use crate::{
+    format,
+    media::{MediaCache, MediaState},
+    motion, theme,
+};
+
+const AVATAR: f32 = 34.;
+const MAX_MEDIA: f32 = 380.;
+/// Messages closer together than this from one sender form a group.
+const GROUP_GAP_MS: u64 = 5 * 60 * 1000;
+
+/// Reactions offered in the message menu.
+const QUICK_REACTIONS: [&str; 8] = ["👍", "❤️", "😂", "😮", "😢", "🎉", "🙏", "👀"];
+
+// Rows space themselves with padding on top: a little within one sender's
+// group, more between groups, most around dates.
+/// Above the first message of a group.
+const GROUP_GAP: f32 = 10.;
+/// Above each further message of a group.
+const IN_GROUP_GAP: f32 = 2.;
+/// Above and below a room change, so that several in a row sit close.
+const NOTICE_GAP: f32 = 2.;
+/// Messages younger than this rise into place when shown.
+const JUST_ARRIVED_MS: u64 = 2000;
+/// Under the newest row, above the composer.
+const BOTTOM_GAP: f32 = 10.;
+
+pub fn render_row(
+    context: &RowContext,
+    ix: usize,
+    view: WeakEntity<ChatView>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let mut content = row_content(context, ix, view, window, cx);
+    // Room changes sit close to each other, but not to the message above.
+    let is_notice = |i: usize| context.items.get(i).and_then(TimelineEntry::as_event).is_some_and(|e| e.is_service());
+    let is_message = |i: usize| context.items.get(i).and_then(TimelineEntry::as_event).is_some_and(|e| !e.is_service());
+    if is_notice(ix) && ix.checked_sub(1).is_some_and(is_message) {
+        content = div().pt(px(GROUP_GAP - NOTICE_GAP)).child(content).into_any_element();
+    }
+    if ix + 1 == context.items.len() {
+        return div().pb(px(BOTTOM_GAP)).child(content).into_any_element();
+    }
+    content
+}
+
+fn row_content(
+    context: &RowContext,
+    ix: usize,
+    view: WeakEntity<ChatView>,
+    _: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let items = &context.items;
+    let Some(item) = items.get(ix) else {
+        return div().into_any_element();
+    };
+    match item {
+        TimelineEntry::DateDivider { timestamp } => pill(format::day(*timestamp)).into_any_element(),
+        // Nothing to read below the marker but notices (renames, joins):
+        // no divider.
+        TimelineEntry::ReadMarker
+            if !items.iter().skip(ix + 1).any(|item| item.as_event().is_some_and(|event| !event.is_service())) =>
+        {
+            div().into_any_element()
+        }
+        TimelineEntry::ReadMarker => h_flex()
+            .my_2()
+            .py_1()
+            .justify_center()
+            .bg(theme::pill_bg())
+            .text_sm()
+            .text_color(theme::link())
+            .child("Unread messages")
+            .into_any_element(),
+        TimelineEntry::TimelineStart => pill("Beginning of the conversation".to_owned()).into_any_element(),
+        TimelineEntry::Event(event) if event.is_service() => {
+            let EventBody::Service { text, .. } = &event.body else { unreachable!() };
+            match context.notice_runs.get(ix).copied().flatten() {
+                Some(run) if run.len > 1 => notice_in_run(context, ix, run, text, view).into_any_element(),
+                _ => notice(text.clone()).into_any_element(),
+            }
+        }
+        TimelineEntry::Event(event) => {
+            let prev = ix.checked_sub(1).and_then(|i| items.get(i)).and_then(TimelineEntry::as_event);
+            let next = items.get(ix + 1).and_then(TimelineEntry::as_event);
+            let first_in_group = !same_group(prev, event);
+            let last_in_group = !same_group(next, event);
+            let thread = event.event_id.as_ref().and_then(|id| context.threads.get(id));
+            let highlighted = event.event_id.is_some() && event.event_id == context.highlight;
+            let seen = context.seen_upto.is_some_and(|upto| ix <= upto);
+            let swipe = &context.swipe;
+            bubble_row(
+                event,
+                first_in_group,
+                last_in_group,
+                context.is_direct,
+                highlighted,
+                seen,
+                thread,
+                swipe,
+                view,
+                cx,
+            )
+        }
+    }
+}
+
+fn same_group(other: Option<&EventEntry>, event: &EventEntry) -> bool {
+    other.is_some_and(|other| {
+        !other.is_service() && other.sender == event.sender && other.timestamp.abs_diff(event.timestamp) < GROUP_GAP_MS
+    })
+}
+
+/// Consecutive room changes (renames, settings, invitations…) that fold
+/// into one line. Joins and leaves stay on their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoticeRun {
+    /// The row the run starts at.
+    pub start: usize,
+    pub len: usize,
+}
+
+/// For each row, the run of foldable room changes it belongs to.
+pub fn notice_runs(items: &Vector<TimelineEntry>) -> Vec<Option<NoticeRun>> {
+    let foldable: Vec<bool> = items
+        .iter()
+        .map(|item| {
+            item.as_event().is_some_and(|event| matches!(event.body, EventBody::Service { join_or_leave: false, .. }))
+        })
+        .collect();
+    runs_of(&foldable)
+}
+
+/// The runs of consecutive `true` rows.
+fn runs_of(foldable: &[bool]) -> Vec<Option<NoticeRun>> {
+    let mut runs = vec![None; foldable.len()];
+    let mut ix = 0;
+    while ix < foldable.len() {
+        if !foldable[ix] {
+            ix += 1;
+            continue;
+        }
+        let start = ix;
+        while ix < foldable.len() && foldable[ix] {
+            ix += 1;
+        }
+        let run = NoticeRun { start, len: ix - start };
+        runs[start..ix].fill(Some(run));
+    }
+    runs
+}
+
+/// A row of a run of room changes: folded, the first row stands for the
+/// whole run and the rest take no space.
+fn notice_in_run(
+    context: &RowContext,
+    ix: usize,
+    run: NoticeRun,
+    text: &str,
+    view: WeakEntity<ChatView>,
+) -> AnyElement {
+    let Some(first) = context.items.get(run.start).and_then(TimelineEntry::as_event) else {
+        return div().into_any_element();
+    };
+    let key = first.key.clone();
+    let expanded = context.expanded_notices.contains(&key);
+    let rows = run.start..run.start + run.len;
+    if ix != run.start {
+        return if expanded { notice(text.to_owned()).into_any_element() } else { div().into_any_element() };
+    }
+    let toggle = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+        let (key, rows) = (key.clone(), rows.clone());
+        view.update(cx, |chat, cx| chat.toggle_notices(key, rows, cx)).ok();
+    };
+    let id = SharedString::from(format!("notices-{}", first.key));
+    if expanded {
+        return v_flex()
+            .child(
+                h_flex().w_full().justify_center().py(px(NOTICE_GAP)).child(
+                    h_flex()
+                        .id(id)
+                        .gap_1()
+                        .px_2()
+                        .rounded_full()
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(theme::link())
+                        .hover(|this| this.bg(theme::hover()))
+                        .on_click(toggle)
+                        .child(format!("Hide {} room changes", run.len))
+                        .child(Icon::new(Lucide::ChevronUp).size(px(14.))),
+                ),
+            )
+            .child(notice(text.to_owned()))
+            .into_any_element();
+    }
+    h_flex()
+        .w_full()
+        .justify_center()
+        .py(px(NOTICE_GAP))
+        .child(
+            h_flex()
+                .id(id)
+                .max_w(relative(0.8))
+                .gap_2()
+                .px_3()
+                .py(px(3.))
+                .rounded_xl()
+                .bg(theme::pill_bg())
+                .cursor_pointer()
+                .hover(|this| this.bg(theme::hover()))
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .on_click(toggle)
+                .child(div().min_w_0().truncate().child(text.to_owned()))
+                .child(div().flex_none().text_color(theme::link()).child(format!("+{} more", run.len - 1)))
+                .child(Icon::new(Lucide::ChevronDown).size(px(14.)).text_color(theme::link())),
+        )
+        .into_any_element()
+}
+
+/// A room change, e.g. "Alice changed the topic": a compact centred line,
+/// so that several in a row stay readable.
+fn notice(text: String) -> impl IntoElement {
+    centred_pill(text, false)
+}
+
+/// A date or the start of the conversation: like a notice, with more air.
+fn pill(text: String) -> impl IntoElement {
+    centred_pill(text, true)
+}
+
+fn centred_pill(text: String, roomy: bool) -> impl IntoElement {
+    h_flex().w_full().justify_center().py(if roomy { px(GROUP_GAP) } else { px(NOTICE_GAP) }).child(
+        div()
+            .max_w(relative(0.8))
+            .px_3()
+            .py(if roomy { px(4.) } else { px(2.) })
+            .rounded_xl()
+            .bg(theme::pill_bg())
+            .text_sm()
+            .text_center()
+            .font_weight(FontWeight::MEDIUM)
+            .child(text),
+    )
+}
+
+/// "lat, lon · Show on map", opening OpenStreetMap at that spot.
+fn map_link(id: SharedString, lat: f64, lon: f64, extra: String) -> gpui::Stateful<gpui::Div> {
+    let url = format!("https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=16/{lat}/{lon}");
+    div()
+        .id(id)
+        .text_sm()
+        .text_color(theme::link())
+        .cursor_pointer()
+        .child(format!("{lat:.5}, {lon:.5}{extra} \u{b7} Show on map"))
+        .on_click(move |_, _, _| crate::external::open_web(&url))
+}
+
+fn bubble_row(
+    event: &Arc<EventEntry>,
+    first: bool,
+    last: bool,
+    is_direct: bool,
+    highlighted: bool,
+    seen: bool,
+    thread: Option<&(Vector<TimelineEntry>, bool)>,
+    swipe: &SwipeState,
+    view: WeakEntity<ChatView>,
+    cx: &mut App,
+) -> AnyElement {
+    let target = Target { thread: None, event: event.clone() };
+    let own = event.is_own;
+    // Group chats show avatars and names for other people, like Telegram.
+    let show_peer = !own && !is_direct;
+    let is_sticker = matches!(event.body, EventBody::Sticker(_));
+
+    let mut bubble = v_flex()
+        .max_w(px(560.))
+        .min_w(px(60.))
+        .gap_1()
+        .rounded_xl()
+        .when(!is_sticker, |this| this.px_3().py_1p5().bg(if own { theme::bubble_out() } else { theme::bubble_in() }))
+        .when(last && !is_sticker, |this| if own { this.rounded_br(px(4.)) } else { this.rounded_bl(px(4.)) });
+
+    if show_peer && first {
+        bubble = bubble.child(
+            div()
+                .id(SharedString::from(format!("name-{}", event.key)))
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::peer_color(event.sender.as_str()))
+                .cursor_pointer()
+                .child(event.sender_name.clone())
+                .on_click(open_user(&view, &event.sender)),
+        );
+    }
+    if let Some(reply) = &event.reply_to {
+        let jump_to = reply.event_id.clone();
+        bubble = bubble.child(
+            div()
+                .id(SharedString::from(format!("quote-{}", event.key)))
+                .cursor_pointer()
+                .child(reply_quote(reply, own))
+                .on_click(tap(&view, move |chat, _, cx| chat.reveal(jump_to.clone(), None, cx))),
+        );
+    }
+    bubble = bubble.child(body(event, view.clone(), cx));
+    // Reactions share their line with the time, like Telegram.
+    bubble = match reactions(&target, &view) {
+        Some(reactions) => bubble.child(
+            h_flex()
+                .items_end()
+                .gap_3()
+                .child(div().flex_1().min_w_0().child(reactions))
+                .child(div().flex_none().child(meta(event, seen))),
+        ),
+        None => bubble.child(meta(event, seen)),
+    };
+    if let Some(summary) = &event.thread {
+        bubble = bubble.child(thread_block(event, summary, thread, own, swipe, &view, cx));
+    }
+    let menu_target = target.clone();
+    let menu_view = view.clone();
+    let bubble = bubble
+        .id(SharedString::from(format!("bubble-{}", event.key)))
+        .context_menu(move |menu, window, cx| message_menu(menu, &menu_target, &menu_view, window, cx));
+
+    let avatar_slot = show_peer.then(|| {
+        let slot = div().w(px(AVATAR)).flex_none();
+        if last {
+            slot.child(
+                div()
+                    .id(SharedString::from(format!("avatar-{}", event.key)))
+                    .cursor_pointer()
+                    .child(avatar(
+                        event.sender.as_str(),
+                        &event.sender_name,
+                        event.sender_avatar.as_ref(),
+                        px(AVATAR),
+                        cx,
+                    ))
+                    .on_click(open_user(&view, &event.sender)),
+            )
+        } else {
+            slot
+        }
+    });
+
+    let row = h_flex()
+        .w_full()
+        .px_4()
+        .pt(if first { px(GROUP_GAP) } else { px(IN_GROUP_GAP) })
+        .items_end()
+        .gap_2()
+        .when(own, |this| this.justify_end())
+        .children(avatar_slot)
+        .child(bubble);
+    let row = if highlighted {
+        let id = SharedString::from(format!("highlight-{}", event.key));
+        motion::fade_highlight(id, theme::selected().opacity(0.35), row).into_any_element()
+    } else if format::now_ms().saturating_sub(event.timestamp) < JUST_ARRIVED_MS {
+        // Only messages that just arrived: older ones scrolling into view stay put.
+        motion::rise_in(SharedString::from(format!("arrive-{}", event.key)), row).into_any_element()
+    } else {
+        row.into_any_element()
+    };
+    swipeable(row, &target, false, swipe, &view)
+}
+
+/// The swipe to reply as the rows draw it.
+#[derive(Clone, Debug, Default)]
+pub struct SwipeState {
+    /// The message being pulled: its key, how far it shows moved, and
+    /// whether letting go now replies.
+    pub dragging: Option<(String, f32, bool)>,
+    /// The message last let go of, easing back: key, distance, animation count.
+    pub back: Option<(String, f32, usize)>,
+}
+
+/// A message that a two-finger swipe to the left pulls aside, showing the
+/// reply arrow behind it; let go far enough and it is replied to. The swipe
+/// itself lives in [`ChatView::swipe_scroll`].
+fn swipeable(
+    content: AnyElement,
+    target: &Target,
+    nested: bool,
+    swipe: &SwipeState,
+    view: &WeakEntity<ChatView>,
+) -> AnyElement {
+    let id = super::chat::swipe_id(target);
+    let key = &id;
+    let listener = {
+        let (target, view) = (target.clone(), view.clone());
+        move |event: &ScrollEvent, _: &mut Window, cx: &mut App| {
+            view.update(cx, |chat, cx| {
+                if chat.swipe_scroll(&target, nested, event, cx) {
+                    cx.stop_propagation();
+                }
+            })
+            .ok();
+        }
+    };
+    let container = div().relative().w_full().on_scroll(listener);
+    match (&swipe.dragging, &swipe.back) {
+        (Some((dragged, shown, armed)), _) if dragged == key => {
+            let progress = (shown / super::chat::SWIPE_REPLY).min(1.);
+            let arrow = div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(px(if nested { 0. } else { 16. }))
+                .flex()
+                .items_center()
+                .opacity(progress)
+                .child(
+                    div()
+                        .size(px(if nested { 26. } else { 32. }))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .map(|this| {
+                            if *armed {
+                                this.bg(theme::accent()).text_color(theme::on_accent())
+                            } else {
+                                this.bg(theme::pill_bg()).text_color(theme::text_muted())
+                            }
+                        })
+                        .child(Icon::new(Lucide::Reply).size(px(if nested { 14. } else { 16. }))),
+                );
+            container.child(div().relative().left(px(-shown)).child(content)).child(arrow).into_any_element()
+        }
+        (_, Some((released, from, count))) if released == key => {
+            let from = *from;
+            let id = SharedString::from(format!("swipe-back-{key}-{count}"));
+            container
+                .child(div().child(content).with_animation(id, motion::settle(), move |this, delta| {
+                    this.relative().left(px(-from * (1. - delta)))
+                }))
+                .into_any_element()
+        }
+        _ => container.child(content).into_any_element(),
+    }
+}
+
+fn emit(view: &WeakEntity<ChatView>, event: ChatEvent, cx: &mut App) {
+    view.update(cx, |_, cx| cx.emit(event)).ok();
+}
+
+/// A handler for a plain left click that runs `f` on the chat, if it is
+/// still open.
+fn tap(
+    view: &WeakEntity<ChatView>,
+    f: impl Fn(&mut ChatView, &mut Window, &mut Context<ChatView>) + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let view = view.clone();
+    move |click, window, cx| {
+        if click.standard_click() {
+            view.update(cx, |chat, cx| f(chat, window, cx)).ok();
+        }
+    }
+}
+
+/// A click handler that opens someone's profile.
+fn open_user(
+    view: &WeakEntity<ChatView>,
+    user: &work_chat_core::OwnedUserId,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let user = user.clone();
+    tap(view, move |_, _, cx| cx.emit(ChatEvent::OpenUser(user.clone())))
+}
+
+fn message_menu(
+    menu: PopupMenu,
+    target: &Target,
+    view: &WeakEntity<ChatView>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let item = |label: &'static str, icon: Lucide, action: MessageAction| {
+        let view = view.clone();
+        let target = target.clone();
+        PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
+            view.update(cx, |chat, cx| chat.message_action(action, target.clone(), window, cx)).ok();
+        })
+    };
+    let event = &target.event;
+    let reactable = event.event_id.is_some()
+        && !matches!(event.body, EventBody::Redacted | EventBody::Undecryptable(_) | EventBody::Service { .. });
+    let mut menu = menu;
+    if event.send_state == SendState::Failed {
+        menu = menu
+            .item(item("Send again", Lucide::RotateCw, MessageAction::Retry))
+            .item(item("Discard", Lucide::Trash, MessageAction::Discard).danger())
+            .separator();
+    }
+    if event.can_reply && event.event_id.is_some() {
+        menu = menu.item(item("Reply", Lucide::Reply, MessageAction::Reply));
+        if target.thread.is_none() {
+            menu = menu.item(item("Reply in thread", Lucide::MessagesSquare, MessageAction::ReplyInThread));
+        }
+    }
+    if reactable {
+        let view = view.clone();
+        let target = target.clone();
+        menu = menu.submenu_with_icon(Some(Icon::new(Lucide::Heart)), "React", window, cx, move |menu, _, _| {
+            QUICK_REACTIONS.iter().fold(menu, |menu, key| {
+                let view = view.clone();
+                let target = target.clone();
+                menu.item(PopupMenuItem::new(*key).on_click(move |_, window, cx| {
+                    view.update(cx, |chat, cx| {
+                        chat.message_action(MessageAction::React(key), target.clone(), window, cx)
+                    })
+                    .ok();
+                }))
+            })
+        });
+    }
+    if event.text().is_some() {
+        menu = menu.item(item("Copy text", Lucide::Copy, MessageAction::Copy));
+    }
+    let forwardable = !matches!(
+        event.body,
+        EventBody::Redacted | EventBody::Undecryptable(_) | EventBody::Unsupported(_) | EventBody::Service { .. }
+    );
+    if event.event_id.is_some() && forwardable {
+        menu = menu.item(item("Forward", Lucide::Forward, MessageAction::Forward));
+    }
+    if event.event_id.is_some() {
+        menu = menu.item(item("Copy link", Lucide::Link, MessageAction::CopyLink));
+    }
+    if event.can_edit && event.text().is_some() {
+        menu = menu.item(item("Edit", Lucide::Pencil, MessageAction::Edit));
+    }
+    if event.edited && event.event_id.is_some() {
+        menu = menu.item(item("Edit history", Lucide::Clock, MessageAction::History));
+    }
+    let pin = event
+        .event_id
+        .as_ref()
+        .filter(|_| forwardable)
+        .and_then(|id| view.upgrade().and_then(|chat| chat.read(cx).pin_action(id)));
+    match pin {
+        Some(MessageAction::Pin) => menu = menu.item(item("Pin", Lucide::Pin, MessageAction::Pin)),
+        Some(_) => menu = menu.item(item("Unpin", Lucide::PinOff, MessageAction::Unpin)),
+        None => {}
+    }
+    let open_poll = matches!(&event.body, EventBody::Poll(poll) if !poll.ended);
+    if event.is_own && open_poll && event.event_id.is_some() {
+        menu = menu.item(item("End poll", Lucide::CircleStop, MessageAction::EndPoll));
+    }
+    let report = !event.is_own && event.event_id.is_some() && !event.is_service();
+    if event.can_redact || report {
+        menu = menu.separator();
+    }
+    if report {
+        menu = menu.item(item("Report\u{2026}", Lucide::ShieldAlert, MessageAction::Report).danger());
+    }
+    if event.can_redact {
+        menu = menu.item(item("Delete", Lucide::Trash, MessageAction::Delete).danger());
+    }
+    menu
+}
+
+/// Reaction pills; clicking one adds or removes our reaction.
+fn reactions(target: &Target, view: &WeakEntity<ChatView>) -> Option<AnyElement> {
+    let event = &target.event;
+    if event.reactions.is_empty() {
+        return None;
+    }
+    Some(
+        h_flex()
+            .flex_wrap()
+            .gap_1()
+            .children(event.reactions.iter().map(|reaction| {
+                let target = target.clone();
+                let key = reaction.key.clone();
+                div()
+                    .id(SharedString::from(format!("reaction-{}-{}", event.key, reaction.key)))
+                    .px_2()
+                    .py_0p5()
+                    .rounded_full()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(reaction.by_me, |this| this.bg(theme::accent()).text_color(theme::on_accent()))
+                    .when(!reaction.by_me, |this| this.bg(theme::hover()))
+                    .child(format!("{} {}", reaction.key, reaction.count))
+                    .on_click(tap(view, move |chat, window, cx| chat.toggle_reaction(target.clone(), &key, window, cx)))
+            }))
+            .into_any_element(),
+    )
+}
+
+/// The replies of a thread, at the bottom of its root's bubble: a summary
+/// line while collapsed, every reply once expanded.
+fn thread_block(
+    root: &Arc<EventEntry>,
+    summary: &ThreadSummary,
+    expanded: Option<&(Vector<TimelineEntry>, bool)>,
+    own: bool,
+    swipe: &SwipeState,
+    view: &WeakEntity<ChatView>,
+    cx: &mut App,
+) -> AnyElement {
+    let Some(root_id) = root.event_id.clone() else {
+        return div().into_any_element();
+    };
+    let link = if own { theme::text() } else { theme::link() };
+    // The summary's count can lag behind (or be 0 before the server's
+    // aggregation arrives); once expanded, count what is actually there.
+    let loaded = expanded.map_or(0, |(items, _)| {
+        items
+            .iter()
+            .filter_map(TimelineEntry::as_event)
+            .filter(|event| event.event_id.as_ref() != Some(&root_id) && !event.is_service())
+            .count()
+    });
+    let count = match summary.replies.max(loaded as u32) {
+        0 => "Thread".to_owned(),
+        1 => "Thread \u{b7} 1 reply".to_owned(),
+        n => format!("Thread \u{b7} {n} replies"),
+    };
+    let toggle = {
+        let root_id = root_id.clone();
+        tap(view, move |chat, _, cx| chat.toggle_thread(root_id.clone(), cx))
+    };
+    let divider = div().h(px(1.)).w_full().bg(if own { theme::inset_out() } else { theme::hover() });
+
+    let Some((items, loading)) = expanded else {
+        let latest = summary.latest.as_ref().map(|latest| format!("{}: {}", latest.sender_name, latest.text));
+        return v_flex()
+            .gap_1()
+            .child(divider)
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("thread-{}", root.key)))
+                    .gap_2()
+                    .cursor_pointer()
+                    .text_sm()
+                    .child(Icon::new(Lucide::MessagesSquare).size(px(16.)).text_color(link))
+                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(link).child(count))
+                    .children(latest.map(|latest| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(if own { theme::text_muted_out() } else { theme::text_muted() })
+                            .child(latest)
+                    }))
+                    .child(Icon::new(Lucide::ChevronDown).size(px(16.)).text_color(link))
+                    .on_click(toggle),
+            )
+            .into_any_element();
+    };
+
+    let replies: Vec<AnyElement> = items
+        .iter()
+        .filter_map(|item| match item {
+            TimelineEntry::Event(event) if event.event_id.as_ref() != Some(&root_id) && !event.is_service() => {
+                Some(event.clone())
+            }
+            _ => None,
+        })
+        .map(|event| thread_reply(&event, &root_id, own, swipe, view, cx))
+        .collect();
+    let write = {
+        let target = Target { thread: None, event: root.clone() };
+        tap(view, move |chat, window, cx| chat.message_action(MessageAction::ReplyInThread, target.clone(), window, cx))
+    };
+    v_flex()
+        .gap_2()
+        .child(divider)
+        .child(
+            h_flex()
+                .id(SharedString::from(format!("thread-{}", root.key)))
+                .gap_2()
+                .cursor_pointer()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(link)
+                .child(Icon::new(Lucide::MessagesSquare).size(px(16.)))
+                .child(div().flex_1().child(count))
+                .child(Icon::new(Lucide::ChevronUp).size(px(16.)))
+                .on_click(toggle),
+        )
+        .child(v_flex().children(replies))
+        .when(*loading, |this| this.child(h_flex().justify_center().py_1().child(Spinner::new())))
+        .child(
+            div()
+                .id(SharedString::from(format!("thread-write-{}", root.key)))
+                .text_sm()
+                .cursor_pointer()
+                .text_color(link)
+                .child("Reply in thread\u{2026}")
+                .on_click(write),
+        )
+        .into_any_element()
+}
+
+/// One reply inside an expanded thread.
+fn thread_reply(
+    event: &Arc<EventEntry>,
+    root: &OwnedEventId,
+    in_own_bubble: bool,
+    swipe: &SwipeState,
+    view: &WeakEntity<ChatView>,
+    cx: &mut App,
+) -> AnyElement {
+    let target = Target { thread: Some(root.clone()), event: event.clone() };
+    let name_color = if in_own_bubble { theme::text() } else { theme::peer_color(event.sender.as_str()) };
+    let muted = if in_own_bubble { theme::text_muted_out() } else { theme::text_muted() };
+    let open_user = open_user(view, &event.sender);
+    let menu_target = target.clone();
+    let menu_view = view.clone();
+    // A card of the bubble's colour, so it blends in at rest and a swipe
+    // slides it out whole. Its padding hangs into the bubble's, keeping the
+    // replies in line with the rest of the bubble.
+    let row = h_flex()
+        .id(SharedString::from(format!("thread-reply-{}", event.key)))
+        .items_start()
+        .gap_2()
+        .mx(px(-8.))
+        .px_2()
+        .py_1()
+        .rounded_lg()
+        .bg(if in_own_bubble { theme::bubble_out() } else { theme::bubble_in() })
+        .child(
+            div()
+                .id(SharedString::from(format!("thread-reply-avatar-{}", event.key)))
+                .flex_none()
+                .cursor_pointer()
+                .child(avatar(event.sender.as_str(), &event.sender_name, event.sender_avatar.as_ref(), px(26.), cx))
+                .on_click(open_user),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(name_color)
+                                .truncate()
+                                .child(event.sender_name.clone()),
+                        )
+                        .child(div().text_xs().text_color(muted).child(format::time(event.timestamp)))
+                        .children(shield_label(event).map(|label| div().text_xs().child(label)))
+                        .when(event.edited, |this| this.child(div().text_xs().text_color(muted).child("edited")))
+                        .when(event.is_own && event.send_state != SendState::Sent, |this| {
+                            this.child(div().text_xs().text_color(muted).child(match event.send_state {
+                                SendState::Failed => "⚠ not sent \u{b7} right-click to retry",
+                                _ => "🕓",
+                            }))
+                        }),
+                )
+                .child(body(event, view.clone(), cx))
+                .children(reactions(&target, view)),
+        )
+        .context_menu(move |menu, window, cx| message_menu(menu, &menu_target, &menu_view, window, cx));
+    swipeable(row.into_any_element(), &target, true, swipe, view)
+}
+
+fn reply_quote(reply: &ReplyPreview, own: bool) -> impl IntoElement {
+    let name = reply.sender_name.clone().unwrap_or_else(|| "…".to_owned());
+    let color = reply.sender_name.as_deref().map(theme::peer_color).unwrap_or_else(theme::text_muted);
+    h_flex()
+        .rounded_md()
+        .overflow_hidden()
+        .bg(if own { theme::inset_out() } else { theme::hover() })
+        .child(div().w(px(3.)).h_full().min_h(px(36.)).bg(color))
+        .child(
+            v_flex()
+                .px_2()
+                .py_1()
+                .min_w_0()
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(color).child(name))
+                .child(div().text_sm().truncate().child(reply.text.clone().unwrap_or_else(|| "Loading…".to_owned()))),
+        )
+}
+
+fn meta(event: &EventEntry, seen: bool) -> impl IntoElement {
+    let color = if event.is_own { theme::text_muted_out() } else { theme::text_muted() };
+    let status = match (event.is_own, event.send_state) {
+        (false, _) => "",
+        (true, SendState::Sending) => " 🕓",
+        (true, SendState::Sent) if seen => " ✓✓",
+        (true, SendState::Sent) => " ✓",
+        (true, SendState::Failed) => " ⚠ not sent",
+    };
+    h_flex()
+        .justify_end()
+        .gap_1()
+        .text_xs()
+        .text_color(if event.send_state == SendState::Failed { theme::danger() } else { color })
+        .children(shield_label(event))
+        .when(event.edited, |this| this.child("edited"))
+        .child(format!("{}{status}", format::time(event.timestamp)))
+}
+
+/// "⚠ Not encrypted" and the like, for messages that can't be fully trusted.
+fn shield_label(event: &EventEntry) -> Option<impl IntoElement + use<>> {
+    let shield = event.shield?;
+    let color = if shield.red {
+        theme::danger()
+    } else if event.is_own {
+        theme::text_muted_out()
+    } else {
+        theme::text_muted()
+    };
+    Some(div().text_color(color).child(format!("\u{26a0} {}", shield.reason)))
+}
+
+fn body(event: &EventEntry, view: WeakEntity<ChatView>, cx: &mut App) -> AnyElement {
+    match &event.body {
+        EventBody::Text { kind, body, html } => {
+            let marks =
+                event.event_id.as_ref().and_then(|id| view.upgrade().and_then(|chat| chat.read(cx).find_highlight(id)));
+            let revealed = view.upgrade().is_some_and(|chat| chat.read(cx).spoilers_revealed(&event.key));
+            // A link inside a spoiler would give it away; notices are bots.
+            // The address comes from what is shown: the HTML when there is
+            // one, never a plain body the reader doesn't see.
+            let shown = html.as_deref().map(visible_text);
+            let card = (crate::settings::get(cx).link_previews
+                && !matches!(kind, TextKind::Notice)
+                && !html.as_deref().is_some_and(|html| html.contains("data-mx-spoiler")))
+            .then(|| first_url(shown.as_deref().unwrap_or(body)))
+            .flatten()
+            .and_then(|url| link_preview_card(&event.key, url, view.clone(), cx));
+            let text = text(&event.key, kind, body, html.as_deref(), marks.as_deref(), revealed, view);
+            match card {
+                Some(card) => v_flex().gap_1p5().child(text).child(card).into_any_element(),
+                None => text,
+            }
+        }
+        EventBody::Image(item) => media_box(&event.key, item, false, view, cx),
+        EventBody::Video(item) => media_box(&event.key, item, true, view, cx),
+        EventBody::Sticker(item) => sticker(item, cx),
+        EventBody::Audio(item) | EventBody::File(item) => file(&event.key, item, view),
+        EventBody::Voice { item, waveform } => voice(&event.key, item, waveform, cx),
+        EventBody::Redacted => muted("Message deleted"),
+        EventBody::Undecryptable(reason) => muted(undecryptable_text(*reason)),
+        EventBody::Unsupported(text) => muted(text),
+        EventBody::Service { text, .. } => muted(text),
+        EventBody::Poll(poll) => poll_view(event, poll, view),
+        EventBody::Location { description, geo_uri } => location(description, geo_uri),
+        EventBody::LiveLocation(live) => live_location(live),
+        EventBody::Call(call) => call_card(event, call, view),
+    }
+}
+
+/// A poll: pick answers; results show once voted (open polls) or ended.
+fn poll_view(event: &EventEntry, poll: &work_chat_core::timeline::Poll, view: WeakEntity<ChatView>) -> AnyElement {
+    let voted = poll.answers.iter().any(|a| a.mine);
+    let show_results = poll.ended || (poll.disclosed && voted);
+    let can_vote = !poll.ended && event.event_id.is_some();
+    let multiple = poll.max_selections > 1;
+    let footer = match (poll.ended, poll.total_votes) {
+        (true, 1) => "Poll ended \u{b7} 1 vote".to_owned(),
+        (true, n) => format!("Poll ended \u{b7} {n} votes"),
+        (false, _) if !poll.disclosed => "Results will show when the poll ends".to_owned(),
+        (false, 1) => "1 vote".to_owned(),
+        (false, n) => format!("{n} votes"),
+    };
+    let leading = poll.answers.iter().map(|a| a.votes).max().unwrap_or(0);
+    v_flex()
+        .min_w(px(260.))
+        .gap_2()
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(poll.question.clone()))
+        .when(multiple, |this| {
+            this.child(
+                div().text_xs().text_color(theme::text_muted()).child(format!("Choose up to {}", poll.max_selections)),
+            )
+        })
+        .children(poll.answers.iter().enumerate().map(|(ix, answer)| {
+            let share = if poll.total_votes > 0 { answer.votes as f32 / poll.total_votes as f32 } else { 0. };
+            let icon = match (multiple, answer.mine) {
+                (false, true) => Lucide::CircleCheck,
+                (false, false) => Lucide::Circle,
+                (true, true) => Lucide::SquareCheck,
+                (true, false) => Lucide::Square,
+            };
+            let view = view.clone();
+            let poll_id = event.event_id.clone();
+            let answer_id = answer.id.clone();
+            let mine: Vec<String> = poll.answers.iter().filter(|a| a.mine).map(|a| a.id.clone()).collect();
+            let max = poll.max_selections;
+            v_flex()
+                .id(SharedString::from(format!("poll-{}-{ix}", event.key)))
+                .gap_1()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .when(can_vote, |this| this.cursor_pointer().hover(|this| this.bg(theme::hover())))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(Icon::new(icon).size(px(16.)).text_color(if answer.mine {
+                            theme::link()
+                        } else {
+                            theme::text_muted()
+                        }))
+                        .child(div().flex_1().min_w_0().child(answer.text.clone()))
+                        .when(show_results, |this| {
+                            this.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme::text_muted())
+                                    .child(format!("{}%", (share * 100.).round())),
+                            )
+                        }),
+                )
+                .when(show_results, |this| {
+                    this.child(div().h(px(4.)).w_full().rounded_full().bg(theme::hover()).child(
+                        div().h_full().w(gpui::relative(share)).rounded_full().bg(
+                            if poll.ended && answer.votes == leading && leading > 0 {
+                                theme::accent()
+                            } else {
+                                theme::link()
+                            },
+                        ),
+                    ))
+                })
+                .when(can_vote, move |this| {
+                    this.on_click(move |event: &ClickEvent, _, cx| {
+                        if !event.standard_click() {
+                            return;
+                        }
+                        let Some(poll_id) = poll_id.clone() else { return };
+                        // One answer: pick it. Several: toggle it, up to the limit.
+                        let mut picks = mine.clone();
+                        if max == 1 {
+                            picks = vec![answer_id.clone()];
+                        } else if let Some(at) = picks.iter().position(|a| a == &answer_id) {
+                            picks.remove(at);
+                        } else if picks.len() < max {
+                            picks.push(answer_id.clone());
+                        }
+                        view.update(cx, |chat, cx| chat.vote(poll_id, picks, cx)).ok();
+                    })
+                })
+        }))
+        .child(div().text_xs().text_color(theme::text_muted()).child(footer))
+        .into_any_element()
+}
+
+/// Latitude and longitude from a `geo:` URI (RFC 5870), e.g.
+/// `geo:52.52,13.40;u=35`.
+pub fn parse_geo(uri: &str) -> Option<(f64, f64)> {
+    let rest = uri.strip_prefix("geo:")?;
+    let (lat, lon) = rest.split(';').next()?.split_once(',')?;
+    // A third number would be the altitude.
+    let lon = lon.split(',').next()?;
+    let (lat, lon) = (lat.trim().parse::<f64>().ok()?, lon.trim().parse::<f64>().ok()?);
+    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some((lat, lon))
+}
+
+/// A shared location; the map opens in the browser only when asked.
+fn location(description: &str, geo_uri: &str) -> AnyElement {
+    let coords = parse_geo(geo_uri);
+    let label = if description.trim().is_empty() || description.starts_with("geo:") {
+        "Location".to_owned()
+    } else {
+        description.to_owned()
+    };
+    h_flex()
+        .gap_2()
+        .child(Icon::new(Lucide::MapPin).size(px(20.)).text_color(theme::danger()))
+        .child(
+            v_flex().child(div().child(label)).children(
+                coords.map(|(lat, lon)| map_link(format!("map-{lat}-{lon}").into(), lat, lon, String::new())),
+            ),
+        )
+        .into_any_element()
+}
+
+/// A call in the room: going (with Join) or over.
+fn call_card(event: &EventEntry, call: &work_chat_core::timeline::Call, view: WeakEntity<ChatView>) -> AnyElement {
+    use gpui_component::{
+        Sizable as _,
+        button::{Button, ButtonVariants as _},
+    };
+    let title = match (call.legacy, call.video, call.active) {
+        (true, _, _) => "Call",
+        (false, true, true) => "Video call",
+        (false, false, true) => "Voice call",
+        (false, true, false) => "Video call ended",
+        (false, false, false) => "Call ended",
+    };
+    let detail = if call.legacy {
+        "This kind of call isn\u{2019}t supported here".to_owned()
+    } else if call.active {
+        match (call.joined, call.members) {
+            (true, _) => "You\u{2019}re in this call".to_owned(),
+            (false, 1) => "1 person in the call".to_owned(),
+            (false, n) => format!("{n} people in the call"),
+        }
+    } else if call.declined {
+        "You declined".to_owned()
+    } else if event.is_own {
+        "You started it".to_owned()
+    } else {
+        format!("Started by {}", event.sender_name)
+    };
+    let can_join = call.active && !call.joined && !call.legacy;
+    h_flex()
+        .gap_3()
+        .py_1()
+        .min_w(px(240.))
+        .child(
+            div()
+                .flex_none()
+                .size(px(40.))
+                .rounded_full()
+                .map(|this| {
+                    if call.active {
+                        this.bg(theme::accent()).text_color(theme::on_accent())
+                    } else {
+                        this.bg(theme::divider())
+                    }
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(if call.video { Lucide::Video } else { Lucide::Phone }).size(px(20.))),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                .child(div().text_sm().text_color(theme::text_muted()).child(detail)),
+        )
+        .when(can_join, |this| {
+            this.child(
+                Button::new(SharedString::from(format!("join-call-{}", event.key)))
+                    .primary()
+                    .small()
+                    .label("Join")
+                    .on_click(move |_, _, cx| {
+                        emit(&view, ChatEvent::Call(work_chat_core::call::CallIntent::Join), cx);
+                    }),
+            )
+        })
+        .into_any_element()
+}
+
+/// Someone's live location: where they last were, and until when they share.
+fn live_location(live: &work_chat_core::timeline::LiveLocation) -> AnyElement {
+    let status =
+        if live.live { format!("Live until {}", format::time(live.until)) } else { "Live location ended".to_owned() };
+    let coords = live.geo_uri.as_deref().and_then(parse_geo);
+    h_flex()
+        .gap_2()
+        .min_w(px(220.))
+        .child(Icon::new(Lucide::MapPin).size(px(20.)).text_color(if live.live {
+            theme::link()
+        } else {
+            theme::text_muted()
+        }))
+        .child(
+            v_flex()
+                .child(
+                    div().child(
+                        live.description
+                            .clone()
+                            .filter(|d| !d.trim().is_empty())
+                            .unwrap_or_else(|| "Live location".to_owned()),
+                    ),
+                )
+                .child(div().text_xs().text_color(theme::text_muted()).child(status))
+                .child(match coords {
+                    Some((lat, lon)) => {
+                        let updated =
+                            live.updated.map(|ts| format!(" \u{b7} {}", format::time(ts))).unwrap_or_default();
+                        map_link(format!("live-map-{lat}-{lon}").into(), lat, lon, updated).into_any_element()
+                    }
+                    None => div()
+                        .text_sm()
+                        .text_color(theme::text_muted())
+                        .child(if live.live {
+                            "Waiting for the first position\u{2026}"
+                        } else {
+                            "No position was shared"
+                        })
+                        .into_any_element(),
+                }),
+        )
+        .into_any_element()
+}
+
+fn muted(text: &str) -> AnyElement {
+    div().italic().text_color(theme::text_muted()).child(text.to_owned()).into_any_element()
+}
+
+fn text(
+    key: &str,
+    kind: &TextKind,
+    body: &str,
+    html: Option<&str>,
+    marks: Option<&[String]>,
+    revealed: bool,
+    chat: WeakEntity<ChatView>,
+) -> AnyElement {
+    let id = SharedString::from(format!("text-{key}"));
+    // Links whose text says something other than where they go: these
+    // show the real address before opening.
+    let hidden: Arc<[String]> = html.map(hidden_links).unwrap_or_default().into();
+    let html = match html {
+        Some(html) => spoilers(&linkify_html(trim_html_end(html)), key, revealed),
+        None => linkify(body.trim_end()),
+    };
+    let html = match marks {
+        Some(words) => mark_words(&html, words),
+        None => html,
+    };
+    let view = TextView::html(id, html);
+    let view = view
+        .style(TextViewStyle::default().paragraph_gap(gpui::rems(0.4)))
+        .selectable(true)
+        // Never fetch images embedded in message HTML: they can be remote
+        // URLs used to track who read a message.
+        .image_source(|_| ImageSource::Image(Arc::new(Image::empty())))
+        .on_link_click(move |url, _, window, cx| {
+            if hidden.iter().any(|href| href == url.as_ref()) && crate::external::is_web(url) {
+                let url = url.to_string();
+                let title = "Open this link?";
+                let text = format!("The link\u{2019}s text doesn\u{2019}t match where it goes:\n{url}");
+                super::confirm(window, cx, chat.clone(), title, text, "Open", false, move |_, _, _| {
+                    crate::external::open_web(&url)
+                });
+            } else {
+                open_link(url, &chat, cx);
+            }
+        });
+    match kind {
+        TextKind::Normal => view.into_any_element(),
+        TextKind::Notice => div().text_color(theme::text_muted()).child(view).into_any_element(),
+        TextKind::Emote => div().italic().child(view).into_any_element(),
+    }
+}
+
+/// Where a hidden spoiler's link points: clicking it shows the message's
+/// spoilers.
+const SPOILER_LINK: &str = "work-chat-spoiler:";
+
+/// Spoilers (`<span data-mx-spoiler>`) hidden behind a bar of blocks that
+/// reveals them when clicked, or, once revealed, shaded.
+fn spoilers(html: &str, key: &str, revealed: bool) -> String {
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut last = 0;
+    let mut from = 0;
+    while let Some(start) = lower[from..].find("<span").map(|i| from + i) {
+        let Some(tag_end) = lower[start..].find('>').map(|i| start + i) else { break };
+        if !lower[start..tag_end].contains("data-mx-spoiler") {
+            from = tag_end;
+            continue;
+        }
+        // The matching close, counting spans inside.
+        let mut depth = 1;
+        let mut at = tag_end + 1;
+        let close = loop {
+            let next_open = lower[at..].find("<span").map(|i| at + i);
+            let Some(next_close) = lower[at..].find("</span").map(|i| at + i) else { break None };
+            match next_open {
+                Some(open) if open < next_close => {
+                    depth += 1;
+                    at = open + 5;
+                }
+                _ => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break Some(next_close);
+                    }
+                    at = next_close + 6;
+                }
+            }
+        };
+        let Some(close) = close else { break };
+        let close_end = lower[close..].find('>').map_or(lower.len(), |i| close + i + 1);
+        let inner = &html[tag_end + 1..close];
+        out.push_str(&html[last..start]);
+        if revealed {
+            out.push_str("<mark color=\"#2f3b47\">");
+            out.push_str(inner);
+            out.push_str("</mark>");
+        } else {
+            let visible = strip_tags(inner).chars().count().clamp(3, 24);
+            out.push_str(&format!("<a href=\"{SPOILER_LINK}{key}\" title=\"Spoiler: click to show\">"));
+            out.push_str(&"\u{2588}".repeat(visible));
+            out.push_str("</a>");
+        }
+        last = close_end;
+        from = close_end;
+    }
+    out.push_str(&html[last..]);
+    out
+}
+
+/// `html` without the line breaks and empty paragraphs some clients put
+/// at the end, which would leave a blank line in the bubble.
+fn trim_html_end(mut html: &str) -> &str {
+    const TAILS: [&str; 5] = ["<br>", "<br/>", "<br />", "<p></p>", "&nbsp;"];
+    loop {
+        let trimmed = html.trim_end();
+        // `get`: the end may cut through a character, which then is no tail.
+        let ends_with = |tail: &&str| {
+            trimmed
+                .len()
+                .checked_sub(tail.len())
+                .and_then(|start| trimmed.get(start..))
+                .is_some_and(|end| end.eq_ignore_ascii_case(tail))
+        };
+        match TAILS.into_iter().find(ends_with) {
+            Some(tail) => html = &trimmed[..trimmed.len() - tail.len()],
+            None => return trimmed,
+        }
+    }
+}
+
+fn strip_tags(html: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Matrix links (people, rooms, messages) open in the app; web and mail
+/// links in the browser; anything else (file:, javascript:, …) is ignored.
+fn open_link(url: &str, view: &WeakEntity<ChatView>, cx: &mut App) {
+    if let Some(key) = url.strip_prefix(SPOILER_LINK) {
+        view.update(cx, |chat, cx| chat.reveal_spoilers(key, cx)).ok();
+        return;
+    }
+    if let Some(link) = Permalink::parse(url) {
+        emit(view, ChatEvent::OpenLink(link), cx);
+        return;
+    }
+    if crate::external::is_web(url) {
+        crate::external::open_web(url);
+    }
+}
+
+/// The text of HTML as the reader sees it; each tag becomes a space so
+/// words on either side of a line break stay apart.
+fn visible_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' if in_tag => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    unescape_html(&out)
+}
+
+fn unescape_html(text: &str) -> String {
+    text.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+/// The addresses of links in message HTML whose visible text is not that
+/// same address (`<a href="https://a.example">https://b.example</a>`).
+fn hidden_links(html: &str) -> Vec<String> {
+    let mut hidden = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(start) = lower[from..].find("<a ").map(|i| from + i) {
+        let Some(tag_end) = lower[start..].find('>').map(|i| start + i + 1) else { break };
+        let Some(close) = lower[tag_end..].find("</a>").map(|i| tag_end + i) else { break };
+        let tag = &html[start..tag_end];
+        let href = tag.find("href=\"").and_then(|i| {
+            let value = &tag[i + 6..];
+            value.find('"').map(|end| unescape_html(&value[..end]))
+        });
+        // Matrix links (mentions, rooms, messages) open in the app, so
+        // their text may name the person rather than the address.
+        if let Some(href) = href.filter(|href| Permalink::parse(href).is_none()) {
+            let text = visible_text(&html[tag_end..close]).trim().to_owned();
+            let mail = href.strip_prefix("mailto:");
+            if text != href && Some(text.as_str()) != mail {
+                hidden.push(href);
+            }
+        }
+        from = close + 4;
+    }
+    hidden
+}
+
+/// The searched words, marked in HTML. Only text is touched: never tags,
+/// attributes or entities. A word matches where a word in the text starts
+/// with it, the way the search matches prefixes; the whole word is marked.
+fn mark_words(html: &str, words: &[String]) -> String {
+    const OPEN: &str = "<mark color=\"#9a7b1c\">";
+    const CLOSE: &str = "</mark>";
+    let chars: Vec<char> = html.chars().collect();
+    let mut out = String::with_capacity(html.len() + 32);
+    let mut i = 0;
+    let mut in_tag = false;
+    let mut prev_alnum = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_tag {
+            out.push(c);
+            in_tag = c != '>';
+            i += 1;
+            continue;
+        }
+        match c {
+            '<' => {
+                in_tag = true;
+                prev_alnum = false;
+                out.push(c);
+                i += 1;
+                continue;
+            }
+            '&' => {
+                // An entity is copied whole.
+                let end = chars[i..].iter().take(12).position(|c| *c == ';').map(|p| i + p + 1);
+                let end = end.unwrap_or(i + 1);
+                out.extend(&chars[i..end]);
+                prev_alnum = false;
+                i = end;
+                continue;
+            }
+            _ => {}
+        }
+        if c.is_alphanumeric() && !prev_alnum {
+            let hit = words.iter().any(|word| {
+                let mut at = i;
+                word.chars().all(|w| {
+                    let ok = chars.get(at).is_some_and(|c| c.to_lowercase().eq(std::iter::once(w)));
+                    at += 1;
+                    ok
+                })
+            });
+            if hit {
+                let end = chars[i..].iter().position(|c| !c.is_alphanumeric()).map_or(chars.len(), |p| i + p);
+                out.push_str(OPEN);
+                out.extend(&chars[i..end]);
+                out.push_str(CLOSE);
+                prev_alnum = true;
+                i = end;
+                continue;
+            }
+        }
+        prev_alnum = c.is_alphanumeric();
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '\n' => out.push_str("<br>"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Plain text as HTML, with web addresses made into links.
+fn linkify(text: &str) -> String {
+    link_urls(text, escape_html)
+}
+
+/// Message HTML with bare web addresses in its text made into links. Text
+/// already inside a link or code is left alone.
+fn linkify_html(html: &str) -> String {
+    let mut out = String::with_capacity(html.len() + 32);
+    let mut rest = html;
+    // How many <a>, <code> or <pre> elements we are inside.
+    let mut skip = 0usize;
+    while !rest.is_empty() {
+        let text_end = rest.find('<').unwrap_or(rest.len());
+        let text = &rest[..text_end];
+        if skip == 0 {
+            out.push_str(&link_urls(text, str::to_owned));
+        } else {
+            out.push_str(text);
+        }
+        rest = &rest[text_end..];
+        if rest.is_empty() {
+            break;
+        }
+        let tag_end = rest.find('>').map_or(rest.len(), |i| i + 1);
+        let tag = &rest[..tag_end];
+        let name: String = tag
+            .trim_start_matches('<')
+            .trim_start_matches('/')
+            .chars()
+            .take_while(char::is_ascii_alphanumeric)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if matches!(name.as_str(), "a" | "code" | "pre") && !tag.ends_with("/>") {
+            if tag.starts_with("</") {
+                skip = skip.saturating_sub(1);
+            } else {
+                skip += 1;
+            }
+        }
+        out.push_str(tag);
+        rest = &rest[tag_end..];
+    }
+    out
+}
+
+/// Text with web addresses made into links; the rest goes through `escape`.
+fn link_urls(text: &str, escape: fn(&str) -> String) -> String {
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut rest = text;
+    while let Some(start) = find_url(rest) {
+        out.push_str(&escape(&rest[..start]));
+        let candidate = &rest[start..];
+        let end = url_end(candidate);
+        let url = &candidate[..end];
+        let escaped = escape(url);
+        out.push_str(&format!("<a href=\"{escaped}\">{escaped}</a>"));
+        rest = &candidate[end..];
+    }
+    out.push_str(&escape(rest));
+    out
+}
+
+/// The first web address of a message, for its preview. Matrix links open
+/// in the app, so they get none.
+fn first_url(text: &str) -> Option<&str> {
+    let mut rest = text;
+    while let Some(start) = find_url(rest) {
+        let candidate = &rest[start..];
+        let url = &candidate[..url_end(candidate)];
+        if !url.to_ascii_lowercase().contains("://matrix.to/") {
+            return Some(url);
+        }
+        rest = &candidate[url.len().max(1)..];
+    }
+    None
+}
+
+/// A preview card under a message with a link, once the server has one.
+fn link_preview_card(key: &str, url: &str, chat: WeakEntity<ChatView>, cx: &mut App) -> Option<AnyElement> {
+    use crate::link_previews::{LinkPreviews, PreviewState};
+    let PreviewState::Ready(preview) = LinkPreviews::global(cx).update(cx, |previews, cx| previews.get(url, cx)) else {
+        return None;
+    };
+    let image = preview.image.as_ref().map(|media| {
+        MediaCache::global(cx)
+            .update(cx, |cache, cx| cache.image(media, MediaSize::Thumbnail { width: 160, height: 160 }, cx))
+    });
+    let url = url.to_owned();
+    Some(
+        h_flex()
+            .id(SharedString::from(format!("link-preview-{key}")))
+            .max_w(px(440.))
+            .gap_3()
+            .pl_2()
+            .border_l_2()
+            .border_color(theme::accent())
+            .cursor_pointer()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .children(preview.site.map(|site| {
+                        div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::accent()).child(site)
+                    }))
+                    .children(
+                        preview.title.map(|title| div().font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(title)),
+                    )
+                    .children(preview.description.map(|text| div().text_sm().line_clamp(3).child(text))),
+            )
+            .children(match image {
+                Some(MediaState::Ready(image)) => {
+                    Some(img(image).size(px(64.)).flex_none().rounded_md().object_fit(gpui::ObjectFit::Cover))
+                }
+                _ => None,
+            })
+            .on_click(move |_, _, cx| open_link(&url, &chat, cx))
+            .into_any_element(),
+    )
+}
+
+/// Where a web address that starts `candidate` ends: trailing punctuation
+/// usually ends the sentence, not the address.
+fn url_end(candidate: &str) -> usize {
+    let mut end =
+        candidate.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"')).unwrap_or(candidate.len());
+    while end > 0 {
+        let last = candidate[..end].chars().next_back().unwrap_or(' ');
+        let unbalanced_paren =
+            last == ')' && candidate[..end].matches('(').count() < candidate[..end].matches(')').count();
+        if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '\'') || unbalanced_paren {
+            end -= last.len_utf8();
+        } else {
+            break;
+        }
+    }
+    end
+}
+
+/// Where the next http(s) address starts, at the start of a word.
+fn find_url(text: &str) -> Option<usize> {
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(found) = lower[from..].find("http") {
+        let at = from + found;
+        let tail = &lower[at..];
+        let word_start = text[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        if word_start
+            && (tail.starts_with("https://") || tail.starts_with("http://"))
+            && tail.len() > tail.find("//").unwrap_or(0) + 2
+        {
+            return Some(at);
+        }
+        from = at + 4;
+    }
+    None
+}
+
+/// Display size for media, keeping its aspect ratio.
+fn fit(item: &MediaItem, max: f32) -> (f32, f32) {
+    match (item.width, item.height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => {
+            let (w, h) = (w as f32, h as f32);
+            let scale = (max / w).min(max / h).min(1.0);
+            ((w * scale).max(80.), (h * scale).max(60.))
+        }
+        _ => (max * 0.8, max * 0.6),
+    }
+}
+
+fn preview_image(item: &MediaItem, cx: &mut App) -> MediaState {
+    let thumb = MediaSize::Thumbnail { width: 800, height: 800 };
+    MediaCache::global(cx).update(cx, |cache, cx| match &item.thumbnail {
+        Some(thumbnail) => cache.image(thumbnail, MediaSize::Original, cx),
+        None => cache.image(&item.media, thumb, cx),
+    })
+}
+
+fn media_box(key: &str, item: &MediaItem, is_video: bool, view: WeakEntity<ChatView>, cx: &mut App) -> AnyElement {
+    let (w, h) = fit(item, MAX_MEDIA);
+    // A video without a thumbnail has nothing to preview.
+    let state = if is_video && item.thumbnail.is_none() { MediaState::Failed } else { preview_image(item, cx) };
+    let picture = match state {
+        MediaState::Ready(image) => img(image).size_full().object_fit(ObjectFit::Cover).into_any_element(),
+        MediaState::Loading => div().size_full().bg(theme::hover()).into_any_element(),
+        MediaState::Failed => div()
+            .size_full()
+            .bg(theme::hover())
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(theme::text_muted())
+            .child(if is_video { "Video" } else { "Image unavailable" })
+            .into_any_element(),
+    };
+    let target = item.clone();
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .id(SharedString::from(format!("media-{key}")))
+                .relative()
+                .w(px(w))
+                .h(px(h))
+                .rounded_lg()
+                .overflow_hidden()
+                .cursor_pointer()
+                .child(picture)
+                .when(is_video, |this| {
+                    this.child(
+                        div().absolute().inset_0().flex().items_center().justify_center().child(
+                            div()
+                                .size(px(52.))
+                                .rounded_full()
+                                .bg(theme::pill_bg())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(Icon::new(IconName::Play).size(px(26.))),
+                        ),
+                    )
+                    .children(item.duration_secs.map(|secs| {
+                        div()
+                            .absolute()
+                            .top_2()
+                            .left_2()
+                            .px_1p5()
+                            .rounded_md()
+                            .bg(theme::pill_bg())
+                            .text_xs()
+                            .child(format::duration(secs))
+                    }))
+                })
+                .on_click(tap(&view, move |_, _, cx| cx.emit(ChatEvent::OpenMedia { item: target.clone(), is_video }))),
+        )
+        .children(item.caption.clone().map(|caption| div().child(caption)))
+        .into_any_element()
+}
+
+fn sticker(item: &MediaItem, cx: &mut App) -> AnyElement {
+    let (w, h) = fit(item, 160.);
+    let state = MediaCache::global(cx)
+        .update(cx, |cache, cx| cache.image(&item.media, MediaSize::Thumbnail { width: 320, height: 320 }, cx));
+    let child = match state {
+        MediaState::Ready(image) => img(image).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+        _ => div().into_any_element(),
+    };
+    div().w(px(w)).h(px(h)).child(child).into_any_element()
+}
+
+/// A voice message: play button, loudness bars that fill as it plays, time.
+fn voice(key: &str, item: &MediaItem, waveform: &[f32], cx: &mut App) -> AnyElement {
+    use crate::playback::{Playback, VoiceState};
+    const BARS: usize = 48;
+    const BAR_W: f32 = 3.;
+    const GAP: f32 = 2.;
+    let playback = Playback::global(cx);
+    let state = playback.read(cx).state(key);
+    let bars = match playback.read(cx).waveform(key) {
+        Some(decoded) if waveform.is_empty() => resample_bars(decoded, BARS),
+        _ => resample_bars(waveform, BARS),
+    };
+    let (played, label) = match &state {
+        VoiceState::Playing { position, seconds, .. } => (
+            if *seconds > 0.0 { (position / seconds).clamp(0.0, 1.0) } else { 0.0 },
+            format::duration(position.round() as u64),
+        ),
+        VoiceState::Failed(message) => (0.0, message.clone()),
+        _ => (0.0, item.duration_secs.map(format::duration).unwrap_or_else(|| "Voice message".to_owned())),
+    };
+    let icon = match &state {
+        VoiceState::Playing { paused: false, .. } => Icon::new(Lucide::Pause),
+        VoiceState::Loading => Icon::new(Lucide::LoaderCircle),
+        _ => Icon::new(Lucide::Play),
+    };
+    let (play_key, play_media) = (key.to_owned(), item.media.clone());
+    let seek_key = key.to_owned();
+    let width = BARS as f32 * (BAR_W + GAP);
+    // Where the bars are drawn, for turning a click into a position.
+    let area = std::rc::Rc::new(std::cell::Cell::new(None::<gpui::Bounds<gpui::Pixels>>));
+    let seek_area = area.clone();
+    h_flex()
+        .gap_3()
+        .py_1()
+        .child(
+            div()
+                .id(SharedString::from(format!("voice-play-{key}")))
+                .flex_none()
+                .size(px(44.))
+                .rounded_full()
+                .bg(theme::accent())
+                .text_color(theme::on_accent())
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(icon.size(px(22.)))
+                .on_click(move |_, _, cx| {
+                    let (key, media) = (play_key.clone(), play_media.clone());
+                    Playback::global(cx).update(cx, |playback, cx| playback.toggle(key, media, cx));
+                }),
+        )
+        .child(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .id(SharedString::from(format!("voice-bars-{key}")))
+                        .w(px(width))
+                        .h(px(24.))
+                        .items_end()
+                        .gap(px(GAP))
+                        .relative()
+                        .cursor_pointer()
+                        .child(
+                            gpui::canvas(move |bounds, _, _| area.set(Some(bounds)), |_, _, _, _| {})
+                                .absolute()
+                                .size_full(),
+                        )
+                        .children(bars.iter().enumerate().map(|(ix, level)| {
+                            let done = (ix as f64 + 0.5) / BARS as f64 <= played;
+                            div().w(px(BAR_W)).h(px(3. + level * 21.)).rounded_sm().bg(if done {
+                                theme::link()
+                            } else {
+                                theme::text_muted()
+                            })
+                        }))
+                        .on_click(move |event: &ClickEvent, _, cx| {
+                            let Some(bounds) = seek_area.get() else { return };
+                            let x = f32::from(event.position().x - bounds.origin.x);
+                            let fraction = f64::from(x / f32::from(bounds.size.width).max(1.0));
+                            let key = seek_key.clone();
+                            Playback::global(cx).update(cx, |playback, cx| playback.seek(&key, fraction, cx));
+                        }),
+                )
+                .child(
+                    h_flex().gap_2().child(div().text_sm().text_color(theme::text_muted()).child(label)).children(
+                        match state {
+                            VoiceState::Playing { rate, .. } => Some(
+                                div()
+                                    .id(SharedString::from(format!("voice-rate-{key}")))
+                                    .px_1()
+                                    .rounded_sm()
+                                    .bg(theme::divider())
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .child(match rate {
+                                        r if r > 1.75 => "2\u{d7}",
+                                        r if r > 1.25 => "1.5\u{d7}",
+                                        _ => "1\u{d7}",
+                                    })
+                                    .on_click(|_, _, cx| {
+                                        Playback::global(cx).update(cx, |playback, cx| playback.cycle_rate(cx));
+                                    }),
+                            ),
+                            _ => None,
+                        },
+                    ),
+                ),
+        )
+        .into_any_element()
+}
+
+/// `bars` values from a waveform of any length; a flat line when there is none.
+fn resample_bars(waveform: &[f32], bars: usize) -> Vec<f32> {
+    if waveform.is_empty() {
+        return vec![0.15; bars];
+    }
+    (0..bars)
+        .map(|ix| {
+            let start = ix * waveform.len() / bars;
+            let end = ((ix + 1) * waveform.len() / bars).max(start + 1).min(waveform.len());
+            let slice = &waveform[start.min(waveform.len() - 1)..end];
+            slice.iter().copied().fold(0.0f32, f32::max).clamp(0.0, 1.0)
+        })
+        .collect()
+}
+
+fn file(key: &str, item: &MediaItem, view: WeakEntity<ChatView>) -> AnyElement {
+    let target = item.clone();
+    h_flex()
+        .id(SharedString::from(format!("file-{key}")))
+        .gap_3()
+        .py_1()
+        .cursor_pointer()
+        .child(
+            div()
+                .size(px(44.))
+                .rounded_full()
+                .bg(theme::accent())
+                .text_color(theme::on_accent())
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(IconName::File).size(px(22.))),
+        )
+        .child(
+            v_flex()
+                .min_w_0()
+                .child(div().truncate().font_weight(FontWeight::MEDIUM).child(item.filename.clone()))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme::text_muted())
+                        .child(item.size_bytes.map(format::bytes).unwrap_or_else(|| "Open".to_owned())),
+                ),
+        )
+        .on_click(tap(&view, move |_, _, cx| cx.emit(ChatEvent::OpenFile(target.clone()))))
+        .into_any_element()
+}
+
+fn undecryptable_text(reason: Undecryptable) -> &'static str {
+    match reason {
+        Undecryptable::Waiting => "🔒 Waiting for the key to decrypt this message",
+        Undecryptable::BeforeJoined => "🔒 Sent before you joined",
+        Undecryptable::UnverifiedSender => "🔒 Hidden: sent from a session its owner did not verify",
+        Undecryptable::SenderChangedIdentity => "🔒 Hidden: the sender’s identity changed",
+        Undecryptable::ThisSessionUnverified => "🔒 Verify this session to read this message",
+        Undecryptable::NoBackup => "🔒 Sent before this session; no key backup to restore it from",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn trailing_breaks_are_trimmed() {
+        assert_eq!(trim_html_end("hi<br><br />\n"), "hi");
+        assert_eq!(trim_html_end("<p>a</p><p></p> "), "<p>a</p>");
+        assert_eq!(trim_html_end("a<br>b"), "a<br>b");
+        assert_eq!(trim_html_end("é<BR>"), "é");
+        assert_eq!(trim_html_end("ab€"), "ab€");
+    }
+
+    #[test]
+    fn links_with_other_text_are_hidden() {
+        let html = r#"<a href="https://evil.example/x?a=1&amp;b=2">https://intranet.corp/login</a> \
+            <a href="https://ok.example">https://ok.example</a> <a href="mailto:a@b.c">a@b.c</a> \
+            <a href="https://bold.example"><b>https://bold.example</b></a>"#;
+        assert_eq!(super::hidden_links(html), vec!["https://evil.example/x?a=1&b=2".to_owned()]);
+    }
+
+    #[test]
+    fn mentions_are_not_hidden_links() {
+        // A mention names the person, not the address; it opens in the app.
+        let html = r#"<a href="https://matrix.to/#/@alice:example.org">Alice</a> \
+            <a href="https://matrix.to/#/%40bob%3Aexample.org">Bob</a> \
+            <a href="https://matrix.to/#/!room:example.org/$event">this message</a>"#;
+        assert!(super::hidden_links(html).is_empty());
+    }
+
+    use super::{NoticeRun, first_url, linkify, linkify_html, mark_words, runs_of, spoilers, trim_html_end};
+
+    #[test]
+    fn first_url_skips_matrix_links() {
+        assert_eq!(
+            first_url("see https://matrix.to/#/@a:b.c and (https://example.org/x)."),
+            Some("https://example.org/x")
+        );
+        assert_eq!(first_url("no links here"), None);
+    }
+
+    #[test]
+    fn spoilers_hide_until_revealed() {
+        let html = r#"a <span data-mx-spoiler="plot">the <b>butler</b> did it</span> b"#;
+        assert_eq!(
+            spoilers(html, "k1", false),
+            format!(
+                "a <a href=\"work-chat-spoiler:k1\" title=\"Spoiler: click to show\">{}</a> b",
+                "\u{2588}".repeat("the butler did it".len())
+            )
+        );
+        assert_eq!(spoilers(html, "k1", true), "a <mark color=\"#2f3b47\">the <b>butler</b> did it</mark> b");
+        assert_eq!(spoilers("<span>plain</span>", "k", false), "<span>plain</span>");
+    }
+
+    #[test]
+    fn marks_searched_words_outside_tags() {
+        let words = vec!["rev".to_owned(), "pr".to_owned()];
+        let html = r#"Please <a href="https://x/review">review</a> the PR &amp; previews; reverse."#;
+        let marked = mark_words(html, &words);
+        assert_eq!(
+            marked,
+            r##"Please <a href="https://x/review"><mark color="#9a7b1c">review</mark></a> the <mark color="#9a7b1c">PR</mark> &amp; <mark color="#9a7b1c">previews</mark>; <mark color="#9a7b1c">reverse</mark>."##
+        );
+        // Inside a word is not a match.
+        assert_eq!(mark_words("unreviewed", &words), "unreviewed");
+    }
+
+    #[test]
+    fn geo_uris() {
+        assert_eq!(super::parse_geo("geo:52.52,13.405"), Some((52.52, 13.405)));
+        assert_eq!(super::parse_geo("geo:52.52,13.405,34;u=35"), Some((52.52, 13.405)));
+        assert_eq!(super::parse_geo("geo:91,0"), None);
+        assert_eq!(super::parse_geo("https://example.org"), None);
+    }
+
+    #[test]
+    fn room_changes_in_a_row_fold_together() {
+        let run = |start, len| Some(NoticeRun { start, len });
+        assert_eq!(runs_of(&[]), vec![]);
+        assert_eq!(runs_of(&[false, true, false]), vec![None, run(1, 1), None]);
+        assert_eq!(
+            runs_of(&[true, true, false, true, true, true]),
+            vec![run(0, 2), run(0, 2), None, run(3, 3), run(3, 3), run(3, 3)]
+        );
+    }
+
+    #[test]
+    fn links_web_addresses() {
+        assert_eq!(linkify("a <b>"), "a &lt;b&gt;");
+        assert_eq!(
+            linkify("see https://matrix.to/#/!r:x.io/$e?via=x.io."),
+            "see <a href=\"https://matrix.to/#/!r:x.io/$e?via=x.io\">https://matrix.to/#/!r:x.io/$e?via=x.io</a>."
+        );
+        assert_eq!(
+            linkify("(https://example.org/a_(b)) ok"),
+            "(<a href=\"https://example.org/a_(b)\">https://example.org/a_(b)</a>) ok"
+        );
+        assert_eq!(linkify("xhttps://no"), "xhttps://no");
+        assert_eq!(linkify("http://"), "http://");
+        assert_eq!(linkify("a\nhttp://x.y"), "a<br><a href=\"http://x.y\">http://x.y</a>");
+        assert_eq!(
+            linkify_html("<a href=\"https://matrix.to/#/@v:x\">V</a>: see https://x.y/a?b=1&amp;c"),
+            "<a href=\"https://matrix.to/#/@v:x\">V</a>: see <a href=\"https://x.y/a?b=1&amp;c\">https://x.y/a?b=1&amp;c</a>"
+        );
+        assert_eq!(
+            linkify_html("<a href=\"https://a.b\">https://a.b</a> <code>http://c.d</code>"),
+            "<a href=\"https://a.b\">https://a.b</a> <code>http://c.d</code>"
+        );
+    }
+}

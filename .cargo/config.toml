@@ -1,0 +1,12 @@
+# `cargo run` signs the binary with the local dev certificate first, so
+# keychain access survives rebuilds. See scripts/sign-dev.sh.
+[target.aarch64-apple-darwin]
+runner = "scripts/cargo-runner.sh"
+
+[target.x86_64-apple-darwin]
+runner = "scripts/cargo-runner.sh"
+
+[env]
+# libopus (voice messages off macOS) is built from source with CMake; its
+# CMake files predate CMake 4, which needs this to accept them.
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"

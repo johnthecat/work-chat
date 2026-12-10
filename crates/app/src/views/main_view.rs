@@ -1,0 +1,1526 @@
+//! The signed-in screen: chat list, open chat, profile panel, media viewer.
+
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+use gpui::{
+    AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Task, Window, div, prelude::FluentBuilder as _, px,
+};
+use gpui_component::{
+    Disableable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    v_flex,
+};
+use work_chat_core::{
+    OwnedEventId, OwnedRoomId, OwnedUserId, RecoveryStatus, Session,
+    alerts::{Alert, AlertKind},
+    links::{Permalink, RoomTarget},
+    settings::NotificationContent,
+    timeline::MediaItem,
+    verification::Verification,
+};
+
+use super::{
+    chat::{ChatEvent, ChatView},
+    chat_list::{ChatList, ChatListEvent, Folder},
+    devices::{DevicesDialog, DevicesEvent},
+    edit_dialog::{EditDialog, EditEvent, Field},
+    forward::{ForwardDialog, ForwardEvent},
+    leave_space::{LeaveSpaceDialog, LeaveSpaceEvent},
+    live_share::{LiveShareFailed, LiveShares},
+    modal::{self, Modal},
+    people_picker::{PeoplePicker, PickerEvent, PickerMode},
+    profile::{ProfileEvent, ProfilePanel, ProfileTarget},
+    qr_login::{QrMode, QrOutcome, QrPanel},
+    recovery::{RecoveryDialog, RecoveryEvent, RecoveryMode},
+    room_preview::{PreviewEvent, PreviewSource, RoomPreview},
+    settings::{SettingsAction, SettingsDialog, SettingsEvent},
+    space_home::{SpaceHome, SpaceHomeEvent},
+    verification::{VerificationDialog, VerificationEvent},
+    viewer::{GalleryItem, MediaViewer, ViewerEvent},
+};
+use gpui_kit_assets::IconName as Lucide;
+
+use crate::{
+    motion,
+    notify::{self, DesktopNotification, NotificationClicked},
+    runtime, theme,
+};
+
+/// At most one notification per chat in this window, so a burst of
+/// messages makes one sound.
+const ALERT_COOLDOWN: Duration = Duration::from_secs(3);
+
+#[derive(Clone)]
+enum EditTarget {
+    Room(OwnedRoomId),
+    NewSpace,
+    ReportMessage(OwnedRoomId, OwnedEventId),
+    ReportUser(OwnedUserId),
+    Profile,
+    Keywords,
+    Password,
+    ExportKeys(std::path::PathBuf),
+    ImportKeys(std::path::PathBuf),
+}
+
+pub struct SignedOut {
+    pub notice: Option<String>,
+}
+
+pub struct MainView {
+    session: Session,
+    chat_list: Entity<ChatList>,
+    chat: Option<Entity<ChatView>>,
+    /// Shown when no chat is open and its space's folder is.
+    space_home: Option<Entity<SpaceHome>>,
+    /// A room the user is not in: invitation, pending request, search, link.
+    preview: Option<Entity<RoomPreview>>,
+    profile: Option<Entity<ProfilePanel>>,
+    viewer: Option<Entity<MediaViewer>>,
+    recovery: RecoveryStatus,
+    recovery_key: Entity<InputState>,
+    recovery_busy: bool,
+    recovery_error: Option<SharedString>,
+    /// Whether this device is verified; `None` while unknown.
+    device_verified: Option<bool>,
+    verification: Option<Entity<VerificationDialog>>,
+    devices: Option<Entity<DevicesDialog>>,
+    settings: Option<Entity<SettingsDialog>>,
+    /// Showing a code for a new device to sign in with, while it runs.
+    link_device: Option<Entity<QrPanel<()>>>,
+    room_settings: Option<Entity<super::room_settings::RoomSettingsDialog>>,
+    /// Opened on the next frame, which has the window.
+    room_settings_request: Option<OwnedRoomId>,
+    /// Someone is calling, until answered, declined or it stops ringing.
+    incoming_call: Option<(work_chat_core::call::IncomingCall, Task<()>)>,
+    /// Setting up key backup, or resetting the identity.
+    recovery_dialog: Option<Entity<RecoveryDialog>>,
+    /// This user's live location shares, kept going across chats.
+    live_shares: Entity<LiveShares>,
+    leave_space: Option<Entity<LeaveSpaceDialog>>,
+    /// Renaming a room or the user, and what is being edited.
+    edit: Option<(Entity<EditDialog>, EditTarget)>,
+    /// An edit to open on the next frame, which has the window.
+    edit_request: Option<(EditTarget, Vec<Field>)>,
+    /// The chat picker for forwarding, with the message: (event, thread).
+    forward: Option<(Entity<ForwardDialog>, OwnedEventId, Option<OwnedEventId>)>,
+    /// New message, new group, or invite.
+    picker: Option<Entity<PeoplePicker>>,
+    picker_request: Option<PickerMode>,
+    verify_busy: bool,
+    last_alert: HashMap<OwnedRoomId, Instant>,
+    /// A message to jump to once its room opens: (room, event, thread root).
+    pending_reveal: Option<(OwnedRoomId, OwnedEventId, Option<OwnedEventId>)>,
+    /// A short-lived message at the bottom (errors of background actions).
+    notice: Option<SharedString>,
+    /// Hides the notice; a newer notice replaces it, and so its timer.
+    notice_timer: Option<Task<()>>,
+    signing_out: bool,
+    _tasks: Vec<Task<()>>,
+}
+
+impl EventEmitter<SignedOut> for MainView {}
+
+impl MainView {
+    pub fn new(session: Session, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let chat_list = cx.new(|cx| ChatList::new(&session, window, cx));
+        cx.subscribe_in(&chat_list, window, Self::on_chat_list).detach();
+        let live_shares = cx.new(|_| LiveShares::new(session.clone()));
+        cx.subscribe(&live_shares, |this, _, LiveShareFailed(message), cx| {
+            this.show_notice(message.clone(), cx);
+        })
+        .detach();
+
+        let recovery_key =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Recovery key or passphrase").masked(true));
+        cx.subscribe(&recovery_key, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.recover(cx);
+            }
+        })
+        .detach();
+
+        let mut recovery_feed = runtime::enter(cx, || session.recovery_status());
+        let recovery_task = cx.spawn(async move |this, cx| {
+            while let Some(status) = recovery_feed.next().await {
+                if this
+                    .update(cx, |this, cx| {
+                        this.recovery = status;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let mut revoked = runtime::enter(cx, || session.revoked());
+        let revoked_task = cx.spawn(async move |this, cx| {
+            if revoked.next().await.is_some() {
+                notify::clear_all();
+                this.update(cx, |_, cx| {
+                    cx.emit(SignedOut {
+                        notice: Some(
+                            "This device was signed out by the server. All local data was deleted.".to_owned(),
+                        ),
+                    })
+                })
+                .ok();
+            }
+        });
+
+        let verified_task = runtime::follow(
+            cx,
+            || session.device_verified(),
+            move |this, verified, cx| {
+                this.device_verified = verified;
+                cx.notify();
+            },
+        );
+
+        let mut requests = runtime::enter(cx, || session.verification_requests());
+        let requests_task = cx.spawn_in(window, async move |this, cx| {
+            while let Some(request) = requests.next().await {
+                let alive = this.update_in(cx, |this, window, cx| this.incoming_verification(request, window, cx));
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut calls = runtime::enter(cx, || session.incoming_calls());
+        let calls_task = cx.spawn_in(window, async move |this, cx| {
+            while let Some(call) = calls.next().await {
+                if this.update_in(cx, |this, window, cx| this.ring(call, window, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut alerts = runtime::enter(cx, || session.alerts());
+        let alerts_task = cx.spawn_in(window, async move |this, cx| {
+            while let Some(alert) = alerts.next().await {
+                if this.update_in(cx, |this, window, cx| this.alert(alert, window, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        cx.subscribe_in(&notify::clicks(cx), window, |this, _, NotificationClicked(room_id), window, cx| {
+            cx.activate(true);
+            window.activate_window();
+            this.chat_list.update(cx, |list, cx| list.open_room(room_id, cx));
+        })
+        .detach();
+
+        Self {
+            session,
+            chat_list,
+            chat: None,
+            space_home: None,
+            preview: None,
+            profile: None,
+            viewer: None,
+            recovery: RecoveryStatus::Unknown,
+            recovery_key,
+            recovery_busy: false,
+            recovery_error: None,
+            device_verified: None,
+            verification: None,
+            devices: None,
+            settings: None,
+            link_device: None,
+            incoming_call: None,
+            room_settings: None,
+            room_settings_request: None,
+            recovery_dialog: None,
+            live_shares,
+            leave_space: None,
+            edit: None,
+            edit_request: None,
+            forward: None,
+            picker: None,
+            picker_request: None,
+            verify_busy: false,
+            last_alert: HashMap::new(),
+            pending_reveal: None,
+            notice: None,
+            notice_timer: None,
+            signing_out: false,
+            _tasks: vec![recovery_task, revoked_task, verified_task, requests_task, alerts_task, calls_task],
+        }
+    }
+
+    /// Everything the chat list (and the settings menu in the rail) asks for.
+    fn on_chat_list(
+        this: &mut Self,
+        list: &Entity<ChatList>,
+        event: &ChatListEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ChatListEvent::OpenRoom(room) => {
+                if room.is_invite || room.is_knocked {
+                    this.show_preview(PreviewSource::Room(room.id.clone()), cx);
+                    return;
+                }
+                this.preview = None;
+                if let Some(current) = &this.chat
+                    && current.read(cx).room.id == room.id
+                {
+                    this.reveal_pending(window, cx);
+                    return;
+                }
+                this.close_chat(cx);
+                this.space_home = None;
+                let session = this.session.clone();
+                let room = room.clone();
+                let draft = this.chat_list.update(cx, |list, cx| list.take_draft(&room.id, cx));
+                let shares = this.live_shares.clone();
+                let chat = cx.new(|cx| ChatView::new(session, room, shares, window, cx));
+                if let Some(draft) = draft {
+                    chat.update(cx, |chat, cx| chat.set_draft(draft, window, cx));
+                }
+                cx.subscribe_in(&chat, window, |this, chat, event, window, cx| {
+                    this.on_chat_event(chat, event, window, cx)
+                })
+                .detach();
+                this.chat = Some(chat);
+                this.profile = None;
+                this.reveal_pending(window, cx);
+                cx.notify();
+            }
+            ChatListEvent::OpenPublicRoom(card) => {
+                this.show_preview(PreviewSource::Card(card.clone()), cx);
+            }
+            ChatListEvent::OpenSpaceHome { space, focus } => {
+                this.close_chat(cx);
+                this.preview = None;
+                this.profile = None;
+                match &this.space_home {
+                    Some(home) if &home.read(cx).space == space => {
+                        home.update(cx, |home, cx| home.set_focus(focus.clone(), cx));
+                    }
+                    _ => {
+                        let (session, list) = (this.session.clone(), this.chat_list.clone());
+                        let (space, focus) = (space.clone(), focus.clone());
+                        let home = cx.new(|cx| SpaceHome::new(session, list, space, focus, cx));
+                        cx.subscribe(&home, |this, _, event: &SpaceHomeEvent, cx| match event {
+                            SpaceHomeEvent::Open(room_id) => {
+                                this.chat_list.update(cx, |list, cx| list.open_room(room_id, cx));
+                            }
+                            SpaceHomeEvent::Failed(message) => this.show_notice(message.clone(), cx),
+                        })
+                        .detach();
+                        this.space_home = Some(home);
+                    }
+                }
+                cx.notify();
+            }
+            ChatListEvent::LeaveSpace(space) => {
+                let name = list
+                    .read(cx)
+                    .spaces()
+                    .iter()
+                    .find(|entry| &entry.id == space)
+                    .map_or_else(|| space.to_string(), |entry| entry.name.clone());
+                let (session, space) = (this.session.clone(), space.clone());
+                let dialog = cx.new(|cx| LeaveSpaceDialog::new(session, space, name, cx));
+                cx.subscribe(&dialog, |this, _, event: &LeaveSpaceEvent, cx| {
+                    if let LeaveSpaceEvent::Left(space) = event {
+                        if this.space_home.as_ref().is_some_and(|home| &home.read(cx).space == space) {
+                            this.space_home = None;
+                        }
+                        this.chat_list.update(cx, |list, cx| {
+                            if *list.folder() == Folder::Space(space.clone()) {
+                                list.set_folder(Folder::All, cx);
+                            }
+                        });
+                    }
+                    this.leave_space = None;
+                    cx.notify();
+                })
+                .detach();
+                this.leave_space = Some(dialog);
+                cx.notify();
+            }
+            ChatListEvent::NewSpace => {
+                this.edit_request = Some((EditTarget::NewSpace, vec![Field::text("Name", String::new())]));
+                cx.notify();
+            }
+            ChatListEvent::StartChat(mode) => {
+                this.open_picker(mode.clone(), window, cx);
+            }
+            ChatListEvent::OpenPerson(user_id) => {
+                this.open_person(user_id.clone(), cx);
+            }
+            ChatListEvent::OpenMessage(hit) => {
+                this.pending_reveal = Some((hit.room_id.clone(), hit.event_id.clone(), hit.thread_root.clone()));
+                let room_id = hit.room_id.clone();
+                this.chat_list.update(cx, |list, cx| list.open_room(&room_id, cx));
+            }
+            ChatListEvent::Settings(action) => Self::settings_action(this, *action, window, cx),
+            ChatListEvent::ShowRoomInfo(room_id) => {
+                this.open_profile(ProfileTarget::Room(room_id.clone()), cx);
+            }
+            ChatListEvent::LeftRoom(room_id) => {
+                if this.preview.as_ref().is_some_and(|preview| preview.read(cx).room_id().as_ref() == Some(room_id)) {
+                    this.preview = None;
+                    cx.notify();
+                }
+                if this.chat.as_ref().is_some_and(|chat| &chat.read(cx).room.id == room_id) {
+                    this.chat = None;
+                    this.profile = None;
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// Something picked in the settings window or the rail's quick menu.
+    fn settings_action(this: &mut Self, action: SettingsAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            SettingsAction::Open => {
+                let dialog = cx.new(|cx| SettingsDialog::new(this.session.clone(), cx));
+                cx.subscribe_in(&dialog, window, |this, _, event: &SettingsEvent, window, cx| match event {
+                    SettingsEvent::Close => {
+                        this.settings = None;
+                        cx.notify();
+                    }
+                    SettingsEvent::Action(action) => Self::settings_action(this, *action, window, cx),
+                })
+                .detach();
+                this.settings = Some(dialog);
+                cx.notify();
+            }
+            SettingsAction::ChangePhoto => this.pick_photo(None, cx),
+            SettingsAction::SignOut => {
+                let recovery = this.recovery == RecoveryStatus::Ready;
+                let description = if recovery {
+                    "Messages and keys stored on this device are deleted. Your key backup lets you read your encrypted messages after signing in again."
+                } else {
+                    "Messages and keys stored on this device are deleted. Key backup isn\u{2019}t set up, so encrypted messages may become unreadable after signing in again."
+                };
+                let view = cx.entity().downgrade();
+                super::confirm(window, cx, view, "Sign out?", description, "Sign out", true, |this, _, cx| {
+                    this.settings = None;
+                    this.sign_out(cx);
+                });
+            }
+            SettingsAction::EditKeywords => {
+                let session = this.session.clone();
+                runtime::run(cx, async move { anyhow::Ok(session.alert_keywords().await) }, |this, result, cx| {
+                    let keywords = result.unwrap_or_default().join(", ");
+                    this.edit_request = Some((
+                        EditTarget::Keywords,
+                        vec![
+                            Field::text("Keywords, separated by commas", keywords)
+                                .placeholder("e.g. release, outage, my-team"),
+                        ],
+                    ));
+                    cx.notify();
+                })
+                .detach();
+            }
+            SettingsAction::ChangePassword => {
+                let session = this.session.clone();
+                runtime::run(cx, async move { session.password_page().await }, move |this, result, cx| match result {
+                    // Accounts that sign in through the browser change it there.
+                    Ok(Some(url)) => {
+                        cx.open_url(url.as_str());
+                        this.show_notice(
+                            "Change your password on your account page, opened in the browser.".to_owned(),
+                            cx,
+                        );
+                    }
+                    Ok(None) => {
+                        this.edit_request = Some((
+                            EditTarget::Password,
+                            vec![
+                                Field::secret("Current password"),
+                                Field::secret("New password"),
+                                Field::secret("New password again"),
+                            ],
+                        ));
+                        cx.notify();
+                    }
+                    Err(error) => this.show_notice(format!("{error:#}"), cx),
+                })
+                .detach();
+            }
+            SettingsAction::EditProfile => {
+                let session = this.session.clone();
+                runtime::run(cx, async move { session.own_display_name().await }, |this, result, cx| {
+                    let name = result.ok().flatten().unwrap_or_default();
+                    this.edit_request = Some((EditTarget::Profile, vec![Field::text("Display name", name)]));
+                    cx.notify();
+                })
+                .detach();
+            }
+            SettingsAction::LinkDevice => {
+                let session = this.session.clone();
+                let panel = cx.new(|cx| QrPanel::new(QrMode::LinkDevice, move || session.link_device(), window, cx));
+                cx.subscribe(&panel, |this, _, outcome: &QrOutcome<()>, cx| {
+                    this.link_device = None;
+                    match outcome {
+                        QrOutcome::Done(()) => {
+                            this.show_notice("The new device is signed in and verified.".to_owned(), cx)
+                        }
+                        QrOutcome::Failed(error) => this.show_notice(error.to_string(), cx),
+                        QrOutcome::Cancelled => {}
+                    }
+                    cx.notify();
+                })
+                .detach();
+                this.link_device = Some(panel);
+                cx.notify();
+            }
+            SettingsAction::ShowDevices => {
+                let session = this.session.clone();
+                let dialog = cx.new(|cx| DevicesDialog::new(session, window, cx));
+                cx.subscribe(&dialog, |this, _, DevicesEvent::Close, cx| {
+                    this.devices = None;
+                    cx.notify();
+                })
+                .detach();
+                this.devices = Some(dialog);
+                cx.notify();
+            }
+            SettingsAction::MoveKeys { export } => {
+                let home = std::env::home_dir().unwrap_or_default();
+                let start = [home.join("Documents"), home].into_iter().find(|dir| dir.is_dir()).unwrap_or_default();
+                let picked = if export {
+                    let name = format!("matrix-keys-{}.txt", chrono::Local::now().format("%Y-%m-%d"));
+                    let path = cx.prompt_for_new_path(&start, Some(&name));
+                    cx.spawn(async move |_, _| path.await.ok().and_then(Result::ok).flatten())
+                } else {
+                    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+                        files: true,
+                        directories: false,
+                        multiple: false,
+                        prompt: Some("Import".into()),
+                    });
+                    cx.spawn(async move |_, _| {
+                        paths.await.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next())
+                    })
+                };
+                cx.spawn(async move |this, cx| {
+                    let Some(path) = picked.await else { return };
+                    this.update(cx, |this, cx| {
+                        this.edit_request = Some(if export {
+                            (
+                                EditTarget::ExportKeys(path),
+                                vec![Field::secret("Passphrase"), Field::secret("Repeat passphrase")],
+                            )
+                        } else {
+                            (EditTarget::ImportKeys(path), vec![Field::secret("Passphrase")])
+                        });
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn open_edit(&mut self, target: EditTarget, fields: Vec<Field>, window: &mut Window, cx: &mut Context<Self>) {
+        let (title, description, save) = match target {
+            EditTarget::Room(_) => ("Edit chat", None, "Save"),
+            EditTarget::ReportMessage(..) => (
+                "Report message",
+                Some(
+                    "Your server\u{2019}s admins get a link to the message and your reason. In an encrypted chat they can\u{2019}t read the message itself. The sender isn\u{2019}t told.",
+                ),
+                "Report",
+            ),
+            EditTarget::ReportUser(_) => (
+                "Report person",
+                Some("Your server\u{2019}s admins get their Matrix ID and your reason. They aren\u{2019}t told."),
+                "Report",
+            ),
+            EditTarget::NewSpace => (
+                "New space",
+                Some("A space lists rooms together. It starts invite-only; add rooms and invite people from its page."),
+                "Create",
+            ),
+            EditTarget::Profile => ("Edit profile", None, "Save"),
+            EditTarget::ExportKeys(_) => (
+                "Export message keys",
+                Some(
+                    "Every message key on this device goes into the file, locked with this passphrase (at least 12 characters). Anyone with the file and the passphrase can read your encrypted messages: keep both safe, and delete the file once you\u{2019}ve used it.",
+                ),
+                "Export",
+            ),
+            EditTarget::ImportKeys(_) => (
+                "Import message keys",
+                Some("The passphrase the file was exported with. Keys this device already has are skipped."),
+                "Import",
+            ),
+            EditTarget::Keywords => (
+                "Alert keywords",
+                Some(
+                    "Messages containing any of these words notify you like a mention, even in chats set to mentions only.",
+                ),
+                "Save",
+            ),
+            EditTarget::Password => (
+                "Change password",
+                Some("At least 8 characters. Your other sessions stay signed in."),
+                "Change password",
+            ),
+        };
+        let dialog = cx.new(|cx| {
+            let dialog = EditDialog::with_fields(title, fields, window, cx).save_label(save);
+            match description {
+                Some(description) => dialog.description(description),
+                None => dialog,
+            }
+        });
+        cx.subscribe(&dialog, |this, dialog, event: &EditEvent, cx| match event {
+            EditEvent::Close => {
+                this.edit = None;
+                cx.notify();
+            }
+            EditEvent::Save(values) => {
+                let Some((_, target)) = &this.edit else { return };
+                let session = this.session.clone();
+                let target = target.clone();
+                let own_profile = matches!(target, EditTarget::Profile);
+                let values = values.clone();
+                runtime::run(
+                    cx,
+                    async move {
+                        // Some(text): shown once the dialog closes.
+                        let done = match target {
+                            EditTarget::ExportKeys(path) => {
+                                anyhow::ensure!(values[0] == values[1], "the passphrases differ");
+                                let name =
+                                    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                session.export_room_keys(path, &values[0]).await?;
+                                return Ok(Some(format!("Keys exported to {name}")));
+                            }
+                            EditTarget::ImportKeys(path) => {
+                                let (new, total) = session.import_room_keys(path, &values[0]).await?;
+                                return Ok(Some(format!("Imported {new} new keys of {total}")));
+                            }
+                            EditTarget::Room(room_id) => session.update_room(&room_id, &values[0], &values[1]).await,
+                            EditTarget::Profile => session.set_display_name(&values[0]).await,
+                            EditTarget::NewSpace => session.create_space(&values[0]).await.map(|_| ()),
+                            EditTarget::ReportMessage(room_id, event_id) => {
+                                session.report_message(&room_id, &event_id, &values[0]).await
+                            }
+                            EditTarget::ReportUser(user_id) => session.report_user(&user_id, &values[0]).await,
+                            EditTarget::Keywords => {
+                                let keywords: Vec<String> = values[0].split(',').map(str::to_owned).collect();
+                                session.set_alert_keywords(&keywords).await
+                            }
+                            EditTarget::Password => {
+                                anyhow::ensure!(values[1] == values[2], "the new passwords differ");
+                                session.change_password(&values[0], &values[1]).await
+                            }
+                        };
+                        done.map(|()| None)
+                    },
+                    move |this, result, cx| {
+                        match result {
+                            Ok(notice) => {
+                                // Only this dialog: the user may have closed
+                                // it and opened another meanwhile.
+                                if this.edit.as_ref().is_some_and(|(open, _)| *open == dialog) {
+                                    this.edit = None;
+                                }
+                                if let Some(notice) = notice {
+                                    this.show_notice(notice, cx);
+                                }
+                                if own_profile {
+                                    this.own_profile_changed(cx);
+                                }
+                            }
+                            Err(error) => dialog.update(cx, |dialog, cx| {
+                                dialog.busy = false;
+                                dialog.error = Some(format!("{error:#}").into());
+                                cx.notify();
+                            }),
+                        }
+                        cx.notify();
+                    },
+                )
+                .detach();
+            }
+        })
+        .detach();
+        self.edit = Some((dialog, target));
+        cx.notify();
+    }
+
+    /// Closes the open chat, keeping its unsent text.
+    fn close_chat(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self.chat.take() else { return };
+        let (id, draft) = {
+            let chat = chat.read(cx);
+            (chat.room.id.clone(), chat.draft(cx))
+        };
+        chat.update(cx, |chat, cx| chat.leave(cx));
+        self.chat_list.update(cx, |list, cx| list.set_draft(id, draft, cx));
+    }
+
+    fn on_chat_event(
+        &mut self,
+        chat: &Entity<ChatView>,
+        event: &ChatEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ChatEvent::OpenUser(user_id) => {
+                let room_id = self.chat.as_ref().map(|chat| chat.read(cx).room.id.clone());
+                self.open_profile(ProfileTarget::User { user_id: user_id.clone(), room_id }, cx);
+            }
+            ChatEvent::OpenRoomInfo => {
+                if let Some(chat) = &self.chat {
+                    let room_id = chat.read(cx).room.id.clone();
+                    self.open_profile(ProfileTarget::Room(room_id), cx);
+                }
+            }
+            ChatEvent::OpenMedia { item, is_video } => {
+                let mut gallery = chat.read(cx).media_gallery();
+                let index = match gallery.iter().position(|g| g.item.media.uri() == item.media.uri()) {
+                    Some(index) => index,
+                    None => {
+                        gallery = vec![GalleryItem {
+                            item: item.clone(),
+                            is_video: *is_video,
+                            sender_name: String::new(),
+                            timestamp: 0,
+                        }];
+                        0
+                    }
+                };
+                let session = self.session.clone();
+                let viewer = cx.new(|cx| MediaViewer::new(session, gallery, index, window, cx));
+                cx.subscribe_in(&viewer, window, |this, _, event, window, cx| match event {
+                    ViewerEvent::Close => {
+                        this.viewer = None;
+                        // Back to typing in the chat.
+                        if let Some(chat) = &this.chat {
+                            chat.update(cx, |chat, cx| chat.focus_composer(window, cx));
+                        }
+                        cx.notify();
+                    }
+                    ViewerEvent::OpenExternally(item) => this.open_externally(item.clone(), window, cx),
+                })
+                .detach();
+                self.viewer = Some(viewer);
+                cx.notify();
+            }
+            ChatEvent::OpenFile(item) => self.open_externally(item.clone(), window, cx),
+            ChatEvent::VerifyUser(user_id) => self.verify_user(user_id.clone(), cx),
+            ChatEvent::Report(event_id) => {
+                let room_id = chat.read(cx).room.id.clone();
+                self.edit_request = Some((
+                    EditTarget::ReportMessage(room_id, event_id.clone()),
+                    vec![Field::text("Reason", String::new()).placeholder("Optional")],
+                ));
+                cx.notify();
+            }
+            ChatEvent::Call(intent) => {
+                let room = chat.read(cx).room.clone();
+                super::call::open(self.session.clone(), room.id, room.name, *intent, cx);
+            }
+            ChatEvent::OpenLink(link) => self.open_link(link.clone(), window, cx),
+            ChatEvent::Forward { event_id, thread } => {
+                let encrypted_only = chat.read(cx).room.is_encrypted;
+                let source = chat.read(cx).room.id.clone();
+                let rooms: Vec<_> = self
+                    .chat_list
+                    .read(cx)
+                    .forward_targets(encrypted_only)
+                    .into_iter()
+                    .filter(|room| room.id != source)
+                    .collect();
+                let dialog = cx.new(|cx| ForwardDialog::new(rooms, encrypted_only, window, cx));
+                cx.subscribe(&dialog, |this, _, event, cx| this.on_forward_event(event, cx)).detach();
+                self.forward = Some((dialog, event_id.clone(), thread.clone()));
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_none() {
+            Self::settings_action(self, SettingsAction::Open, window, cx);
+        }
+    }
+
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat_list.update(cx, |list, cx| list.focus_search(window, cx));
+    }
+
+    pub fn find_in_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.chat {
+            Some(chat) => chat.update(cx, |chat, cx| chat.open_find(window, cx)),
+            None => self.focus_search(window, cx),
+        }
+    }
+
+    pub fn switch_chat(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.chat_list.update(cx, |list, cx| list.select_relative(delta, cx));
+    }
+
+    fn open_picker(&mut self, mode: PickerMode, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let picker = cx.new(|cx| PeoplePicker::new(session, mode, window, cx));
+        cx.subscribe(&picker, |this, _, event, cx| {
+            this.picker = None;
+            match event {
+                PickerEvent::Close => {}
+                PickerEvent::Open(room_id) => this.chat_list.update(cx, |list, cx| list.open_room(room_id, cx)),
+                PickerEvent::Invited { failed } if failed.is_empty() => {
+                    this.show_notice("Invitations sent".to_owned(), cx)
+                }
+                PickerEvent::Invited { failed } => {
+                    let names: Vec<String> = failed.iter().map(ToString::to_string).collect();
+                    this.show_notice(format!("Could not invite {}", names.join(", ")), cx)
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        self.picker = Some(picker);
+        cx.notify();
+    }
+
+    fn on_forward_event(&mut self, event: &ForwardEvent, cx: &mut Context<Self>) {
+        let Some((_, event_id, thread)) = self.forward.take() else { return };
+        cx.notify();
+        let ForwardEvent::Pick(room) = event else { return };
+        let Some(chat) = self.chat.clone() else { return };
+        let task = chat.update(cx, |chat, cx| chat.forward(event_id, thread, room.id.clone(), cx));
+        let name = room.name.clone();
+        cx.spawn(async move |this, cx| {
+            let result = task.await.and_then(|r| r);
+            this.update(cx, |this, cx| match result {
+                Ok(()) => this.show_notice(format!("Forwarded to {name}"), cx),
+                Err(error) => this.show_notice(format!("Could not forward: {error:#}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Jump to the message asked for, if its room is the open one.
+    fn reveal_pending(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = self.chat.clone() else { return };
+        let Some((room_id, event_id, thread_root)) = self.pending_reveal.clone() else {
+            return;
+        };
+        if chat.read(cx).room.id != room_id {
+            return;
+        }
+        self.pending_reveal = None;
+        chat.update(cx, |chat, cx| chat.reveal(event_id, thread_root, cx));
+    }
+
+    /// A person picked in search: their direct chat if there is one,
+    /// otherwise their profile (with "Send message").
+    fn open_person(&mut self, user_id: OwnedUserId, cx: &mut Context<Self>) {
+        match self.session.existing_direct_chat(&user_id) {
+            Some(room_id) => self.chat_list.update(cx, |list, cx| list.open_room(&room_id, cx)),
+            None => self.open_profile(ProfileTarget::User { user_id, room_id: None }, cx),
+        }
+    }
+
+    /// Open the direct chat with someone, creating it if needed.
+    fn message_person(&mut self, user_id: OwnedUserId, cx: &mut Context<Self>) {
+        if let Some(room_id) = self.session.existing_direct_chat(&user_id) {
+            self.chat_list.update(cx, |list, cx| list.open_room(&room_id, cx));
+            return;
+        }
+        let session = self.session.clone();
+        runtime::run(
+            cx,
+            async move { session.direct_chat_with(&user_id).await },
+            move |this, result, cx| match result {
+                Ok(room_id) => this.chat_list.update(cx, |list, cx| list.open_room(&room_id, cx)),
+                Err(error) => {
+                    tracing::warn!("could not start the chat: {error:#}");
+                    this.show_notice(format!("Could not start the chat: {error:#}"), cx);
+                }
+            },
+        )
+        .detach();
+    }
+
+    /// A Matrix link: people open their profile, rooms open (or offer to
+    /// join), messages open their room and scroll to them.
+    fn open_link(&mut self, link: Permalink, _: &mut Window, cx: &mut Context<Self>) {
+        match link {
+            Permalink::User(user_id) => {
+                let room_id = self.chat.as_ref().map(|chat| chat.read(cx).room.id.clone());
+                self.open_profile(ProfileTarget::User { user_id, room_id }, cx);
+            }
+            Permalink::Room { room, event, via } => {
+                let session = self.session.clone();
+                let target = room.clone();
+                let target_via = via.clone();
+                runtime::run(
+                    cx,
+                    async move { session.resolve_room(&target, target_via).await },
+                    move |this, result, cx| match result {
+                        Ok(RoomTarget::Joined(room_id)) => {
+                            if let Some(event) = event {
+                                this.pending_reveal = Some((room_id.clone(), event, None));
+                            }
+                            this.chat_list.update(cx, |list, cx| list.open_room(&room_id, cx));
+                        }
+                        Ok(RoomTarget::Other { .. }) => this.show_preview(PreviewSource::Link { room, via }, cx),
+                        Err(error) => this.show_notice(format!("{error:#}"), cx),
+                    },
+                )
+                .detach();
+            }
+        }
+    }
+
+    /// Ask for an image and make it the user's photo, or the room's.
+    fn pick_photo(&mut self, room_id: Option<OwnedRoomId>, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use as photo".into()),
+        });
+        let session = self.session.clone();
+        let room_id_is_none = room_id.is_none();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let Ok(task) = this.update(cx, |_, cx| {
+                runtime::spawn(cx, async move { session.set_photo(room_id.as_deref(), &path).await })
+            }) else {
+                return;
+            };
+            let result = task.await.and_then(|r| r);
+            this.update(cx, |this, cx| match result {
+                Ok(()) => {
+                    this.show_notice("Photo changed".to_owned(), cx);
+                    if room_id_is_none {
+                        this.own_profile_changed(cx);
+                    }
+                }
+                Err(error) => this.show_notice(format!("Could not change the photo: {error:#}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The user's name or photo changed: show the new ones.
+    fn own_profile_changed(&mut self, cx: &mut Context<Self>) {
+        self.chat_list.update(cx, ChatList::reload_me);
+        if let Some(settings) = &self.settings {
+            settings.update(cx, SettingsDialog::reload);
+        }
+    }
+
+    /// Show a room the user is not in, in place of a chat.
+    fn show_preview(&mut self, source: PreviewSource, cx: &mut Context<Self>) {
+        self.close_chat(cx);
+        self.profile = None;
+        let preview = super::room_preview::preview(&self.session, &self.chat_list, source, cx);
+        cx.subscribe(&preview, |this, _, PreviewEvent::Open(room_id), cx| {
+            this.chat_list.update(cx, |list, cx| list.open_room(room_id, cx));
+        })
+        .detach();
+        self.preview = Some(preview);
+        cx.notify();
+    }
+
+    fn show_notice(&mut self, message: String, cx: &mut Context<Self>) {
+        self.notice = Some(message.into());
+        cx.notify();
+        self.notice_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(6)).await;
+            this.update(cx, |this, cx| {
+                this.notice = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn open_profile(&mut self, target: ProfileTarget, cx: &mut Context<Self>) {
+        if self.profile.as_ref().is_some_and(|p| p.read(cx).target == target) {
+            return;
+        }
+        let session = self.session.clone();
+        let panel = cx.new(|cx| ProfilePanel::new(session, target, cx));
+        cx.subscribe(&panel, |this, _, event, cx| match event {
+            ProfileEvent::Close => {
+                this.profile = None;
+                cx.notify();
+            }
+            ProfileEvent::Open(target) => this.open_profile(target.clone(), cx),
+            ProfileEvent::Verify(user_id) => this.verify_user(user_id.clone(), cx),
+            ProfileEvent::Message(user_id) => this.message_person(user_id.clone(), cx),
+            ProfileEvent::ChangePhoto(room_id) => this.pick_photo(room_id.clone(), cx),
+            ProfileEvent::Report(user_id) => {
+                this.edit_request = Some((
+                    EditTarget::ReportUser(user_id.clone()),
+                    vec![Field::text("Reason", String::new()).placeholder("Optional")],
+                ));
+                cx.notify();
+            }
+            ProfileEvent::RoomSettings(room_id) => {
+                this.room_settings_request = Some(room_id.clone());
+                cx.notify();
+            }
+            ProfileEvent::EditRoom { room_id, name, topic } => {
+                this.edit_request = Some((
+                    EditTarget::Room(room_id.clone()),
+                    vec![Field::text("Name", name.clone()), Field::text("Description", topic.clone())],
+                ));
+                cx.notify();
+            }
+            ProfileEvent::Invite { room_id, room_name } => {
+                // Opened on the next frame, which has the window.
+                this.picker_request =
+                    Some(PickerMode::Invite { room_id: room_id.clone(), room_name: room_name.clone() });
+                cx.notify();
+            }
+        })
+        .detach();
+        self.profile = Some(panel);
+        cx.notify();
+    }
+
+    /// Open a received file in the default app for its type. Types that
+    /// could run code (programs, scripts, shortcuts…) need a confirmation.
+    fn open_externally(&mut self, item: MediaItem, window: &mut Window, cx: &mut Context<Self>) {
+        if work_chat_core::media::opens_safely(&item.filename) {
+            self.decrypt_and_open(item, cx);
+            return;
+        }
+        let title = format!("Open \u{201c}{}\u{201d}?", crate::format::one_line(&item.filename));
+        let text = "Files of this type can run programs or change your computer. Open it only if you \
+                    trust the sender and were expecting this file.";
+        let view = cx.entity().downgrade();
+        super::confirm(window, cx, view, title, text, "Open anyway", true, move |this, _, cx| {
+            this.decrypt_and_open(item.clone(), cx)
+        });
+    }
+
+    /// Decrypt a file into the private temp folder and hand it to the OS.
+    fn decrypt_and_open(&mut self, item: MediaItem, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let decrypt = async move { session.decrypt_to_private_file(&item.media, &item.filename).await };
+        runtime::run(cx, decrypt, |_, result, _| match result {
+            Ok(path) => crate::external::open_file(&path),
+            Err(error) => tracing::warn!("could not export file: {error:#}"),
+        })
+        .detach();
+    }
+
+    fn recover(&mut self, cx: &mut Context<Self>) {
+        let key = self.recovery_key.read(cx).value().to_string();
+        if key.trim().is_empty() || self.recovery_busy {
+            return;
+        }
+        self.recovery_busy = true;
+        self.recovery_error = None;
+        cx.notify();
+        let session = self.session.clone();
+        runtime::run(cx, async move { session.recover(&key).await }, move |this, result, cx| {
+            this.recovery_busy = false;
+            if let Err(error) = result {
+                this.recovery_error = Some(format!("{error:#}").into());
+            }
+            cx.notify();
+        })
+        .detach();
+    }
+
+    fn sign_out(&mut self, cx: &mut Context<Self>) {
+        if self.signing_out {
+            return;
+        }
+        self.signing_out = true;
+        notify::clear_all();
+        self.verification = None;
+        self.chat = None;
+        self.profile = None;
+        self.viewer = None;
+        cx.notify();
+        let session = self.session.clone();
+        let task = runtime::spawn(cx, async move { session.logout().await });
+        cx.spawn(async move |this, cx| {
+            let notice = task.await.and_then(|r| r).err().map(|error| {
+                tracing::error!("sign-out did not finish cleanly: {error:#}");
+                format!("Signed out, but some local data could not be deleted: {error:#}")
+            });
+            this.update(cx, |_, cx| cx.emit(SignedOut { notice })).ok();
+        })
+        .detach();
+    }
+
+    /// A message arrived that the push rules say should notify.
+    fn alert(&mut self, alert: Alert, window: &mut Window, cx: &mut Context<Self>) {
+        let content = crate::settings::get(cx).notifications;
+        if content == NotificationContent::Off {
+            return;
+        }
+        // Already on screen.
+        let open = self.chat.as_ref().map(|chat| chat.read(cx).room.id.clone());
+        if window.is_window_active() && open.as_ref() == Some(&alert.room_id) {
+            return;
+        }
+        let now = Instant::now();
+        if self.last_alert.get(&alert.room_id).is_some_and(|last| now.duration_since(*last) < ALERT_COOLDOWN) {
+            return;
+        }
+        self.last_alert.insert(alert.room_id.clone(), now);
+        notify::show(describe_alert(&alert, content));
+    }
+
+    fn ring(&mut self, call: work_chat_core::call::IncomingCall, window: &mut Window, cx: &mut Context<Self>) {
+        if self.incoming_call.is_some() {
+            // One ringing call at a time; the other still shows in its chat.
+            return;
+        }
+        let content = crate::settings::get(cx).notifications;
+        if content != NotificationContent::Off {
+            notify::show(DesktopNotification {
+                title: if content == NotificationContent::Hidden {
+                    "Incoming call".to_owned()
+                } else {
+                    format!("{} is calling", call.caller_name)
+                },
+                body: if call.video { "Video call" } else { "Voice call" }.to_owned(),
+                room: Some(call.room_id.clone()),
+            });
+        }
+        let wait = call.until.saturating_sub(crate::format::now_ms());
+        let expire = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(wait)).await;
+            this.update(cx, |this, cx| {
+                this.incoming_call = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        self.incoming_call = Some((call, expire));
+        window.activate_window();
+        cx.notify();
+    }
+
+    fn answer_call(&mut self, join: bool, cx: &mut Context<Self>) {
+        let Some((call, _)) = self.incoming_call.take() else { return };
+        cx.notify();
+        if join {
+            super::call::open(
+                self.session.clone(),
+                call.room_id,
+                call.room_name,
+                work_chat_core::call::CallIntent::Join,
+                cx,
+            );
+            return;
+        }
+        let session = self.session.clone();
+        runtime::run(
+            cx,
+            async move { session.decline_call(&call.room_id, call.event_id).await },
+            |this, result, cx| {
+                if let Err(error) = result {
+                    this.show_notice(format!("{error:#}"), cx);
+                }
+            },
+        )
+        .detach();
+    }
+
+    fn incoming_call_card(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (call, _) = self.incoming_call.as_ref()?;
+        Some(
+            div().absolute().top_4().right_4().child(
+                v_flex()
+                    .w(px(320.))
+                    .p_4()
+                    .gap_3()
+                    .map(theme::card)
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .child(
+                                gpui_component::Icon::new(if call.video {
+                                    gpui_kit_assets::IconName::Video
+                                } else {
+                                    gpui_kit_assets::IconName::Phone
+                                })
+                                .size(px(24.))
+                                .text_color(theme::link()),
+                            )
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .truncate()
+                                            .child(format!("{} is calling", call.caller_name)),
+                                    )
+                                    .child(div().text_sm().text_color(theme::text_muted()).child(if call.video {
+                                        "Video call"
+                                    } else {
+                                        "Voice call"
+                                    })),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .justify_end()
+                            .child(
+                                Button::new("decline-call")
+                                    .danger()
+                                    .label("Decline")
+                                    .on_click(cx.listener(|this, _, _, cx| this.answer_call(false, cx))),
+                            )
+                            .child(
+                                Button::new("join-incoming-call")
+                                    .primary()
+                                    .label("Join")
+                                    .on_click(cx.listener(|this, _, _, cx| this.answer_call(true, cx))),
+                            ),
+                    ),
+            ),
+        )
+    }
+
+    fn incoming_verification(&mut self, verification: Verification, window: &mut Window, cx: &mut Context<Self>) {
+        if self.verification.is_some() {
+            // One at a time; the other request times out on its own.
+            return;
+        }
+        let content = crate::settings::get(cx).notifications;
+        if !window.is_window_active() && content != NotificationContent::Off {
+            notify::show(DesktopNotification {
+                title: "Verification request".to_owned(),
+                // "Hidden" names nobody, as for messages.
+                body: if verification.is_self_verification() {
+                    "Another of your devices asks to verify this one.".to_owned()
+                } else if content == NotificationContent::Hidden {
+                    "Someone asks to verify each other.".to_owned()
+                } else {
+                    format!("{} asks to verify each other.", verification.other_user_id())
+                },
+                room: None,
+            });
+        }
+        self.show_verification(verification, cx);
+    }
+
+    fn show_verification(&mut self, verification: Verification, cx: &mut Context<Self>) {
+        let dialog = cx.new(|cx| VerificationDialog::new(verification, cx));
+        cx.subscribe(&dialog, |this, _, VerificationEvent::Close, cx| {
+            this.verification = None;
+            cx.notify();
+        })
+        .detach();
+        self.verification = Some(dialog);
+        cx.notify();
+    }
+
+    /// Ask this account's other devices to verify this one.
+    fn verify_this_device(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self.start_verification(cx, async move { session.verify_this_device().await });
+    }
+
+    fn verify_user(&mut self, user_id: OwnedUserId, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        self.start_verification(cx, async move { session.verify_user(&user_id).await });
+    }
+
+    fn start_verification(
+        &mut self,
+        cx: &mut Context<Self>,
+        request: impl Future<Output = anyhow::Result<Verification>> + Send + 'static,
+    ) {
+        if self.verify_busy || self.verification.is_some() {
+            return;
+        }
+        self.verify_busy = true;
+        self.recovery_error = None;
+        cx.notify();
+        runtime::run(cx, request, move |this, result, cx| {
+            this.verify_busy = false;
+            match result {
+                Ok(verification) => this.show_verification(verification, cx),
+                Err(error) => {
+                    this.recovery_error = Some(format!("{error:#}").into());
+                    cx.notify();
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn open_recovery(&mut self, mode: RecoveryMode, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let dialog = cx.new(|cx| RecoveryDialog::new(session, mode, window, cx));
+        cx.subscribe(&dialog, |this, _, RecoveryEvent::Close(made_key), cx| {
+            this.recovery_dialog = None;
+            if *made_key {
+                this.show_notice("Key backup is on.".to_owned(), cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        self.recovery_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    fn recovery_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let needs_key = self.recovery == RecoveryStatus::NeedsRecoveryKey;
+        let unverified = self.device_verified == Some(false);
+        let no_backup = self.recovery == RecoveryStatus::NotSetUp && !unverified;
+        (needs_key || unverified || no_backup).then(|| {
+            h_flex()
+                .flex_none()
+                .gap_3()
+                .px_4()
+                .py_2()
+                .bg(theme::panel_bg())
+                .border_b_1()
+                .border_color(theme::divider())
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .child(div().text_sm().child(if unverified {
+                            "Verify this device"
+                        } else if no_backup {
+                            "Back up your encryption keys"
+                        } else {
+                            "Unlock encrypted message history"
+                        }))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(self.recovery_error.as_ref().map_or(theme::text_muted(), |_| theme::danger()))
+                                .child(self.recovery_error.clone().unwrap_or_else(|| {
+                                    match (unverified, needs_key) {
+                                        (true, true) => "Confirm it's you from another signed-in device, or with the recovery key you saved when you set up secure backup.",
+                                        (true, false) => "Confirm it's you from another signed-in device, so others can trust this one.",
+                                        _ if no_backup => "Without a backup, losing this device means losing your encrypted message history.",
+                                        _ => "Enter the recovery key you saved when you set up secure backup.",
+                                    }
+                                    .into()
+                                })),
+                        ),
+                )
+                .when(unverified, |this| {
+                    this.child(
+                        Button::new("verify-device")
+                            .when(!needs_key, |button| button.primary())
+                            .when(needs_key, |button| button.outline())
+                            .icon(Lucide::ShieldCheck)
+                            .label("Use another device")
+                            .loading(self.verify_busy)
+                            .disabled(self.verify_busy || self.verification.is_some())
+                            .on_click(cx.listener(|this, _, _, cx| this.verify_this_device(cx))),
+                    )
+                })
+                .when(needs_key, |this| {
+                    this.child(
+                        div()
+                            .w(px(280.))
+                            .child(Input::new(&self.recovery_key).disabled(self.recovery_busy)),
+                    )
+                    .child(
+                        Button::new("recover")
+                            .primary()
+                            .label("Unlock")
+                            .loading(self.recovery_busy)
+                            .disabled(self.recovery_busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.recover(cx))),
+                    )
+                    .child(
+                        Button::new("lost-key")
+                            .ghost()
+                            .label("Lost the key?")
+                            .disabled(self.recovery_busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_recovery(RecoveryMode::Reset, window, cx)
+                            })),
+                    )
+                })
+                .when(no_backup, |this| {
+                    this.child(
+                        Button::new("set-up-backup")
+                            .primary()
+                            .label("Set up")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_recovery(RecoveryMode::SetUp, window, cx)
+                            })),
+                    )
+                })
+        })
+    }
+}
+
+impl Render for MainView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(mode) = self.picker_request.take() {
+            self.open_picker(mode, window, cx);
+        }
+        if let Some((target, fields)) = self.edit_request.take() {
+            self.open_edit(target, fields, window, cx);
+        }
+        if let Some(room_id) = self.room_settings_request.take() {
+            let session = self.session.clone();
+            let dialog = cx.new(|cx| super::room_settings::RoomSettingsDialog::new(session, room_id, window, cx));
+            cx.subscribe(&dialog, |this, _, _: &super::room_settings::RoomSettingsClosed, cx| {
+                this.room_settings = None;
+                cx.notify();
+            })
+            .detach();
+            self.room_settings = Some(dialog);
+        }
+        let home = self
+            .space_home
+            .clone()
+            .filter(|home| *self.chat_list.read(cx).folder() == Folder::Space(home.read(cx).space.clone()));
+        // What fills the right side; each new one fades in.
+        let pane = match (&self.chat, &self.preview, &home) {
+            (Some(chat), _, _) => Some(chat.entity_id()),
+            (None, Some(preview), _) => Some(preview.entity_id()),
+            (None, None, Some(home)) => Some(home.entity_id()),
+            (None, None, None) => None,
+        };
+        let pane_id = SharedString::from(format!("pane-{}", pane.map_or(0, |id| id.as_u64())));
+        let chat = match (&self.chat, &self.preview, home) {
+            (Some(chat), _, _) => chat.clone().into_any_element(),
+            (None, Some(preview), _) => preview.clone().into_any_element(),
+            (None, None, Some(home)) => home.into_any_element(),
+            (None, None, None) => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().px_3().py_1().rounded_full().bg(theme::pill_bg()).text_sm().child(if self.signing_out {
+                    "Signing out…"
+                } else {
+                    "Select a chat to start messaging"
+                }))
+                .into_any_element(),
+        };
+
+        let banner = self.recovery_banner(cx);
+        let viewer = self.viewer.clone();
+        let verification = self.verification.clone();
+        let forward = self.forward.as_ref().map(|(dialog, _, _)| dialog.clone());
+        let picker = self.picker.clone();
+        let notice = self.notice.clone().map(|notice| {
+            let id = SharedString::from(format!("notice-{notice}"));
+            div().absolute().bottom(px(90.)).left_0().right_0().flex().justify_center().child(motion::rise_in(
+                id,
+                div()
+                    .max_w(px(520.))
+                    .px_4()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(theme::pill_bg())
+                    .border_1()
+                    .border_color(theme::divider())
+                    .text_sm()
+                    .child(notice),
+            ))
+        });
+
+        div()
+            .size_full()
+            .relative()
+            .child(
+                h_flex()
+                    .size_full()
+                    .child(self.chat_list.clone())
+                    .child(v_flex().flex_1().min_w_0().h_full().children(banner).child(motion::fade_in(
+                        pane_id,
+                        motion::QUICK,
+                        div().flex_1().min_h_0().child(chat),
+                    )))
+                    .when_some(self.profile.clone(), |this, profile| {
+                        this.child(motion::slide_in("profile-panel", div().h_full().flex_none().child(profile)))
+                    }),
+            )
+            .children(notice)
+            .children(
+                self.incoming_call_card(cx)
+                    .map(|card| motion::fade_in("incoming-call", motion::SOFT, div().absolute().inset_0().child(card))),
+            )
+            // Modals: each lays itself over the whole window, the newest on top.
+            .children(viewer)
+            .children(forward)
+            .children(picker)
+            .children(self.settings.clone())
+            .children(verification)
+            .children(self.devices.clone())
+            .children(self.link_device.clone().map(|panel| {
+                Modal::new(
+                    "link-device",
+                    modal::call(cx, |this, _, cx| {
+                        this.link_device = None;
+                        cx.notify();
+                    }),
+                )
+                .width(px(400.))
+                .px_6()
+                .pb_6()
+                .child(panel)
+            }))
+            .children(self.leave_space.clone())
+            .children(self.room_settings.clone())
+            .children(self.recovery_dialog.clone())
+            .children(self.edit.as_ref().map(|(dialog, _)| dialog.clone()))
+    }
+}
+
+/// The text of a desktop notification, revealing only what the user allowed.
+fn describe_alert(alert: &Alert, content: NotificationContent) -> DesktopNotification {
+    let room = Some(alert.room_id.clone());
+    if content == NotificationContent::Hidden {
+        let body = match alert.kind {
+            AlertKind::Invite => "New invitation",
+            AlertKind::Message => "New message",
+        };
+        return DesktopNotification { title: crate::APP_NAME.to_owned(), body: body.to_owned(), room };
+    }
+    let what = match (alert.kind, &alert.text) {
+        (AlertKind::Invite, _) => "Invited you".to_owned(),
+        (_, Some(text)) if content == NotificationContent::Message => truncate(text, 140),
+        _ if alert.is_highlight => "Mentioned you".to_owned(),
+        _ => "New message".to_owned(),
+    };
+    if alert.is_direct {
+        DesktopNotification { title: alert.sender_name.clone(), body: what, room }
+    } else {
+        DesktopNotification { title: alert.room_name.clone(), body: format!("{}: {what}", alert.sender_name), room }
+    }
+}
+
+fn truncate(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}

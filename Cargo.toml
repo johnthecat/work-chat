@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/johnthecat/work-chat"
+
+[workspace.dependencies]
+work-chat-core = { path = "crates/core" }
+
+# Matrix. Exact pins: the SDK is pre-1.0 and its APIs move between minors.
+matrix-sdk = { version = "=0.20.0", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "sqlite", "bundled-sqlite", "rustls-aws-lc-rs", "sso-login", "local-server", "markdown", "experimental-search", "qrcode", "experimental-widgets"] }
+matrix-sdk-ui = { version = "=0.20.0", default-features = false, features = ["rustls-aws-lc-rs"] }
+
+# UI. gpui-component pins its gpui snapshot (gpui-pre) exactly; we use the same one.
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui-component = { version = "=0.13.0" }
+# The unstyled layers gpui-component builds on (the modal dialog host); the
+# same version gpui-component uses, so features and globals are shared.
+gpui-base = { version = "=0.13.0", default-features = false }
+gpui-kit-assets = { version = "=0.13.0" }
+# Platform backends (macOS Metal, Linux Wayland + X11, Windows). runtime_shaders avoids
+# needing the Xcode Metal compiler at build time.
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
+
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+futures-util = "=0.3.34"
+eyeball-im = "=0.9.1"
+imbl = "7"
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "6"
+rand = "=0.9.5"
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
+url = "2"
+open = "5"
+keyring-core = "1.1"
+apple-native-keyring-store = { version = "1.0", features = ["keychain"] }
+zbus-secret-service-keyring-store = "1.0"
+windows-native-keyring-store = "1.1"
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+
+[profile.dev]
+# Dependencies (gpui, crypto) are slow unoptimized; our own code stays debuggable.
+[profile.dev.package."*"]
+opt-level = 2

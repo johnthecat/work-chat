@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Work Chat
+Comment=Encrypted team chat, a client for Matrix
+Exec=work-chat
+Icon=dev.workchat.WorkChat
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+StartupWMClass=dev.workchat.WorkChat
+# Shown by GeoClue's prompt when a live location is shared.
+X-Geoclue-Reason=To share your live location in a chat, while you share it.

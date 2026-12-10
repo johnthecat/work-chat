@@ -1,0 +1,98 @@
+[package]
+name = "work-chat"
+description = "Desktop Matrix client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# An emoji at the start of a name (format.rs); already built for gpui.
+regex = "=1.13.2"
+# Colours are defined and adjusted in OkLCH. Exact pin: pre-1.0.
+color = "=0.3.3"
+work-chat-core.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+gpui-base.workspace = true
+gpui-platform.workspace = true
+gpui-kit-assets.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+eyeball-im.workspace = true
+imbl.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+open.workspace = true
+chrono.workspace = true
+url.workspace = true
+serde_json.workspace = true
+mime_guess = "2"
+# Calls: Element Call in a native web view (WKWebView, WebView2; WebKitGTK
+# on Linux, below).
+wry = { version = "=0.58.2", default-features = false }
+
+# In-app video playback through AVFoundation (hardware decoding, audio
+# included); frames go straight to gpui's `surface` element.
+imagesize = "=0.15.0"
+# Pasted TIFF images become PNG (clipboard.rs); already built for gpui.
+image = { version = "=0.25.10", default-features = false, features = ["png", "tiff"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.5"
+objc2-foundation = "=0.3.2"
+objc2-core-foundation = "=0.3.2"
+objc2-core-video = "=0.3.2"
+objc2-core-media = { version = "=0.3.2", features = ["CMTime"] }
+objc2-av-foundation = { version = "=0.3.2", features = ["objc2-core-media", "objc2-core-video"] }
+# Desktop notifications and the Dock badge.
+objc2-user-notifications = "=0.3.2"
+objc2-app-kit = "=0.3.2"
+# Voice messages: recording, Opus, playback.
+objc2-avf-audio = "=0.3.2"
+objc2-core-audio-types = "=0.3.2"
+# Live location sharing.
+objc2-core-location = { version = "=0.3.2", features = ["CLLocation", "CLLocationManager"] }
+block2 = "=0.6.2"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+notify-rust = "4"
+# Voice messages: the system's audio (WASAPI, ALSA/PulseAudio) and libopus,
+# built from its bundled source with hardening on. Exact pins: pre-1.0.
+cpal = "=0.18.2"
+opus = "=0.4.0"
+
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Live location (GeoClue) and withdrawing notifications, over D-Bus; the
+# version the keyring store uses.
+zbus = "=5.19.0"
+# Calls: WebKitGTK, in a GTK window of its own (see views/call/gtk_call.rs).
+wry = { version = "=0.58.2", default-features = false, features = ["os-webview"] }
+gtk = "=0.19.0"
+
+# Live location: the system Geolocator.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.62.2", features = ["Devices_Geolocation", "Foundation", "Win32_System_WinRT"] }
+
+# Builds the Linux and Windows voice and location code on macOS too, to run
+# its tests there: `cargo test --features portable`. libopus needs CMake.
+[features]
+portable = ["dep:cpal", "dep:opus", "dep:zbus"]
+
+[dependencies.cpal]
+version = "=0.18.2"
+optional = true
+
+[dependencies.opus]
+version = "=0.4.0"
+optional = true
+
+[dependencies.zbus]
+version = "=5.19.0"
+optional = true
+
+# Windows: the icon in the executable (build.rs).
+[target.'cfg(windows)'.build-dependencies]
+winresource = "=0.1.34"

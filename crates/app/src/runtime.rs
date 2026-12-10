@@ -1,0 +1,84 @@
+//! Bridge between GPUI's executor (UI thread) and the tokio runtime the
+//! Matrix SDK needs.
+//!
+//! - [`spawn`] runs a future on tokio and gives back a GPUI task for its
+//!   result. Dropping the GPUI task cancels the tokio task.
+//! - [`run`] runs a fallible future on tokio and hands its result to the
+//!   entity that started it, if that entity still exists.
+//! - [`follow`] hands each value of a core `Feed` to an entity, for as
+//!   long as the entity exists.
+//! - [`enter`] runs synchronous code inside the tokio context, for SDK calls
+//!   that start background tasks (e.g. creating a `Feed`).
+
+use std::future::Future;
+
+use anyhow::Result;
+use gpui::{App, Context, Global, Task};
+
+struct Tokio(tokio::runtime::Handle);
+
+impl Global for Tokio {}
+
+pub fn init(handle: tokio::runtime::Handle, cx: &mut App) {
+    cx.set_global(Tokio(handle));
+}
+
+fn handle(cx: &App) -> tokio::runtime::Handle {
+    cx.global::<Tokio>().0.clone()
+}
+
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+pub fn spawn<F>(cx: &App, future: F) -> Task<Result<F::Output>>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let mut join = AbortOnDrop(handle(cx).spawn(future));
+    cx.background_executor().spawn(async move { Ok((&mut join.0).await?) })
+}
+
+/// Run `future` on tokio, then call `then` with its result on the entity
+/// that started it, unless the entity is gone by then. Dropping the
+/// returned task cancels both; `.detach()` it to let it finish.
+pub fn run<T: 'static, R: Send + 'static>(
+    cx: &mut Context<T>,
+    future: impl Future<Output = Result<R>> + Send + 'static,
+    then: impl FnOnce(&mut T, Result<R>, &mut Context<T>) + 'static,
+) -> Task<()> {
+    let task = spawn(cx, future);
+    cx.spawn(async move |this, cx| {
+        let result = task.await.and_then(|result| result);
+        this.update(cx, |this, cx| then(this, result, cx)).ok();
+    })
+}
+
+/// Start a feed (inside tokio) and call `each` on the entity with every
+/// value it yields. Stops when the entity is gone or the returned task is
+/// dropped.
+pub fn follow<T: 'static, U: Send + 'static>(
+    cx: &mut Context<T>,
+    feed: impl FnOnce() -> work_chat_core::Feed<U>,
+    mut each: impl FnMut(&mut T, U, &mut Context<T>) + 'static,
+) -> Task<()> {
+    let mut feed = enter(cx, feed);
+    cx.spawn(async move |this, cx| {
+        while let Some(value) = feed.next().await {
+            if this.update(cx, |this, cx| each(this, value, cx)).is_err() {
+                break;
+            }
+        }
+    })
+}
+
+pub fn enter<R>(cx: &App, f: impl FnOnce() -> R) -> R {
+    let handle = handle(cx);
+    let _guard = handle.enter();
+    f()
+}

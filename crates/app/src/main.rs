@@ -1,0 +1,187 @@
+// No console window beside the app on Windows (release builds; a debug
+// build keeps it for the logs).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod apca;
+mod assets;
+mod audio;
+mod clipboard;
+mod external;
+mod format;
+mod link_previews;
+mod location;
+mod media;
+mod motion;
+mod notify;
+mod oklch;
+mod playback;
+mod runtime;
+mod settings;
+mod theme;
+mod update;
+mod video;
+mod views;
+
+use gpui::{App, AppContext as _, Bounds, TaskExt as _, WindowBounds, WindowOptions, px, size};
+
+/// The app’s name, for the system.
+pub const APP_NAME: &str = "Work Chat";
+
+/// The app’s id on Linux: the Wayland app id and the name of its desktop
+/// file (packaging/linux), which the desktop uses for the window’s icon and
+/// names in permission prompts. (macOS takes the bundle identifier from the
+/// bundle.)
+pub const APP_ID: &str = "dev.workchat.WorkChat";
+use gpui_component::{Root, TitleBar};
+
+fn main() {
+    // Logs never include message content or tokens: the SDK logs those only
+    // at debug/trace, which are off unless RUST_LOG asks for them.
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "warn,tantivy=error,work_chat=info,work_chat_core=info".into()),
+        )
+        .init();
+
+    if work_chat_core::migrate_from_old_name() == work_chat_core::Migration::OldAppRunning {
+        tracing::info!("the app is running under its old name");
+        already_running();
+        return;
+    }
+    // Restarted by an update: the old copy may still be quitting, holding
+    // the lock for a moment.
+    let relaunched = std::env::args().any(|arg| arg == work_chat_core::update::RELAUNCH_ARG);
+    let _instance = match lock_instance(relaunched) {
+        Ok(Some(lock)) => Some(lock),
+        Ok(None) => {
+            tracing::info!("another copy of the app is running");
+            already_running();
+            return;
+        }
+        Err(error) => {
+            // Better to run than not, if the lock itself fails.
+            tracing::warn!("could not take the app lock: {error:#}");
+            None
+        }
+    };
+
+    // Decrypted files left over from a crash.
+    work_chat_core::wipe_opened_files();
+
+    let tokio = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .expect("failed to start the tokio runtime");
+    let handle = tokio.handle().clone();
+
+    gpui_platform::application().with_assets(assets::AppAssets).run(move |cx: &mut App| {
+        runtime::init(handle, cx);
+        gpui_component::init(cx);
+        media::MediaCache::init(cx);
+        playback::Playback::init(cx);
+        link_previews::LinkPreviews::init(cx);
+        notify::init(cx);
+        settings::init(cx);
+        theme::apply(settings::get(cx).theme, cx);
+        views::bind_keys(cx);
+        views::set_menus(cx);
+        update::init(cx);
+
+        cx.on_app_quit(|_| async {
+            work_chat_core::wipe_opened_files();
+        })
+        .detach();
+
+        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            // Off macOS, AppView draws the title bar and the window buttons.
+            titlebar: Some(gpui::TitlebarOptions { title: Some(APP_NAME.into()), ..TitleBar::title_bar_options() }),
+            app_id: Some(APP_ID.to_owned()),
+            window_min_size: Some(size(px(720.), px(480.))),
+            ..Default::default()
+        };
+        cx.open_window(options, |window, cx| {
+            // "System" follows light and dark mode as it changes.
+            window
+                .observe_window_appearance(|_, cx| {
+                    let choice = settings::get(cx).theme;
+                    if choice == work_chat_core::settings::ThemeChoice::System {
+                        theme::apply(choice, cx);
+                    }
+                })
+                .detach();
+            let app = cx.new(|cx| views::AppView::new(window, cx));
+            cx.new(|cx| Root::new(app, window, cx))
+        })
+        .detach_and_log_err(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+
+    drop(tokio);
+}
+
+/// The single-instance lock; after an update's restart, waiting up to half
+/// a minute for the old copy to let go of it.
+fn lock_instance(wait: bool) -> anyhow::Result<Option<std::fs::File>> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match work_chat_core::lock_single_instance() {
+            Ok(None) if wait && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Another copy of the app is running: say so, in a small window, and quit.
+fn already_running() {
+    gpui_platform::application().with_assets(assets::AppAssets).run(|cx: &mut App| {
+        gpui_component::init(cx);
+        theme::apply(work_chat_core::settings::ThemeChoice::System, cx);
+        let bounds = Bounds::centered(None, size(px(380.), px(150.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(gpui::TitlebarOptions { title: Some(APP_NAME.into()), ..Default::default() }),
+            app_id: Some(APP_ID.to_owned()),
+            is_resizable: false,
+            ..Default::default()
+        };
+        cx.open_window(options, |window, cx| {
+            let view = cx.new(|_| AlreadyRunning);
+            cx.new(|cx| Root::new(view, window, cx))
+        })
+        .detach_and_log_err(cx);
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        cx.activate(true);
+    });
+}
+
+struct AlreadyRunning;
+
+impl gpui::Render for AlreadyRunning {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{ParentElement as _, Styled as _};
+        use gpui_component::button::ButtonVariants as _;
+        gpui_component::v_flex()
+            .size_full()
+            .p_6()
+            .gap_4()
+            .justify_center()
+            .bg(theme::chat_bg())
+            .text_color(theme::text())
+            .child(format!("{APP_NAME} is already open."))
+            .child(gpui_component::h_flex().justify_end().child(
+                gpui_component::button::Button::new("quit").primary().label("OK").on_click(|_, _, cx| cx.quit()),
+            ))
+    }
+}

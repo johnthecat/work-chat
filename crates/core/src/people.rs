@@ -1,0 +1,369 @@
+//! People: direct chats, room members, the user directory, typing.
+
+use std::collections::{HashMap, HashSet};
+
+use anyhow::{Context as _, Result};
+use matrix_sdk::{
+    Client, RoomMemberships, RoomState,
+    ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId, events::room::member::MembershipState},
+};
+
+use crate::{Feed, Session, media::Media};
+
+/// A person, as shown in lists and search results.
+#[derive(Clone, Debug)]
+pub struct Person {
+    pub user_id: OwnedUserId,
+    pub name: Option<String>,
+    pub avatar: Option<Media>,
+    /// Power level in the room the list belongs to.
+    pub power_level: Option<i64>,
+}
+
+impl Person {
+    pub fn display_name(&self) -> &str {
+        self.name.as_deref().unwrap_or_else(|| self.user_id.localpart())
+    }
+}
+
+impl Session {
+    /// The direct chat with `user_id`, creating it (end-to-end encrypted,
+    /// with an invitation for them) when there is none.
+    pub async fn direct_chat_with(&self, user_id: &UserId) -> Result<OwnedRoomId> {
+        if user_id == self.user_id() {
+            anyhow::bail!("that is you");
+        }
+        direct_chat(self.client(), self.started_chats(), user_id).await
+    }
+
+    /// Create a private, end-to-end encrypted group and invite people.
+    pub async fn create_group(&self, name: &str, invite: Vec<OwnedUserId>) -> Result<OwnedRoomId> {
+        use matrix_sdk::ruma::{
+            api::client::room::create_room::v3::{Request, RoomPreset},
+            events::{InitialStateEvent, room::encryption::RoomEncryptionEventContent},
+        };
+        let name = name.trim();
+        anyhow::ensure!(!name.is_empty(), "the group needs a name");
+        let mut request = Request::new();
+        request.name = Some(name.to_owned());
+        request.invite = invite;
+        request.preset = Some(RoomPreset::PrivateChat);
+        request.initial_state = vec![
+            InitialStateEvent::with_empty_state_key(RoomEncryptionEventContent::with_recommended_defaults())
+                .to_raw_any(),
+        ];
+        let room = self.client().create_room(request).await.context("creating the group")?;
+        Ok(room.room_id().to_owned())
+    }
+
+    /// Invite people to a room; returns who could not be invited.
+    pub async fn invite(&self, room_id: &RoomId, people: Vec<OwnedUserId>) -> Result<Vec<OwnedUserId>> {
+        let room = self.joined_room(room_id)?;
+        let mut failed = Vec::new();
+        for user_id in people {
+            if let Err(error) = room.invite_user_by_id(&user_id).await {
+                tracing::warn!(%user_id, "could not invite: {error}");
+                failed.push(user_id);
+            }
+        }
+        Ok(failed)
+    }
+
+    /// A room we are in, for sending to it.
+    pub fn joined_room(&self, room_id: &RoomId) -> Result<matrix_sdk::Room> {
+        self.client()
+            .get_room(room_id)
+            .filter(|room| room.state() == matrix_sdk::RoomState::Joined)
+            .context("you are not in this chat")
+    }
+
+    /// The existing direct chat with `user_id`, if any.
+    pub fn existing_direct_chat(&self, user_id: &UserId) -> Option<OwnedRoomId> {
+        known_direct_chat(self.client(), self.started_chats(), user_id)
+    }
+
+    /// The joined members of a room: moderators first, then by name.
+    pub async fn room_members(&self, room_id: &RoomId) -> Result<Vec<Person>> {
+        let room = self.room(room_id)?;
+        let members = room.members(RoomMemberships::JOIN).await.context("loading members")?;
+        let mut people: Vec<Person> = members
+            .iter()
+            .map(|member| Person {
+                user_id: member.user_id().to_owned(),
+                name: member.display_name().map(ToOwned::to_owned),
+                avatar: member.avatar_url().map(|uri| Media::from_mxc(uri.to_owned())),
+                power_level: match member.normalized_power_level() {
+                    matrix_sdk::ruma::events::room::power_levels::UserPowerLevel::Int(level) => Some(level.into()),
+                    _ => None,
+                },
+            })
+            .collect();
+        people.sort_by_cached_key(|person| (-person.power_level.unwrap_or(0), person.display_name().to_lowercase()));
+        Ok(people)
+    }
+
+    /// People matching `query`: the people of direct chats first, then the
+    /// server's user directory (people sharing a room, or public).
+    pub async fn search_people(&self, query: &str, limit: usize) -> Result<Vec<Person>> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let needle = query.to_lowercase();
+        let own = self.user_id();
+        let mut seen = HashSet::new();
+        let mut people = Vec::new();
+
+        for room in self.client().joined_rooms() {
+            if !room.is_direct().await.unwrap_or(false) {
+                continue;
+            }
+            for target in room.direct_targets() {
+                let Ok(user_id) = OwnedUserId::try_from(target.as_str()) else { continue };
+                if user_id == own || seen.contains(&user_id) {
+                    continue;
+                }
+                let member = room.get_member_no_sync(&user_id).await.ok().flatten();
+                let name = member.as_ref().and_then(|m| m.display_name()).map(ToOwned::to_owned);
+                let matches = user_id.as_str().to_lowercase().contains(&needle)
+                    || name.as_ref().is_some_and(|n| n.to_lowercase().contains(&needle));
+                if matches {
+                    seen.insert(user_id.clone());
+                    people.push(Person {
+                        avatar: member.as_ref().and_then(|m| m.avatar_url()).map(|uri| Media::from_mxc(uri.to_owned())),
+                        user_id,
+                        name,
+                        power_level: None,
+                    });
+                }
+            }
+        }
+
+        match self.client().search_users(query, limit as u64).await {
+            Ok(response) => {
+                for user in response.results {
+                    if user.user_id == own || !seen.insert(user.user_id.clone()) {
+                        continue;
+                    }
+                    people.push(Person {
+                        user_id: user.user_id,
+                        name: user.display_name,
+                        avatar: user.avatar_url.map(Media::from_mxc),
+                        power_level: None,
+                    });
+                }
+            }
+            Err(error) => tracing::debug!(%error, "user directory search failed"),
+        }
+
+        // A full Matrix ID can always be messaged, even if the directory
+        // does not know them.
+        if let Ok(user_id) = OwnedUserId::try_from(query)
+            && user_id != own
+            && !seen.contains(&user_id)
+        {
+            people.push(Person { user_id, name: None, avatar: None, power_level: None });
+        }
+        people.truncate(limit);
+        Ok(people)
+    }
+
+    /// Who is typing in the room (display names), as it changes.
+    pub fn typing(&self, room_id: &RoomId) -> Feed<Vec<String>> {
+        let room = self.client().get_room(room_id);
+        let own = self.user_id();
+        Feed::spawn(move |sender| async move {
+            let Some(room) = room else { return };
+            let (_guard, mut receiver) = room.subscribe_to_typing_notifications();
+            while let Ok(user_ids) = receiver.recv().await {
+                let mut names = Vec::new();
+                for user_id in user_ids.into_iter().filter(|id| *id != own) {
+                    let name = match room.get_member_no_sync(&user_id).await {
+                        Ok(Some(member)) => member.display_name().map(ToOwned::to_owned),
+                        _ => None,
+                    };
+                    names.push(name.unwrap_or_else(|| user_id.localpart().to_owned()));
+                }
+                if sender.send(names).is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    /// Tell the room whether we are typing. The SDK throttles repeats.
+    pub async fn set_typing(&self, room_id: &RoomId, typing: bool) {
+        if let Ok(room) = self.room(room_id)
+            && let Err(error) = room.typing_notice(typing).await
+        {
+            tracing::debug!(%error, "could not send typing notice");
+        }
+    }
+}
+
+/// Direct chats this session created.
+///
+/// A new chat only counts as direct for the SDK once the next sync brings
+/// back the `m.direct` list, so until then we remember it ourselves. Starting
+/// chats one at a time keeps two quick requests from both creating one.
+#[derive(Default)]
+pub(crate) struct StartedChats {
+    rooms: std::sync::Mutex<HashMap<OwnedUserId, OwnedRoomId>>,
+    starting: tokio::sync::Mutex<()>,
+}
+
+/// The direct chat with `user_id`, created only when there is none.
+pub(crate) async fn direct_chat(client: &Client, started: &StartedChats, user_id: &UserId) -> Result<OwnedRoomId> {
+    let _one_at_a_time = started.starting.lock().await;
+    if let Some(room_id) = find_direct_chat(client, started, user_id).await {
+        return Ok(room_id);
+    }
+    let room = client.create_dm(user_id).await.context("creating the chat")?;
+    let room_id = room.room_id().to_owned();
+    tracing::info!(room = %room_id, "started a direct chat");
+    started.rooms.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(user_id.to_owned(), room_id.clone());
+    Ok(room_id)
+}
+
+/// A direct chat with `user_id` we already know of, without asking the store.
+pub(crate) fn known_direct_chat(client: &Client, started: &StartedChats, user_id: &UserId) -> Option<OwnedRoomId> {
+    let joined = |room_id: &RoomId| client.get_room(room_id).is_some_and(|room| room.state() == RoomState::Joined);
+    if let Some(room_id) = started
+        .rooms
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(user_id)
+        .filter(|room_id| joined(room_id))
+    {
+        return Some(room_id.clone());
+    }
+    client.get_dm_room(user_id).map(|room| room.room_id().to_owned())
+}
+
+/// Any chat that is in effect a direct chat with `user_id`: one marked as
+/// such, an unnamed room with just the two of you (made by an app that did
+/// not mark it), or their invitation to a direct chat.
+async fn find_direct_chat(client: &Client, started: &StartedChats, user_id: &UserId) -> Option<OwnedRoomId> {
+    if let Some(room_id) = known_direct_chat(client, started, user_id) {
+        return Some(room_id);
+    }
+    for room in client.joined_rooms() {
+        if room.is_space() || room.name().is_some() || room.active_members_count() != 2 {
+            continue;
+        }
+        let member = room.get_member_no_sync(user_id).await.ok().flatten();
+        if member.is_some_and(|member| matches!(member.membership(), MembershipState::Join | MembershipState::Invite)) {
+            return Some(room.room_id().to_owned());
+        }
+    }
+    for room in client.invited_rooms() {
+        let from_them = room
+            .invite_details()
+            .await
+            .ok()
+            .and_then(|invite| invite.inviter)
+            .is_some_and(|inviter| inviter.user_id() == user_id);
+        if from_them && room.is_direct().await.unwrap_or(false) {
+            return Some(room.room_id().to_owned());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::{ruma::user_id, test_utils::logged_in_client_with_server};
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path_regex},
+    };
+
+    use super::*;
+
+    /// A homeserver that creates `!dm:x.io` and expects to be asked once.
+    async fn server_creating_one_chat(server: &MockServer) {
+        Mock::given(method("POST"))
+            .and(path_regex("/createRoom$"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "room_id": "!dm:x.io" }))
+                    .set_delay(std::time::Duration::from_millis(50)),
+            )
+            .expect(1)
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex("/account_data/m.direct$"))
+            .respond_with(
+                ResponseTemplate::new(404)
+                    .set_body_json(serde_json::json!({ "errcode": "M_NOT_FOUND", "error": "none" })),
+            )
+            .mount(server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path_regex("/account_data/m.direct$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn asking_again_before_sync_opens_the_same_chat() {
+        let (client, server) = logged_in_client_with_server().await;
+        server_creating_one_chat(&server).await;
+        let them = user_id!("@them:x.io");
+
+        let started = StartedChats::default();
+
+        let first = direct_chat(&client, &started, them).await.unwrap();
+        let second = direct_chat(&client, &started, them).await.unwrap();
+
+        assert_eq!(first, second);
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn asking_twice_at_once_creates_one_chat() {
+        let (client, server) = logged_in_client_with_server().await;
+        server_creating_one_chat(&server).await;
+        let them = user_id!("@them:x.io");
+
+        let started = StartedChats::default();
+
+        let (first, second) = tokio::join!(direct_chat(&client, &started, them), direct_chat(&client, &started, them));
+
+        assert_eq!(first.unwrap(), second.unwrap());
+        server.verify().await;
+    }
+}
+
+/// Whether someone is around, as far as the server shares it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    Online,
+    Away,
+    /// Last active this many seconds ago.
+    LastSeen(u64),
+}
+
+impl Session {
+    /// The other person in a direct chat.
+    pub async fn direct_partner(&self, room_id: &RoomId) -> Option<OwnedUserId> {
+        let room = self.client().get_room(room_id)?;
+        room.direct_targets().into_iter().find_map(|target| target.as_user_id().map(ToOwned::to_owned))
+    }
+
+    /// Someone's presence; `None` when the server doesn't share it (many
+    /// turn it off, and then report everyone as plainly offline).
+    pub async fn presence(&self, user_id: &UserId) -> Option<Presence> {
+        use matrix_sdk::ruma::{api::client::presence::get_presence, presence::PresenceState};
+        let response = self.client().send(get_presence::v3::Request::new(user_id.to_owned())).await.ok()?;
+        match response.presence {
+            PresenceState::Online => return Some(Presence::Online),
+            _ if response.currently_active == Some(true) => return Some(Presence::Online),
+            PresenceState::Unavailable => return Some(Presence::Away),
+            _ => {}
+        }
+        response.last_active_ago.map(|ago| Presence::LastSeen(ago.as_secs()))
+    }
+}

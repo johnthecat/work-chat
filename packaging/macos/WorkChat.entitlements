@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Release builds run with the hardened runtime (notarization requires it),
+     which denies these unless the signature grants them. Nothing else is
+     granted: no JIT (WebKit runs call JavaScript in its own processes), no
+     unsigned memory, no third-party libraries (the binary links only system
+     ones), no debugger. -->
+<plist version="1.0">
+<dict>
+  <!-- Voice messages and calls. -->
+  <key>com.apple.security.device.audio-input</key><true/>
+  <!-- Calls. -->
+  <key>com.apple.security.device.camera</key><true/>
+  <!-- Live location sharing. -->
+  <key>com.apple.security.personal-information.location</key><true/>
+</dict>
+</plist>

@@ -1,0 +1,3 @@
+# gpui render helpers take the item, its key, the view, the window and the
+# context, plus a few flags; past 10 it is time for a struct.
+too-many-arguments-threshold = 10

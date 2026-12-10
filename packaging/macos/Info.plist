@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The app bundle's Info.plist. scripts/macos-bundle.sh copies it and sets
+     both versions from the workspace version in Cargo.toml. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>dev.workchat.WorkChat</string>
+  <key>CFBundleName</key><string>Work Chat</string>
+  <key>CFBundleDisplayName</key><string>Work Chat</string>
+  <key>CFBundleExecutable</key><string>work-chat</string>
+  <key>CFBundleIconFile</key><string>WorkChat</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleShortVersionString</key><string>0.0.0</string>
+  <key>CFBundleVersion</key><string>0.0.0</string>
+  <key>LSMinimumSystemVersion</key><string>12.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.social-networking</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSCameraUsageDescription</key><string>The camera is used only in calls you join, while the call window is open.</string>
+  <key>NSMicrophoneUsageDescription</key><string>The microphone is used for voice messages you record and for calls you join.</string>
+  <key>NSLocationUsageDescription</key><string>Your location is sent only to chats where you start sharing your live location, and only until you stop.</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>Your location is sent only to chats where you start sharing your live location, and only until you stop.</string>
+</dict>
+</plist>
