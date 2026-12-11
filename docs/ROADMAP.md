@@ -119,13 +119,12 @@ Ground rules for every item:
     first one’s opened files);
   - Windows-safe names for opened files; local, not roaming, app data.
 - [ ] Build and smoke-test on Linux and Windows. CI builds, lints and tests
-  both (`other-platforms` job) once the repo is on GitHub. Still to do: see
-  CI pass, then launch the app on each, sign in, and try a voice message, a
-  call and a live location. Known gaps: in-app video opens the system player
+  both, and passes. Still to do: launch the app on each, sign in, and try a
+  voice message, a call and a live location. Known gaps: in-app video opens the system player
   instead; swipe to reply needs macOS (gpui reports no gesture phases
   elsewhere); Windows keeps notifications until the user clears them.
 - [ ] Releases: a `v*` tag builds every platform on GitHub Actions, attests
-  each file and drafts a GitHub release (`.github/workflows/release.yml`,
+  each file and publishes a GitHub release (`.github/workflows/release.yml`,
   `scripts/release-*`, `docs/RELEASING.md`). macOS: a universal DMG, signed
   with a Developer ID and notarized once the secrets exist, unsigned until
   then (the README explains Open Anyway). Linux: `.deb` and tarball for
