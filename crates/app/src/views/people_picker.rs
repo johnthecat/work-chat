@@ -264,7 +264,9 @@ impl PeoplePicker {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().child(person.display_name().to_owned()))
+                            .child(
+                                div().truncate().child(super::name::label(person.display_name(), theme::text_muted())),
+                            )
                             .child(
                                 div()
                                     .text_small()

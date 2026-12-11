@@ -531,13 +531,20 @@ impl ChatList {
                             cx,
                         ))
                         .child(
-                            v_flex().min_w_0().child(div().truncate().child(person.display_name().to_owned())).child(
-                                div()
-                                    .text_small()
-                                    .truncate()
-                                    .text_color(theme::text_muted())
-                                    .child(person.user_id.to_string()),
-                            ),
+                            v_flex()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .child(super::name::label(person.display_name(), theme::text_muted())),
+                                )
+                                .child(
+                                    div()
+                                        .text_small()
+                                        .truncate()
+                                        .text_color(theme::text_muted())
+                                        .child(person.user_id.to_string()),
+                                ),
                         )
                         .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
                             if event.standard_click() {
@@ -600,7 +607,7 @@ impl ChatList {
                                 )
                                 .child(div().text_small().truncate().text_color(theme::text_muted()).child(format!(
                                     "{}: {}",
-                                    hit.sender_name,
+                                    super::name::short(&hit.sender_name),
                                     snippet(&hit.text, &results.query)
                                 ))),
                         )
@@ -1223,7 +1230,7 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
         Some(last) => {
             let text = crate::format::one_line(&last.text);
             match (&last.from, room.is_direct) {
-                (Sender::Other(name), false) => (Some(name.clone().into()), text.into()),
+                (Sender::Other(name), false) => (Some(super::name::short(name).into()), text.into()),
                 (Sender::Own(_), false) => (Some("You".into()), text.into()),
                 (Sender::Own(_), true) => (None, format!("You: {text}").into()),
                 // A room event names whoever did it.
@@ -1310,7 +1317,12 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
                     .gap_1p5()
                     .line_height(px(NAME_LINE))
                     .child(
-                        div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(room.name.clone()),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(super::name::room(room, muted)),
                     )
                     .children(mute)
                     .children(delivery)

@@ -472,13 +472,14 @@ impl MainView {
     fn settings_action(this: &mut Self, action: SettingsAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             SettingsAction::Open => {
-                let dialog = cx.new(|cx| SettingsDialog::new(this.session.clone(), cx));
+                let dialog = cx.new(|cx| SettingsDialog::new(this.session.clone(), window, cx));
                 cx.subscribe_in(&dialog, window, |this, _, event: &SettingsEvent, window, cx| match event {
                     SettingsEvent::Close => {
                         this.settings = None;
                         cx.notify();
                     }
                     SettingsEvent::Action(action) => Self::settings_action(this, *action, window, cx),
+                    SettingsEvent::ProfileChanged => this.own_profile_changed(cx),
                 })
                 .detach();
                 this.settings = Some(dialog);
@@ -542,8 +543,14 @@ impl MainView {
             SettingsAction::EditProfile => {
                 let session = this.session.clone();
                 runtime::run(cx, async move { session.own_display_name().await }, |this, result, cx| {
-                    let name = result.ok().flatten().unwrap_or_default();
-                    this.edit_request = Some((EditTarget::Profile, vec![Field::text("Display name", name)]));
+                    let full = result.ok().flatten().unwrap_or_default();
+                    let name = work_chat_core::status::split(&full);
+                    let fields = vec![
+                        Field::text("Name", name.name),
+                        Field::text("Status", name.status.unwrap_or_default())
+                            .placeholder("OOO, on leave, back Monday…"),
+                    ];
+                    this.edit_request = Some((EditTarget::Profile, fields));
                     cx.notify();
                 })
                 .detach();
@@ -695,7 +702,7 @@ impl MainView {
                                 return Ok(Some(format!("Imported {new} new keys of {total}")));
                             }
                             EditTarget::Room(room_id) => session.update_room(&room_id, &values[0], &values[1]).await,
-                            EditTarget::Profile => session.set_display_name(&values[0]).await,
+                            EditTarget::Profile => session.set_display_name(&values[0], &values[1]).await,
                             EditTarget::NewSpace => session.create_space(&values[0]).await.map(|_| ()),
                             EditTarget::ReportMessage(room_id, event_id) => {
                                 session.report_message(&room_id, &event_id, &values[0]).await
@@ -1843,9 +1850,13 @@ fn describe_alert(alert: &Alert, content: NotificationContent) -> DesktopNotific
         _ => "New message".to_owned(),
     };
     if alert.is_direct {
-        DesktopNotification { title: alert.sender_name.clone(), body: what, room }
+        DesktopNotification { title: super::name::short(&alert.sender_name), body: what, room }
     } else {
-        DesktopNotification { title: alert.room_name.clone(), body: format!("{}: {what}", alert.sender_name), room }
+        DesktopNotification {
+            title: alert.room_name.clone(),
+            body: format!("{}: {what}", super::name::short(&alert.sender_name)),
+            room,
+        }
     }
 }
 

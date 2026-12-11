@@ -393,7 +393,12 @@ impl ProfilePanel {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_body().truncate().child(person.display_name().to_owned()))
+                            .child(
+                                div()
+                                    .text_body()
+                                    .truncate()
+                                    .child(super::name::label(person.display_name(), theme::text_muted())),
+                            )
                             .child(
                                 div()
                                     .text_small()
@@ -505,7 +510,12 @@ impl Render for ProfilePanel {
                             .gap_2()
                             .py_4()
                             .child(avatar(user.id.as_str(), &name, user.avatar.as_ref(), px(110.), cx))
-                            .child(div().text_heading().font_weight(FontWeight::SEMIBOLD).child(name)),
+                            .child(
+                                div().text_heading().font_weight(FontWeight::SEMIBOLD).child(super::name::short(&name)),
+                            )
+                            .children(super::name::status(&name).map(|status| {
+                                div().text_body().text_color(theme::text_muted()).child(status.to_owned())
+                            })),
                     )
                     .child(field("Matrix ID", user.id.to_string()))
                     // Roles mean nothing between two people.

@@ -58,6 +58,7 @@ mod login;
 mod main_view;
 mod message;
 mod modal;
+mod name;
 mod people_picker;
 mod profile;
 mod qr_login;

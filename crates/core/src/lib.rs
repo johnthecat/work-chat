@@ -28,6 +28,7 @@ pub mod search;
 mod session;
 pub mod settings;
 pub mod spaces;
+pub mod status;
 mod store;
 pub mod threads;
 pub mod timeline;

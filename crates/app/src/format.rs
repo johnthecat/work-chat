@@ -73,6 +73,8 @@ static LEADING_EMOJI: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::n
 /// The avatar placeholder: the emoji a name starts with, or else up to
 /// two initials.
 pub fn initials(name: &str) -> String {
+    // A status kept in the name is not part of it.
+    let name = work_chat_core::status::split(name).name;
     let name = name.trim_start_matches(['@', '#', '!']).trim_start();
     if let Some(emoji) = LEADING_EMOJI.find(name) {
         return emoji.as_str().to_owned();
@@ -107,5 +109,6 @@ mod initials_tests {
         assert_eq!(initials("Ops 🚀"), "O🚀", "only a leading emoji stands alone");
         assert_eq!(initials("1 on 1"), "1O", "a digit is not an emoji");
         assert_eq!(initials(""), "?");
+        assert_eq!(initials("Anna Smith | OOO"), "AS", "a status is not part of the name");
     }
 }

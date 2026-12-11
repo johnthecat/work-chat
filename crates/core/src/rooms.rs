@@ -316,10 +316,14 @@ impl Session {
         Ok(())
     }
 
-    pub async fn set_display_name(&self, name: &str) -> Result<()> {
+    /// Set the user's name and status, written into the display name as
+    /// "Name | Status" (see [`crate::status`]).
+    pub async fn set_display_name(&self, name: &str, status: &str) -> Result<()> {
         let name = name.trim();
         anyhow::ensure!(!name.is_empty(), "the name can't be empty");
-        self.client().account().set_display_name(Some(name)).await.context("changing your name")?;
+        anyhow::ensure!(!name.contains('|'), "the name can't have \u{201c}|\u{201d} in it: it sets off the status");
+        let full = crate::status::join(name, status);
+        self.client().account().set_display_name(Some(&full)).await.context("changing your name")?;
         Ok(())
     }
 

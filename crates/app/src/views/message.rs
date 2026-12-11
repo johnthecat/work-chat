@@ -350,7 +350,7 @@ fn bubble_row(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::peer_color(event.sender.as_str()))
                 .cursor_pointer()
-                .child(event.sender_name.clone())
+                .child(super::name::label(&event.sender_name, theme::text_muted()))
                 .on_click(open_user(&view, &event.sender)),
         );
     }
@@ -829,7 +829,10 @@ fn thread_block(
     let divider = div().h(px(1.)).w_full().bg(if own { theme::inset_out() } else { theme::hover() });
 
     let Some((items, loading)) = expanded else {
-        let latest = summary.latest.as_ref().map(|latest| format!("{}: {}", latest.sender_name, latest.text));
+        let latest = summary
+            .latest
+            .as_ref()
+            .map(|latest| format!("{}: {}", super::name::short(&latest.sender_name), latest.text));
         return v_flex()
             .gap_1()
             .child(divider)
@@ -946,7 +949,7 @@ fn thread_reply(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(name_color)
                                 .truncate()
-                                .child(event.sender_name.clone()),
+                                .child(super::name::label(&event.sender_name, muted)),
                         )
                         .child(div().text_caption().text_color(muted).child(format::time(event.timestamp)))
                         .children(shield_label(event).map(|label| div().text_caption().flex().child(label)))
@@ -968,7 +971,7 @@ fn thread_reply(
 }
 
 fn reply_quote(reply: &ReplyPreview, own: bool) -> impl IntoElement {
-    let name = reply.sender_name.clone().unwrap_or_else(|| "…".to_owned());
+    let name = reply.sender_name.as_deref().map_or_else(|| "…".to_owned(), super::name::short);
     let color = reply.sender_name.as_deref().map(theme::peer_color).unwrap_or_else(theme::text_muted);
     h_flex()
         .rounded_md()
@@ -1269,7 +1272,7 @@ fn call_card(event: &EventEntry, call: &work_chat_core::timeline::Call, view: We
     } else if event.is_own {
         "You started it".to_owned()
     } else {
-        format!("Started by {}", event.sender_name)
+        format!("Started by {}", super::name::short(&event.sender_name))
     };
     let can_join = call.active && !call.joined && !call.legacy;
     h_flex()

@@ -2,16 +2,22 @@
 //! and signing out. The rail's quick menu keeps the most used of these.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    prelude::FluentBuilder as _, px, relative,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, Window, div, prelude::FluentBuilder as _, px, relative,
 };
-use gpui_component::{Icon, h_flex, switch::Switch, v_flex};
+use gpui_component::{
+    Icon, h_flex,
+    input::{Input, InputEvent, InputState},
+    switch::Switch,
+    v_flex,
+};
 use gpui_kit_assets::IconName as Lucide;
 use work_chat_core::{
     Session,
     people::Person,
     settings::{NotificationContent, ThemeChoice},
+    status,
 };
 
 use super::avatar::avatar;
@@ -43,6 +49,8 @@ pub enum SettingsAction {
 pub enum SettingsEvent {
     Close,
     Action(SettingsAction),
+    /// The status was saved: the name changed with it.
+    ProfileChanged,
 }
 
 /// The notification choices, in the order they are offered.
@@ -56,16 +64,31 @@ pub const NOTIFICATION_CHOICES: [(&str, NotificationContent); 4] = [
 pub struct SettingsDialog {
     session: Session,
     profile: Option<Person>,
+    /// The status, kept in the display name, edited in place.
+    status: Entity<InputState>,
+    /// A status loaded from the server, for the field once it can be set.
+    loaded_status: Option<String>,
+    status_error: Option<SharedString>,
     _load: Option<Task<()>>,
+    _save: Option<Task<()>>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsDialog {}
 
 impl SettingsDialog {
-    pub fn new(session: Session, cx: &mut Context<Self>) -> Self {
+    pub fn new(session: Session, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // The update status line follows the updater.
         cx.observe(&crate::update::updater(cx), |_, _, cx| cx.notify()).detach();
-        let mut this = Self { session, profile: None, _load: None };
+        let status = cx.new(|cx| InputState::new(window, cx).placeholder("Set a status: OOO, on leave, back Monday…"));
+        // Saved on Enter, or on leaving the field.
+        cx.subscribe(&status, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.save_status(cx);
+            }
+        })
+        .detach();
+        let mut this =
+            Self { session, profile: None, status, loaded_status: None, status_error: None, _load: None, _save: None };
         this.reload(cx);
         this
     }
@@ -75,16 +98,67 @@ impl SettingsDialog {
         let session = self.session.clone();
         self._load = Some(runtime::run(cx, async move { session.own_profile().await }, |this, result, cx| {
             match result {
-                Ok(profile) => this.profile = Some(profile),
+                Ok(profile) => {
+                    let full = profile.name.as_deref().unwrap_or_default();
+                    this.loaded_status = Some(status::split(full).status.unwrap_or_default().to_owned());
+                    this.profile = Some(profile);
+                }
                 Err(error) => tracing::warn!("loading own profile failed: {error:#}"),
             }
             cx.notify();
         }));
     }
 
+    /// The name and status the server has now.
+    fn name_and_status(&self) -> Option<(String, String)> {
+        let profile = self.profile.as_ref()?;
+        let full = profile.name.clone().unwrap_or_else(|| profile.user_id.localpart().to_owned());
+        let parts = status::split(&full);
+        Some((parts.name.to_owned(), parts.status.unwrap_or_default().to_owned()))
+    }
+
+    /// Write the typed status into the display name, if it changed.
+    fn save_status(&mut self, cx: &mut Context<Self>) {
+        let typed = self.status.read(cx).value().trim().to_owned();
+        let Some((name, current)) = self.name_and_status() else { return };
+        if typed == current {
+            return;
+        }
+        let session = self.session.clone();
+        self._save =
+            Some(runtime::run(cx, async move { session.set_display_name(&name, &typed).await }, |this, result, cx| {
+                match result {
+                    Ok(()) => {
+                        this.status_error = None;
+                        cx.emit(SettingsEvent::ProfileChanged);
+                    }
+                    Err(error) => this.status_error = Some(format!("{error:#}").into()),
+                }
+                cx.notify();
+            }));
+    }
+
+    fn status_field(&self) -> impl IntoElement {
+        v_flex()
+            .px_4()
+            .py_1()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_4()
+                    .child(Icon::new(Lucide::MessageSquareText).size(px(20.)).text_color(theme::text_muted()))
+                    .child(div().flex_1().child(Input::new(&self.status))),
+            )
+            .children(
+                self.status_error
+                    .clone()
+                    .map(|error| div().pl(px(36.)).text_small().text_color(theme::danger()).child(error)),
+            )
+    }
+
     fn account(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let user_id = self.session.user_id();
-        let name = self.profile.as_ref().and_then(|p| p.name.clone()).unwrap_or_else(|| user_id.localpart().to_owned());
+        let name = self.name_and_status().map_or_else(|| user_id.localpart().to_owned(), |(name, _)| name);
         let photo = self.profile.as_ref().and_then(|p| p.avatar.clone());
         h_flex().gap_4().px_4().py_3().child(avatar(user_id.as_str(), &name, photo.as_ref(), px(64.), cx)).child(
             v_flex()
@@ -332,7 +406,14 @@ fn divider() -> impl IntoElement {
 }
 
 impl Render for SettingsDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A status loaded from the server fills the field, unless the user
+        // is typing in it.
+        if !self.status.read(cx).focus_handle(cx).is_focused(window)
+            && let Some(loaded) = self.loaded_status.take()
+        {
+            self.status.update(cx, |input, cx| input.set_value(loaded, window, cx));
+        }
         let (link_previews, verified_only) = {
             let settings = crate::settings::get(cx);
             (settings.link_previews, settings.verified_sessions_only)
@@ -346,6 +427,7 @@ impl Render for SettingsDialog {
             .pb_2()
             .gap_0()
                             .child(self.account(cx))
+                            .child(self.status_field())
                             .child(self.action_row(
                                 "settings-name",
                                 Lucide::Pencil,

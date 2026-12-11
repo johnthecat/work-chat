@@ -682,7 +682,7 @@ impl Render for MediaViewer {
                                 div()
                                     .truncate()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(current.sender_name.clone()),
+                                    .child(super::name::short(&current.sender_name)),
                             )
                             .child(div().text_small().text_color(theme::text_muted()).child(when)),
                     )

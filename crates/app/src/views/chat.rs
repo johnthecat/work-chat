@@ -461,7 +461,7 @@ impl ChatView {
             cx,
             || session.typing(&room.id),
             move |this, names, cx| {
-                this.typing = names;
+                this.typing = names.iter().map(|name| super::name::short(name)).collect();
                 cx.notify();
             },
         );
@@ -1109,7 +1109,7 @@ impl ChatView {
                                             .truncate()
                                             .text_body()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(thread.sender_name.clone()),
+                                            .child(super::name::label(&thread.sender_name, theme::text_muted())),
                                     )
                                     .child(
                                         div()
@@ -1372,7 +1372,7 @@ impl ChatView {
         let text = if message.sender_name.is_empty() {
             message.text.clone()
         } else {
-            format!("{}: {}", message.sender_name, message.text)
+            format!("{}: {}", super::name::short(&message.sender_name), message.text)
         };
         Some(
             h_flex()
@@ -2038,7 +2038,7 @@ impl ChatView {
                     return;
                 };
                 let text = preview_text(event);
-                let name = event.sender_name.clone();
+                let name = super::name::short(&event.sender_name);
                 self.leave_edit(window, cx);
                 self.compose = match (action, target.thread.clone()) {
                     // Inside a thread every reply stays in it, answering
@@ -2757,7 +2757,7 @@ impl ChatView {
         let Some(person) = choices.get(ix.unwrap_or(self.mention_ix)).cloned() else {
             return false;
         };
-        let name = person.display_name().to_owned();
+        let name = super::name::short(person.display_name());
         let (text, cursor) = {
             let state = self.composer.read(cx);
             (state.value().to_string(), state.cursor())
@@ -2798,7 +2798,10 @@ impl ChatView {
                     .when(ix == self.mention_ix, |this| this.bg(theme::selected()).text_color(theme::on_selected()))
                     .when(ix != self.mention_ix, |this| this.hover(|this| this.bg(theme::hover())))
                     .child(avatar(person.user_id.as_str(), person.display_name(), person.avatar.as_ref(), px(28.), cx))
-                    .child(div().truncate().child(person.display_name().to_owned()))
+                    .child(div().truncate().child(super::name::label(
+                        person.display_name(),
+                        if ix == self.mention_ix { theme::on_selected() } else { theme::text_muted() },
+                    )))
                     .child(
                         div()
                             .text_small()
@@ -3150,7 +3153,12 @@ impl ChatView {
                         h_flex()
                             .gap_1()
                             .min_w_0()
-                            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(self.room.name.clone()))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(super::name::room(&self.room, theme::text_muted())),
+                            )
                             .when(self.room.is_encrypted, |this| {
                                 this.child(
                                     div()
