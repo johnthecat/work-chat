@@ -69,6 +69,7 @@ mod room_preview;
 mod room_settings;
 mod settings;
 mod space_home;
+mod swipe;
 mod update;
 mod verification;
 mod viewer;
@@ -200,7 +201,7 @@ impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let restore = runtime::spawn(cx, Session::restore());
         cx.spawn_in(window, async move |this, cx| {
-            let session = match restore.await.and_then(|r| r) {
+            let session = match restore.await.flatten() {
                 Ok(session) => session,
                 Err(error) => {
                     tracing::error!("could not restore the session: {error:#}");

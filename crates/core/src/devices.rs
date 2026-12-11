@@ -121,9 +121,8 @@ impl Session {
                 AuthData::FallbackAcknowledgement(FallbackAcknowledgement::new(session))
             }
         });
-        let error = match client.delete_devices(&[id.to_owned()], auth).await {
-            Ok(_) => return Ok(SignOut::Done),
-            Err(error) => error,
+        let Err(error) = client.delete_devices(&[id.to_owned()], auth).await else {
+            return Ok(SignOut::Done);
         };
         let Some(info) = error.as_uiaa_response() else {
             return Err(error).context("signing the session out");

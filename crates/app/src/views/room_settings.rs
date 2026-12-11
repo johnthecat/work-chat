@@ -60,7 +60,7 @@ impl RoomSettingsDialog {
         let (session, room_id) = (self.session.clone(), self.room_id.clone());
         let task = runtime::spawn(cx, async move { session.room_settings(&room_id).await });
         self._task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = task.await.and_then(|r| r);
+            let result = task.await.flatten();
             this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(settings) => {
@@ -126,7 +126,7 @@ impl RoomSettingsDialog {
             }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let result = task.await.and_then(|r| r);
+            let result = task.await.flatten();
             this.update_in(cx, |this, window, cx| match result {
                 // Read back what the server now has.
                 Ok(()) => this.reload(window, cx),

@@ -191,7 +191,7 @@ Tests and lints, as CI runs them:
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
+CARGO_BUILD_WARNINGS=deny cargo clippy --all-targets
 cargo test
 ```
 

@@ -26,7 +26,7 @@ use gpui_kit_assets::IconName as Lucide;
 use work_chat_core::{
     OwnedRoomId, OwnedUserId, Session, Vector,
     people::Person,
-    rooms::{RoomEntry, SpaceEntry},
+    rooms::{RoomEntry, Sender, SpaceEntry},
     search::MessageHit,
     spaces::{SpaceChild, SpaceDirectory},
 };
@@ -171,6 +171,12 @@ const PREVIEW_LINE: f32 = 17.;
 const LIST_WIDTH: Pixels = px(340.);
 const LIST_MIN: Pixels = px(260.);
 const LIST_MAX: Pixels = px(560.);
+
+/// The widest the list may be dragged in a window `viewport` wide: half of
+/// it, within the bounds.
+fn list_max(viewport: Pixels) -> Pixels {
+    LIST_MAX.min(viewport / 2.).max(LIST_MIN)
+}
 
 impl ChatList {
     pub fn new(session: &Session, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -423,7 +429,7 @@ impl ChatList {
                 }) else {
                     return;
                 };
-                let people = people.await.and_then(|r| r).unwrap_or_else(|error| {
+                let people = people.await.flatten().unwrap_or_else(|error| {
                     tracing::debug!("people search failed: {error:#}");
                     Vec::new()
                 });
@@ -436,7 +442,7 @@ impl ChatList {
                 {
                     return;
                 }
-                let public_rooms = public_rooms.await.and_then(|r| r).unwrap_or_else(|error| {
+                let public_rooms = public_rooms.await.flatten().unwrap_or_else(|error| {
                     tracing::debug!("public room search failed: {error:#}");
                     Vec::new()
                 });
@@ -449,7 +455,7 @@ impl ChatList {
                 {
                     return;
                 }
-                let messages = messages.await.and_then(|r| r).unwrap_or_else(|error| {
+                let messages = messages.await.flatten().unwrap_or_else(|error| {
                     tracing::warn!("message search failed: {error:#}");
                     Vec::new()
                 });
@@ -714,7 +720,7 @@ impl ChatList {
             }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let result = task.await.and_then(|result| result);
+            let result = task.await.flatten();
             this.update_in(cx, |this, window, cx| match result {
                 Ok(Some(link)) => {
                     cx.write_to_clipboard(ClipboardItem::new_string(link));
@@ -861,7 +867,6 @@ impl ChatList {
         )
     }
 
-    /// Chats a message can be forwarded to, most recent first.
     /// The people of the direct chats, the latest conversation first: the
     /// suggestions before a search for someone to message.
     pub fn recent_people(&self, limit: usize) -> Vec<Person> {
@@ -887,11 +892,7 @@ impl ChatList {
             .collect()
     }
 
-    /// A room's row, when it is in the list.
-    pub fn room(&self, id: &OwnedRoomId) -> Option<&RoomEntry> {
-        self.rooms.iter().find(|room| &room.id == id)
-    }
-
+    /// Chats a message can be forwarded to, most recent first.
     pub fn forward_targets(&self, encrypted_only: bool) -> Vec<RoomEntry> {
         self.rooms
             .iter()
@@ -971,6 +972,9 @@ impl ChatList {
 
 impl Render for ChatList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.mode == ListMode::Hidden {
+            return self.frame(div().into_any_element(), window, cx);
+        }
         let rooms = Rc::new(self.visible(cx));
         if !self.search.read(cx).value().trim().is_empty() {
             let search = self.search_view(&rooms, cx).into_any_element();
@@ -1048,6 +1052,12 @@ impl Render for ChatList {
                 .collect()
         })
         .track_scroll(&self.scroll)
+        // Only up and down: a sideways swipe (taking a chat off a narrow
+        // window, say) would scroll it by as much, with its momentum.
+        .map(|mut list| {
+            list.style().restrict_scroll_to_axis = Some(true);
+            list
+        })
         .w_full()
         .flex_1();
 
@@ -1073,7 +1083,7 @@ impl Render for ChatList {
 impl ChatList {
     /// The list's width as a column in a window `viewport` wide.
     pub fn column_width(&self, viewport: Pixels) -> Pixels {
-        self.list_width.clamp(LIST_MIN, LIST_MAX.min(viewport / 2.).max(LIST_MIN))
+        self.list_width.clamp(LIST_MIN, list_max(viewport))
     }
 
     pub fn set_mode(&mut self, mode: ListMode, cx: &mut Context<Self>) {
@@ -1123,7 +1133,7 @@ impl ChatList {
             }
             ListMode::Column => {
                 let list = cx.entity().downgrade();
-                let max = LIST_MAX.min(window.viewport_size().width / 2.).max(LIST_MIN);
+                let max = list_max(window.viewport_size().width);
                 ResizablePanel::new("chat-list-edge", self.list_width, LIST_MIN, max, LIST_WIDTH).on_resize(
                     move |width, _, cx| {
                         list.update(cx, |list, cx| list.set_list_width(width, cx)).ok();
@@ -1213,13 +1223,12 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
     let (sender, text): (Option<SharedString>, SharedString) = match &room.last_message {
         Some(last) => {
             let text = crate::format::one_line(&last.text);
-            match (&last.sender_name, room.is_direct) {
+            match (&last.from, room.is_direct) {
+                (Sender::Other(name), false) => (Some(name.clone().into()), text.into()),
+                (Sender::Own, false) => (Some("You".into()), text.into()),
+                (Sender::Own, true) => (None, format!("You: {text}").into()),
                 // A room event names whoever did it.
-                _ if last.is_notice => (None, text.into()),
-                (Some(sender), false) => (Some(sender.clone().into()), text.into()),
-                (None, false) => (Some("You".into()), text.into()),
-                (None, true) => (None, format!("You: {text}").into()),
-                (Some(_), true) => (None, text.into()),
+                (Sender::Event, _) | (Sender::Other(_), true) => (None, text.into()),
             }
         }
         None if room.is_invite => (None, "Invitation".into()),
@@ -1314,28 +1323,17 @@ fn others_row(count: usize, collapsed: bool) -> gpui::Div {
         h_flex()
             .gap_2()
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .line_height(px(NAME_LINE))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Other rooms in this space"),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_small()
-                            .line_height(px(PREVIEW_LINE))
-                            .text_color(theme::text_muted())
-                            .child(if count == 1 {
-                                "1 room you haven\u{2019}t joined".to_owned()
-                            } else {
-                                format!("{count} rooms you haven\u{2019}t joined")
-                            }),
-                    ),
+                title_lines(
+                    "Other rooms in this space".to_owned(),
+                    if count == 1 {
+                        "1 room you haven\u{2019}t joined".to_owned()
+                    } else {
+                        format!("{count} rooms you haven\u{2019}t joined")
+                    },
+                    theme::text_muted(),
+                )
+                .flex_1()
+                .min_w_0(),
             )
             .child(
                 Icon::new(if collapsed { Lucide::ChevronDown } else { Lucide::ChevronUp })
@@ -1355,12 +1353,15 @@ fn unjoined_row(child: &SpaceChild, selected: bool, cx: &mut gpui::App) -> gpui:
     list_row(
         selected,
         avatar(child.id.as_str(), &child.name, child.avatar.as_ref(), px(ROW_AVATAR), cx),
-        v_flex()
-            .child(
-                div().truncate().line_height(px(NAME_LINE)).font_weight(FontWeight::SEMIBOLD).child(child.name.clone()),
-            )
-            .child(div().truncate().text_small().line_height(px(PREVIEW_LINE)).text_color(muted).child(about)),
+        title_lines(child.name.clone(), about, muted),
     )
+}
+
+/// A row's name over one line about it, in `muted`.
+fn title_lines(title: String, about: String, muted: gpui::Hsla) -> gpui::Div {
+    v_flex()
+        .child(div().truncate().line_height(px(NAME_LINE)).font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(div().truncate().text_small().line_height(px(PREVIEW_LINE)).text_color(muted).child(about))
 }
 
 /// A row of the list: the avatar, then `text`, with a hairline under the

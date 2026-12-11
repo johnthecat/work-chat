@@ -149,7 +149,7 @@ impl LoginView {
         self.notice = None;
         cx.notify();
         self._task = Some(cx.spawn(async move |this, cx| {
-            let result = task.await.and_then(|r| r);
+            let result = task.await.flatten();
             this.update(cx, |this, cx| {
                 this.cancel_browser = None;
                 match result {

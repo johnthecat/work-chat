@@ -75,14 +75,17 @@ pub struct Modal {
     backdrop_closes: bool,
     style: StyleRefinement,
     children: Vec<AnyElement>,
+    list: Option<AnyElement>,
+    footer: Option<AnyElement>,
 }
 
 impl Modal {
     /// A dialog card in the middle of the window. `on_close` runs for the
     /// close button, Escape and a press on the dimmed area.
     pub fn new(id: impl Into<SharedString>, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        // The body's usual spacing; a dialog's own styles refine it.
-        let mut body = div().px_4().pb_4().gap_3();
+        // The body's usual spacing; a dialog's own styles refine it. (Its
+        // bottom depends on what follows it.)
+        let mut body = div().px_4().gap_3();
         let style = body.style().clone();
         Self {
             id: id.into(),
@@ -99,6 +102,8 @@ impl Modal {
             backdrop_closes: true,
             style,
             children: Vec::new(),
+            list: None,
+            footer: None,
         }
     }
 
@@ -134,16 +139,9 @@ impl Modal {
         self
     }
 
-    /// A fixed height (never more than the window allows), for a dialog
-    /// around a scrolling list: the list takes what the rest leaves, and
-    /// the dialog keeps its size while the list fills or empties. Its
-    /// other children should be `flex_none`, so that a long list never
-    /// squeezes them.
-    ///
-    /// A card sized by its content cannot hold such a list: the layout
-    /// engine measures an empty scrolling list as nothing, ignoring its
-    /// least height, so the card comes out too short and what follows
-    /// the list is drawn below it.
+    /// A fixed height (never more than the window allows): with a
+    /// [`list`](Self::list), the dialog then keeps its size while the list
+    /// fills or empties.
     pub fn height(mut self, height: impl Into<DefiniteLength>) -> Self {
         self.height = Some(height.into());
         self
@@ -151,6 +149,20 @@ impl Modal {
 
     pub fn max_height(mut self, height: impl Into<DefiniteLength>) -> Self {
         self.max_height = Some(height.into());
+        self
+    }
+
+    /// Rows under the body, across the card's whole width, scrolling when
+    /// there are more than fit; the rest of the dialog keeps its size.
+    pub fn list(mut self, rows: impl IntoElement) -> Self {
+        self.list = Some(rows.into_any_element());
+        self
+    }
+
+    /// What closes the dialog's content, such as its buttons: last, below
+    /// the list.
+    pub fn footer(mut self, footer: impl IntoElement) -> Self {
+        self.footer = Some(footer.into_any_element());
         self
     }
 
@@ -273,14 +285,27 @@ impl Modal {
             )
             .children(self.header)
             .child(close_button);
-        // As tall as what it holds, shrinking (and scrolling, if it may)
-        // only when the card reaches its greatest height. `flex_1` would
-        // size it from nothing, and its content would spill out of the card.
-        let mut body = v_flex().id(part(&self.id, "body")).flex_auto().min_h_0();
+        // Each part is as tall as what it holds; when the card reaches its
+        // greatest height, the list shrinks and scrolls (or, without one,
+        // the body, if it may). `flex_1` would size them from nothing,
+        // and the content would spill out of a card sized by it.
+        let list = self
+            .list
+            .map(|rows| div().id(part(&self.id, "list")).flex_auto().min_h_0().overflow_y_scroll().child(rows));
+        let mut body = v_flex().id(part(&self.id, "body"));
+        body = match &list {
+            Some(_) => body.flex_none(),
+            None => body.flex_auto().min_h_0(),
+        };
         if self.scroll {
             body = body.overflow_y_scroll();
         }
-        let body = body.children(self.children).refine_style(&self.style);
+        let followed = list.is_some() || self.footer.is_some();
+        let body = body.pb(if followed { px(12.) } else { px(16.) }).children(self.children).refine_style(&self.style);
+        let footer = self
+            .footer
+            .map(|footer| div().flex_none().px_4().pb_4().when(list.is_some(), |footer| footer.pt_3()).child(footer));
+        let list_ends = list.is_some() && footer.is_none();
         let card = v_flex()
             .id(part(&self.id, "card"))
             .w(self.width)
@@ -291,7 +316,11 @@ impl Modal {
             // Presses on the card stay on it, away from the dimmed area.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(header)
-            .child(body);
+            .child(body)
+            .children(list)
+            .children(footer)
+            // Rows that end the card stop short of its rounded corners.
+            .when(list_ends, |card| card.pb_2());
         div()
             .id(part(&self.id, "backdrop"))
             .absolute()

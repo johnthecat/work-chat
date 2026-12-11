@@ -456,7 +456,7 @@ fn about(child: &SpaceChild) -> String {
 /// A stable element id part for a room.
 fn hash(id: &OwnedRoomId) -> usize {
     use std::hash::{Hash as _, Hasher as _};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = std::hash::DefaultHasher::new();
     id.hash(&mut hasher);
     hasher.finish() as usize
 }

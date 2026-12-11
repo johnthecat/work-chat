@@ -64,5 +64,8 @@ jobs:
       # Formatting is the same everywhere; Windows checkouts can have CRLF.
       - if: runner.os == 'Linux'
         run: cargo fmt --check
-      - run: cargo clippy --locked --profile ci --all-targets ${{ matrix.features }} -- -D warnings
+      # Any warning, rustc's or Clippy's, fails the build.
+      - run: cargo clippy --locked --profile ci --all-targets ${{ matrix.features }}
+        env:
+          CARGO_BUILD_WARNINGS: deny
       - run: cargo test --locked --profile ci ${{ matrix.features }}

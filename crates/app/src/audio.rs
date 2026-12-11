@@ -141,7 +141,7 @@ mod imp {
             mReserved: 0,
         };
         // SAFETY: the description outlives the call, which copies it.
-        unsafe { AVAudioFormat::initWithStreamDescription(AVAudioFormat::alloc(), NonNull::from(&mut desc)) }
+        unsafe { AVAudioFormat::initWithStreamDescription(AVAudioFormat::alloc(), NonNull::from_mut(&mut desc)) }
             .context("the Opus format is not available")
     }
 
@@ -205,7 +205,7 @@ mod imp {
                     &*block as *const _ as *mut _,
                 );
                 if status == AVAudioConverterOutputStatus::Error {
-                    return Err(anyhow!("encoding failed: {}", error.as_deref().map(describe).unwrap_or_default()));
+                    return Err(anyhow!("encoding failed: {}", error.as_deref().map_or_default(describe)));
                 }
                 let data = out.data().as_ptr().cast::<u8>();
                 let descriptions = out.packetDescriptions();
@@ -243,7 +243,7 @@ mod imp {
                     status.write(AVAudioConverterInputStatus::EndOfStream);
                     return std::ptr::null_mut();
                 };
-                next.set(next.get() + 1);
+                next.update(|v| v + 1);
                 let buffer = AVAudioCompressedBuffer::initWithFormat_packetCapacity_maximumPacketSize(
                     AVAudioCompressedBuffer::alloc(),
                     &opus,
@@ -282,7 +282,7 @@ mod imp {
                     &*block as *const _ as *mut _,
                 );
                 if status == AVAudioConverterOutputStatus::Error {
-                    return Err(anyhow!("decoding failed: {}", error.as_deref().map(describe).unwrap_or_default()));
+                    return Err(anyhow!("decoding failed: {}", error.as_deref().map_or_default(describe)));
                 }
                 let frames = out.frameLength() as usize;
                 let data = out.floatChannelData();
@@ -399,7 +399,7 @@ mod imp {
         /// Stop and hand over what was recorded, and its sample rate.
         pub fn finish(self) -> (Vec<f32>, f64) {
             self.stop();
-            let samples = self.samples.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
+            let samples = self.samples.lock().map_or_default(|mut s| std::mem::take(&mut *s));
             (samples, self.rate)
         }
 
@@ -495,9 +495,9 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     fn tone(rate: f64, seconds: f64) -> Vec<f32> {
-        (0..(rate * seconds) as usize)
-            .map(|i| (i as f64 * 440.0 * std::f64::consts::TAU / rate).sin() as f32 * 0.5)
-            .collect()
+        Vec::from_fn((rate * seconds) as usize, |i| {
+            (i as f64 * 440.0 * std::f64::consts::TAU / rate).sin() as f32 * 0.5
+        })
     }
 
     #[cfg(target_os = "macos")]

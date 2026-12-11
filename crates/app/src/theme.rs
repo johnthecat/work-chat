@@ -185,7 +185,7 @@ impl Palette<Color> {
 
 #[cfg(test)]
 fn leak(text: String) -> &'static str {
-    Box::leak(text.into_boxed_str())
+    text.leak()
 }
 
 /// The avatar colours (`avatar/bg/*` and `avatar/fg/*`),

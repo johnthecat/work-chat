@@ -43,6 +43,7 @@ use work_chat_core::{
     timeline::{EventBody, EventEntry, ItemId, MediaItem, Mention, RoomTimeline, TimelineEntry, Upload},
 };
 
+use super::swipe::{Moved, Swipe, Toward};
 use super::{
     avatar::avatar,
     message,
@@ -188,21 +189,27 @@ struct ThreadList {
     _task: Option<Task<()>>,
 }
 
-/// A two-finger swipe to the left on a message, to reply to it, as in
-/// Telegram. Trackpad gestures only: a mouse wheel never swipes.
-struct Swipe {
-    target: Target,
-    /// How far the fingers have travelled since the gesture began.
-    dx: f32,
-    dy: f32,
-    /// Decided after a few pixels: sideways (a swipe) or not (a scroll).
-    sideways: Option<bool>,
-    /// Far enough that letting go replies.
-    armed: bool,
+/// Whether the homeserver offers a call server (see
+/// [`Session::calls_available`]); without one the call button would only
+/// lead to a call that can't connect. Unknown, and so no, until it answers.
+#[derive(Default)]
+pub struct CallsAvailable(pub bool);
+
+impl gpui::Global for CallsAvailable {}
+
+impl CallsAvailable {
+    fn now(cx: &gpui::App) -> bool {
+        cx.try_global::<Self>().is_some_and(|calls| calls.0)
+    }
 }
 
-/// How far the travel must go before the gesture counts as sideways or not.
-const SWIPE_DECIDE: f32 = 8.;
+/// A two-finger swipe to the left on a message, to reply to it, as in
+/// Telegram.
+struct ReplySwipe {
+    target: Target,
+    gesture: Swipe,
+}
+
 /// How far a message must be pulled for letting go to reply.
 pub const SWIPE_REPLY: f32 = 64.;
 /// How far the message shows moved for `travel` pixels of pull: with the
@@ -218,21 +225,6 @@ pub fn swipe_id(target: &Target) -> String {
     match &target.thread {
         Some(root) => format!("{root}/{}", target.event.key),
         None => target.event.key.clone(),
-    }
-}
-
-/// A light tap from the trackpad as a swipe crosses the reply distance.
-pub fn swipe_tick() {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2_app_kit::{
-            NSHapticFeedbackManager, NSHapticFeedbackPattern, NSHapticFeedbackPerformanceTime,
-            NSHapticFeedbackPerformer as _,
-        };
-        NSHapticFeedbackManager::defaultPerformer().performFeedbackPattern_performanceTime(
-            NSHapticFeedbackPattern::Alignment,
-            NSHapticFeedbackPerformanceTime::Now,
-        );
     }
 }
 
@@ -335,7 +327,7 @@ pub struct ChatView {
     /// is no click.
     header_press: Option<Point<Pixels>>,
     /// A swipe to reply in progress.
-    swipe: Option<Swipe>,
+    swipe: Option<ReplySwipe>,
     /// Set when a message in a thread took a gesture's start, so that the
     /// root's row around it, which sees the same event next, leaves it.
     swipe_nested: bool,
@@ -349,9 +341,6 @@ pub struct ChatView {
     message_menu: Option<MessageMenu>,
     /// The header has a back button: the chat list doesn't fit beside it.
     back: bool,
-    /// Whether the homeserver offers a call server; without one the call
-    /// button would only lead to a call that can't connect.
-    calls: bool,
     /// A press closed the message menu: until its release the timeline
     /// takes no clicks, so the release doesn't open a link under the menu.
     menu_press: bool,
@@ -425,8 +414,10 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&live_shares, |_, _, cx| cx.notify()).detach();
-        let presence_task = room.is_direct.then(|| Self::watch_presence(session.clone(), room.id.clone(), cx));
+        let presence_task =
+            room.direct_target.clone().map(|partner| Self::watch_presence(session.clone(), partner, cx));
         cx.observe(&crate::playback::Playback::global(cx), |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<CallsAvailable>(|_, cx| cx.notify()).detach();
         cx.observe(&crate::link_previews::LinkPreviews::global(cx), |_, _, cx| cx.notify()).detach();
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         // Re-render on scroll, to notice when the top is reached.
@@ -529,7 +520,7 @@ impl ChatView {
             anyhow::Ok((Arc::new(timeline), items, feed))
         });
         let task = cx.spawn(async move |this, cx| {
-            let (timeline, items, mut feed) = match open.await.and_then(|r| r) {
+            let (timeline, items, mut feed) = match open.await.flatten() {
                 Ok(opened) => opened,
                 Err(error) => {
                     this.update(cx, |this, cx| {
@@ -612,7 +603,6 @@ impl ChatView {
             expanded_notices: HashSet::new(),
             message_menu: None,
             back: false,
-            calls: false,
             menu_press: false,
             composer,
             composer_empty: true,
@@ -842,7 +832,7 @@ impl ChatView {
         self.paginating = true;
         let task = runtime::spawn(cx, async move { timeline.paginate_backwards(PAGE).await });
         cx.spawn(async move |this, cx| {
-            let result = task.await.and_then(|r| r);
+            let result = task.await.flatten();
             // Give the list a frame to lay out the new rows before checking again.
             cx.background_executor().timer(Duration::from_millis(100)).await;
             this.update(cx, |this, cx| {
@@ -1146,15 +1136,13 @@ impl ChatView {
         Some(
             v_flex()
                 .id("thread-list")
-                .absolute()
-                .top_2()
-                .right_2()
                 .w(px(380.))
                 .max_h(px(520.))
                 .map(theme::card)
                 .occlude()
                 .child(
                     h_flex()
+                        .flex_none()
                         .px_4()
                         .py_2()
                         .border_b_1()
@@ -1171,7 +1159,7 @@ impl ChatView {
                 .child(
                     v_flex()
                         .id("thread-list-rows")
-                        .flex_1()
+                        .flex_auto()
                         .min_h_0()
                         .overflow_y_scroll()
                         .p_1()
@@ -1233,7 +1221,7 @@ impl ChatView {
         });
         let key = root.clone();
         let task = cx.spawn(async move |this, cx| {
-            let (thread, items, mut feed) = match open.await.and_then(|r| r) {
+            let (thread, items, mut feed) = match open.await.flatten() {
                 Ok(opened) => opened,
                 Err(error) => {
                     this.update(cx, |this, cx| {
@@ -1563,7 +1551,7 @@ impl ChatView {
             }) else {
                 return;
             };
-            let hits = task.await.and_then(|r| r).unwrap_or_else(|error| {
+            let hits = task.await.flatten().unwrap_or_else(|error| {
                 tracing::warn!("search in chat failed: {error:#}");
                 Vec::new()
             });
@@ -1687,9 +1675,6 @@ impl ChatView {
         Some(
             v_flex()
                 .id("jump-to-date")
-                .absolute()
-                .top_2()
-                .right_2()
                 .p_3()
                 .gap_2()
                 .map(theme::card)
@@ -1973,13 +1958,8 @@ impl ChatView {
                 }
                 self.swipe_nested = nested;
                 let event = &target.event;
-                self.swipe = (event.can_reply && event.event_id.is_some()).then(|| Swipe {
-                    target: target.clone(),
-                    dx: 0.,
-                    dy: 0.,
-                    sideways: None,
-                    armed: false,
-                });
+                self.swipe = (event.can_reply && event.event_id.is_some())
+                    .then(|| ReplySwipe { target: target.clone(), gesture: Swipe::new(Toward::Left, SWIPE_REPLY) });
                 false
             }
             TouchPhase::Moved => {
@@ -1989,27 +1969,16 @@ impl ChatView {
                 let Some(swipe) = self.swipe.as_mut().filter(|swipe| swipe_id(&swipe.target) == id) else {
                     return false;
                 };
-                swipe.dx += f32::from(delta.x);
-                swipe.dy += f32::from(delta.y);
-                if swipe.sideways.is_none() && swipe.dx.abs().max(swipe.dy.abs()) >= SWIPE_DECIDE {
-                    // Leftwards and mostly sideways; anything else scrolls.
-                    swipe.sideways = Some(swipe.dx < 0. && swipe.dx.abs() > swipe.dy.abs() * 1.5);
-                }
-                match swipe.sideways {
-                    Some(true) => {
-                        let armed = -swipe.dx >= SWIPE_REPLY;
-                        if armed && !swipe.armed {
-                            swipe_tick();
-                        }
-                        swipe.armed = armed;
+                match swipe.gesture.moved(delta) {
+                    Moved::Swiping => {
                         cx.notify();
                         true
                     }
-                    Some(false) => {
+                    Moved::NotSwipe => {
                         self.swipe = None;
                         false
                     }
-                    None => false,
+                    Moved::Undecided => false,
                 }
             }
             // The end arrives through [`Self::swipe_end_listener`]: the
@@ -2028,12 +1997,12 @@ impl ChatView {
         let Some(swipe) = self.swipe.take() else {
             return;
         };
-        if swipe.sideways != Some(true) {
+        if !swipe.gesture.is_sideways() {
             return;
         }
         self.swipe_count += 1;
-        self.swipe_back = Some((swipe_id(&swipe.target), swipe_shown(-swipe.dx), self.swipe_count));
-        if swipe.armed && phase == TouchPhase::Ended {
+        self.swipe_back = Some((swipe_id(&swipe.target), swipe_shown(swipe.gesture.pull()), self.swipe_count));
+        if swipe.gesture.armed() && phase == TouchPhase::Ended {
             self.message_action(MessageAction::Reply, swipe.target, window, cx);
         }
         cx.notify();
@@ -2185,27 +2154,13 @@ impl ChatView {
 
     /// Whether the other person of a direct chat is around, asked now and
     /// then while the chat is open; stops with it.
-    fn watch_presence(session: Session, room_id: OwnedRoomId, cx: &mut Context<Self>) -> Task<()> {
+    fn watch_presence(session: Session, partner: OwnedUserId, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             // Asked now and then while the chat is open; dropped with it.
-            let mut partner = None;
             loop {
-                let (session, room_id, known) = (session.clone(), room_id.clone(), partner.clone());
-                let lookup = cx.update(|cx| {
-                    runtime::spawn(cx, async move {
-                        let partner = match known {
-                            Some(user) => Some(user),
-                            None => session.direct_partner(&room_id).await,
-                        };
-                        let presence = match &partner {
-                            Some(user) => session.presence(user).await,
-                            None => None,
-                        };
-                        (partner, presence)
-                    })
-                });
-                let Ok((found, presence)) = lookup.await else { break };
-                partner = found;
+                let (session, partner) = (session.clone(), partner.clone());
+                let lookup = cx.update(|cx| runtime::spawn(cx, async move { session.presence(&partner).await }));
+                let Ok(presence) = lookup.await else { break };
                 if this
                     .update(cx, |this, cx| {
                         if this.presence != presence {
@@ -2217,7 +2172,7 @@ impl ChatView {
                 {
                     break;
                 }
-                cx.background_executor().timer(Duration::from_secs(60)).await;
+                cx.background_executor().timer(Duration::from_mins(1)).await;
             }
         })
     }
@@ -2229,18 +2184,11 @@ impl ChatView {
         if room == self.room {
             return;
         }
-        if room.is_direct && self._presence_task.is_none() {
-            self._presence_task = Some(Self::watch_presence(self.session.clone(), room.id.clone(), cx));
+        if let Some(partner) = room.direct_target.clone().filter(|_| self._presence_task.is_none()) {
+            self._presence_task = Some(Self::watch_presence(self.session.clone(), partner, cx));
         }
         self.room = room;
         cx.notify();
-    }
-
-    pub fn set_calls(&mut self, calls: bool, cx: &mut Context<Self>) {
-        if self.calls != calls {
-            self.calls = calls;
-            cx.notify();
-        }
     }
 
     pub fn set_back(&mut self, back: bool, cx: &mut Context<Self>) {
@@ -2576,7 +2524,7 @@ impl ChatView {
     ) {
         let task = runtime::spawn(cx, future);
         cx.spawn_in(window, async move |_, cx| {
-            if let Err(error) = task.await.and_then(|r| r) {
+            if let Err(error) = task.await.flatten() {
                 cx.update(|window, cx| {
                     window.push_notification(Notification::error(format!("{error:#}")), cx);
                 })
@@ -3192,14 +3140,10 @@ impl ChatView {
             .border_color(theme::divider())
             .cursor_pointer()
             .when(self.back, |this| {
-                this.pl_2().child(
-                    Button::new("chat-back").ghost().icon(Icon::new(Lucide::ChevronLeft)).tooltip("Back").on_click(
-                        cx.listener(|_, _, _, cx| {
-                            cx.stop_propagation();
-                            cx.emit(ChatEvent::Back);
-                        }),
-                    ),
-                )
+                this.pl_2().child(super::layout::back_button("chat-back").on_click(cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(ChatEvent::Back);
+                })))
             })
             .child(avatar(self.room.id.as_str(), &self.room.name, self.room.avatar.as_ref(), px(40.), cx))
             .child(
@@ -3239,7 +3183,7 @@ impl ChatView {
                     }),
             )
             .child(div().flex_1())
-            .when(self.calls && !self.room.is_space, |this| {
+            .when(CallsAvailable::now(cx) && !self.room.is_space, |this| {
                 this.child(Button::new("start-call").ghost().icon(Icon::new(Lucide::Phone)).tooltip("Call").on_click(
                     cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -3345,30 +3289,29 @@ impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.maybe_paginate(cx);
 
-        let context = Rc::new(RowContext {
-            items: self.items.clone(),
-            threads: self
-                .threads
-                .iter()
-                .map(|(root, state)| (root.clone(), (state.items.clone(), state.loading)))
-                .collect(),
-            is_direct: self.room.is_direct,
-            highlight: self.highlight.clone(),
-            seen_upto: self
-                .items
-                .iter()
-                .rposition(|item| item.as_event().is_some_and(|event| !event.seen_by.is_empty())),
-            notice_runs: message::notice_runs(&self.items),
-            expanded_notices: self.expanded_notices.clone(),
-            swipe: message::SwipeState {
-                dragging: self
-                    .swipe
-                    .as_ref()
-                    .filter(|swipe| swipe.sideways == Some(true))
-                    .map(|swipe| (swipe_id(&swipe.target), swipe_shown(-swipe.dx), swipe.armed)),
-                back: self.swipe_back.clone(),
-            },
-        });
+        let context =
+            Rc::new(RowContext {
+                items: self.items.clone(),
+                threads: self
+                    .threads
+                    .iter()
+                    .map(|(root, state)| (root.clone(), (state.items.clone(), state.loading)))
+                    .collect(),
+                is_direct: self.room.is_direct,
+                highlight: self.highlight.clone(),
+                seen_upto: self
+                    .items
+                    .iter()
+                    .rposition(|item| item.as_event().is_some_and(|event| !event.seen_by.is_empty())),
+                notice_runs: message::notice_runs(&self.items),
+                expanded_notices: self.expanded_notices.clone(),
+                swipe: message::SwipeState {
+                    dragging: self.swipe.as_ref().filter(|swipe| swipe.gesture.is_sideways()).map(|swipe| {
+                        (swipe_id(&swipe.target), swipe_shown(swipe.gesture.pull()), swipe.gesture.armed())
+                    }),
+                    back: self.swipe_back.clone(),
+                },
+            });
         let view = cx.entity().downgrade();
         let timeline = MessageScroller::new("timeline", self.scroller.clone(), move |ix, window, cx| {
             message::render_row(&context, ix, view.clone(), window, cx)
@@ -3422,14 +3365,13 @@ impl Render for ChatView {
                     .relative()
                     .child(self.swipe_end_listener(cx))
                     .child(body)
-                    .children(
-                        self.thread_list_panel(cx)
-                            .map(|panel| motion::fade_in("thread-list", motion::QUICK, div().child(panel))),
-                    )
-                    .children(
-                        self.calendar_panel(cx)
-                            .map(|panel| motion::fade_in("calendar", motion::QUICK, div().child(panel))),
-                    )
+                    // Over the timeline's top right corner.
+                    .children(self.thread_list_panel(cx).map(|panel| {
+                        motion::fade_in("thread-list", motion::QUICK, div().absolute().top_2().right_2().child(panel))
+                    }))
+                    .children(self.calendar_panel(cx).map(|panel| {
+                        motion::fade_in("calendar", motion::QUICK, div().absolute().top_2().right_2().child(panel))
+                    }))
                     .children(self.sticky_date())
                     .children(self.jump_to_latest(cx))
                     // Below the date, when both show.

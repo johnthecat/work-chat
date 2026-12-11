@@ -195,7 +195,7 @@ mod platform {
         content.setTitle(&NSString::from_str(&notification.title));
         content.setBody(&NSString::from_str(&notification.body));
         content.setSound(Some(&UNNotificationSound::defaultSound()));
-        let room = notification.room.as_ref().map(|room| room.to_string()).unwrap_or_default();
+        let room = notification.room.as_ref().map_or_default(|room| room.to_string());
         content.setThreadIdentifier(&NSString::from_str(&room));
         let id = format!("work-chat-{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
         let request =
@@ -322,7 +322,7 @@ mod platform {
 
     #[cfg(target_os = "linux")]
     pub fn clear_all() {
-        let ids = SHOWN.lock().map(|mut shown| std::mem::take(&mut *shown)).unwrap_or_default();
+        let ids = SHOWN.lock().map_or_default(|mut shown| std::mem::take(&mut *shown));
         close(ids.into_iter().map(|(_, id)| id).collect());
     }
 

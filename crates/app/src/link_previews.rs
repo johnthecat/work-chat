@@ -62,7 +62,7 @@ impl LinkPreviews {
         let task = runtime::spawn(cx, async move { session.link_preview(&key).await });
         let key = url.to_owned();
         cx.spawn(async move |this, cx| {
-            let state = match task.await.and_then(|r| r) {
+            let state = match task.await.flatten() {
                 Ok(Some(preview)) => PreviewState::Ready(preview),
                 Ok(None) => PreviewState::None,
                 Err(error) => {

@@ -54,23 +54,18 @@ pub fn slide_in<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, ele
     })
 }
 
-/// Slide across `width`, in to `left`, or (`out`) out past the right
-/// edge: a column pushed on or taken off, over the one under it. It starts
-/// `from` that share of the width away from `left`: 1 is the right edge, 0
-/// its place. Only for absolutely placed elements.
-pub fn slide_across<E: IntoElement + Styled + 'static>(
-    id: impl Into<ElementId>,
-    element: E,
-    left: Pixels,
-    width: Pixels,
-    from: f32,
-    out: bool,
-) -> AnimationElement<E> {
-    let to = if out { 1. } else { 0. };
-    element.with_animation(id, eased(PUSH), move |element, delta| {
-        let away = from + (to - from) * delta;
-        element.left(left + width * away)
-    })
+/// How far from its place a column pushed on or taken off a narrow window
+/// is, `elapsed` into its slide across `width`: from `from` pixels in
+/// to its place, or (`out`) out past the right edge.
+///
+/// The caller places the column itself, rather than wrapping it in an
+/// animation element: state such as a running fade or a scroll bar's is
+/// kept by an element's place among the elements with ids, so a column
+/// coming out of a wrapper would start all of it over.
+pub fn slide_across(elapsed: Duration, width: Pixels, from: f32, out: bool) -> f32 {
+    let to = if out { f32::from(width) } else { 0. };
+    let delta = ease_out_quint()((elapsed.as_secs_f32() / PUSH.as_secs_f32()).min(1.));
+    from + (to - from) * delta
 }
 
 /// A slow, endless breathing of opacity: something is going on (recording,

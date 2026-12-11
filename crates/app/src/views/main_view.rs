@@ -11,7 +11,7 @@ use gpui::{
     Styled as _, Task, TouchPhase, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
-    Disableable as _, Icon,
+    Disableable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -26,13 +26,14 @@ use work_chat_core::{
     verification::Verification,
 };
 
+use super::swipe::{Moved, Swipe, Toward};
 use super::{
-    chat::{ChatEvent, ChatView},
+    chat::{CallsAvailable, ChatEvent, ChatView},
     chat_list::{ChatList, ChatListEvent, Folder},
     devices::{DevicesDialog, DevicesEvent},
     edit_dialog::{EditDialog, EditEvent, Field},
     forward::{ForwardDialog, ForwardEvent},
-    layout::{self, ListMode},
+    layout::{self, Columns, ListMode},
     leave_space::{LeaveSpaceDialog, LeaveSpaceEvent},
     live_share::{LiveShareFailed, LiveShares},
     modal::{self, Modal},
@@ -92,28 +93,14 @@ struct Slide {
     view: AnyView,
     depth: Depth,
     out: bool,
-    /// Where it starts, as a share of the width away from its place: a
-    /// column let go of mid-swipe goes on from where the fingers left it.
+    /// How far from its place it starts, in pixels: a column let go of
+    /// mid-swipe goes on from where the fingers left it.
     from: f32,
     /// Which slide: a newer one replaces it, and its timer.
     id: usize,
+    start: Instant,
 }
 
-/// A two-finger swipe to the right over a column pushed onto a narrow
-/// window, taking it off as on a phone: the column follows the fingers,
-/// showing the one under it. Trackpad gestures only.
-struct BackSwipe {
-    /// How far the fingers have travelled since the gesture began.
-    dx: f32,
-    dy: f32,
-    /// Decided after a few pixels: sideways to the right (a swipe) or not.
-    sideways: Option<bool>,
-    /// Far enough that letting go goes back.
-    armed: bool,
-}
-
-/// How far the travel must go before the gesture counts as sideways or not.
-const BACK_DECIDE: f32 = 8.;
 /// How far a column must be pulled for letting go to take it off.
 const BACK_DISTANCE: f32 = 120.;
 
@@ -166,18 +153,15 @@ pub struct MainView {
     /// Hides the notice; a newer notice replaces it, and so its timer.
     notice_timer: Option<Task<()>>,
     signing_out: bool,
-    /// Whether calls can work here (see [`Session::calls_available`]):
-    /// unknown until the homeserver answers, and the call button hides
-    /// until then.
-    calls_available: bool,
     /// The one column shown as of the last frame, when only one fits: a
     /// change to a deeper or shallower one slides.
     single: Option<(Depth, AnyView)>,
     slide: Option<Slide>,
     slides: usize,
-    back_swipe: Option<BackSwipe>,
-    /// The width the columns had in the last frame.
-    columns_width: f32,
+    /// A two-finger swipe to the right over a column pushed onto a narrow
+    /// window, taking it off as on a phone: the column follows the
+    /// fingers, showing the one under it.
+    back_swipe: Option<Swipe>,
     /// Set when a swipe takes a column off: where its slide out starts.
     release_from: Option<f32>,
     _tasks: Vec<Task<()>>,
@@ -262,10 +246,7 @@ impl MainView {
                 let session = session.clone();
                 async move { Ok(session.calls_available().await) }
             },
-            |this, available, cx| {
-                this.calls_available = available.ok().flatten().unwrap_or(true);
-                cx.notify();
-            },
+            |_, available, cx| cx.set_global(CallsAvailable(available.ok().flatten().unwrap_or(true))),
         );
 
         let calls_task = cx.spawn_in(window, async move |this, cx| {
@@ -326,12 +307,10 @@ impl MainView {
             notice: None,
             notice_timer: None,
             signing_out: false,
-            calls_available: false,
             single: None,
             slide: None,
             slides: 0,
             back_swipe: None,
-            columns_width: 1.,
             release_from: None,
             _tasks: vec![
                 recovery_task,
@@ -462,7 +441,7 @@ impl MainView {
                 // The open chat shows the room as the list now has it.
                 if let Some(chat) = &this.chat {
                     let id = chat.read(cx).room.id.clone();
-                    if let Some(room) = list.read(cx).room(&id).cloned() {
+                    if let Some(room) = list.read(cx).known_room(&id).cloned() {
                         chat.update(cx, |chat, cx| chat.set_room(room, cx));
                     }
                 }
@@ -699,8 +678,7 @@ impl MainView {
                         let done = match target {
                             EditTarget::ExportKeys(path) => {
                                 anyhow::ensure!(values[0] == values[1], "the passphrases differ");
-                                let name =
-                                    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                let name = path.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
                                 session.export_room_keys(path, &values[0]).await?;
                                 return Ok(Some(format!("Keys exported to {name}")));
                             }
@@ -760,16 +738,12 @@ impl MainView {
 
     /// Notes the one column a narrow window shows; a deeper one slides in
     /// over the last, a shallower one is shown under the last sliding out.
-    fn track_single(&mut self, columns: &layout::Columns, cx: &mut Context<Self>) {
+    fn track_single(&mut self, columns: Columns, width: f32, cx: &mut Context<Self>) {
         let pane = || self.chat.clone().map(AnyView::from).or_else(|| self.preview.clone().map(AnyView::from));
         let single = match columns {
-            layout::Columns { profile_fills: true, .. } => self.profile.clone().map(|view| (Depth::Info, view.into())),
-            layout::Columns { list: ListMode::Hidden, pane: true, .. } if self.profile.is_none() => {
-                pane().map(|view| (Depth::Chat, view))
-            }
-            layout::Columns { list: ListMode::Fill, pane: false, .. } if self.profile.is_none() => {
-                Some((Depth::List, self.chat_list.clone().into()))
-            }
+            Columns::Info => self.profile.clone().map(|view| (Depth::Info, view.into())),
+            Columns::Chat if self.profile.is_none() => pane().map(|view| (Depth::Chat, view)),
+            Columns::List if self.profile.is_none() => Some((Depth::List, self.chat_list.clone().into())),
             _ => None,
         };
         let slide = match (&self.single, &single) {
@@ -782,7 +756,7 @@ impl MainView {
         let Some((view, depth, out)) = slide else { return };
         let from = match out {
             true => release_from.unwrap_or(0.),
-            false => 1.,
+            false => width,
         };
         self.start_slide(view, depth, out, from, cx);
     }
@@ -790,7 +764,7 @@ impl MainView {
     fn start_slide(&mut self, view: AnyView, depth: Depth, out: bool, from: f32, cx: &mut Context<Self>) {
         self.slides += 1;
         let id = self.slides;
-        self.slide = Some(Slide { view, depth, out, from, id });
+        self.slide = Some(Slide { view, depth, out, from, id, start: Instant::now() });
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(motion::PUSH).await;
             this.update(cx, |this, cx| {
@@ -831,12 +805,8 @@ impl MainView {
         match event.touch_phase {
             TouchPhase::Started => {
                 // Not while a column is still sliding.
-                self.back_swipe = (self.can_go_back() && self.slide.is_none()).then_some(BackSwipe {
-                    dx: 0.,
-                    dy: 0.,
-                    sideways: None,
-                    armed: false,
-                });
+                self.back_swipe =
+                    (self.can_go_back() && self.slide.is_none()).then(|| Swipe::new(Toward::Right, BACK_DISTANCE));
                 false
             }
             TouchPhase::Moved => {
@@ -845,27 +815,16 @@ impl MainView {
                 let Some(swipe) = self.back_swipe.as_mut() else {
                     return false;
                 };
-                swipe.dx += f32::from(delta.x);
-                swipe.dy += f32::from(delta.y);
-                if swipe.sideways.is_none() && swipe.dx.abs().max(swipe.dy.abs()) >= BACK_DECIDE {
-                    // Rightwards and mostly sideways; anything else scrolls.
-                    swipe.sideways = Some(swipe.dx > 0. && swipe.dx > swipe.dy.abs() * 1.5);
-                }
-                match swipe.sideways {
-                    Some(true) => {
-                        let armed = swipe.dx >= BACK_DISTANCE;
-                        if armed && !swipe.armed {
-                            super::chat::swipe_tick();
-                        }
-                        swipe.armed = armed;
+                match swipe.moved(delta) {
+                    Moved::Swiping => {
                         cx.notify();
                         true
                     }
-                    Some(false) => {
+                    Moved::NotSwipe => {
                         self.back_swipe = None;
                         false
                     }
-                    None => false,
+                    Moved::Undecided => false,
                 }
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
@@ -879,11 +838,11 @@ impl MainView {
     /// eases back into place.
     fn back_swipe_release(&mut self, phase: TouchPhase, cx: &mut Context<Self>) {
         let Some(swipe) = self.back_swipe.take() else { return };
-        if swipe.sideways != Some(true) {
+        if !swipe.is_sideways() {
             return;
         }
-        let from = (swipe.dx.max(0.) / self.columns_width).min(1.);
-        if swipe.armed && phase == TouchPhase::Ended {
+        let from = swipe.pull();
+        if swipe.armed() && phase == TouchPhase::Ended {
             self.release_from = Some(from);
             self.go_back(cx);
         } else if let Some((depth, view)) = self.single.clone() {
@@ -1090,7 +1049,7 @@ impl MainView {
         let task = chat.update(cx, |chat, cx| chat.forward(event_id, thread, room.id.clone(), cx));
         let name = room.name.clone();
         cx.spawn(async move |this, cx| {
-            let result = task.await.and_then(|r| r);
+            let result = task.await.flatten();
             this.update(cx, |this, cx| match result {
                 Ok(()) => this.show_notice(format!("Forwarded to {name}"), cx),
                 Err(error) => this.show_notice(format!("Could not forward: {error:#}"), cx),
@@ -1192,7 +1151,7 @@ impl MainView {
             }) else {
                 return;
             };
-            let result = task.await.and_then(|r| r);
+            let result = task.await.flatten();
             this.update(cx, |this, cx| match result {
                 Ok(()) => {
                     this.show_notice("Photo changed".to_owned(), cx);
@@ -1346,7 +1305,7 @@ impl MainView {
         let session = self.session.clone();
         let task = runtime::spawn(cx, async move { session.logout().await });
         cx.spawn(async move |this, cx| {
-            let notice = task.await.and_then(|r| r).err().map(|error| {
+            let notice = task.await.flatten().err().map(|error| {
                 tracing::error!("sign-out did not finish cleanly: {error:#}");
                 format!("Signed out, but some local data could not be deleted: {error:#}")
             });
@@ -1695,30 +1654,25 @@ impl Render for MainView {
         // where that would.
         let viewport = window.viewport_size().width;
         let width = viewport - px(super::rail::WIDTH);
-        self.columns_width = f32::from(width).max(1.);
         let list_width = f32::from(self.chat_list.read(cx).column_width(viewport));
         let chat_open = self.chat.is_some() || self.preview.is_some();
         let fit = |chat, profile| layout::columns(f32::from(width), list_width, chat, profile);
         let columns = fit(chat_open, self.profile.is_some());
-        let list_hidden = columns.list == ListMode::Hidden;
+        let list_hidden = columns.list_mode() == ListMode::Hidden;
         if let Some(chat) = &self.chat {
-            let calls = self.calls_available;
-            chat.update(cx, |chat, cx| {
-                chat.set_back(list_hidden, cx);
-                chat.set_calls(calls, cx);
-            });
+            chat.update(cx, |chat, cx| chat.set_back(list_hidden, cx));
         }
         if let Some(profile) = &self.profile {
-            profile.update(cx, |profile, cx| profile.set_fills(columns.profile_fills, cx));
+            profile.update(cx, |profile, cx| profile.set_fills(columns == Columns::Info, cx));
         }
-        self.track_single(&columns, cx);
+        self.track_single(columns, f32::from(width), cx);
         // A column the fingers pull aside, and how far.
         let pulled = self
             .back_swipe
             .as_ref()
-            .filter(|swipe| swipe.sideways == Some(true))
+            .filter(|swipe| swipe.is_sideways())
             .zip(self.single.clone())
-            .map(|(swipe, (depth, view))| (depth, view, swipe.dx.clamp(0., f32::from(width))));
+            .map(|(swipe, (depth, view))| (depth, view, swipe.pull().min(f32::from(width))));
         // While a column slides in (or is pulled aside), the one under it
         // shows as without it.
         let sliding_in = match &pulled {
@@ -1731,34 +1685,24 @@ impl Render for MainView {
             _ => columns,
         };
         let profile = self.profile.clone().filter(|_| sliding_in != Some(Depth::Info));
-        self.chat_list.update(cx, |list, cx| list.set_mode(columns.list, cx));
+        self.chat_list.update(cx, |list, cx| list.set_mode(columns.list_mode(), cx));
         let column =
             |view: AnyView| div().absolute().top_0().bottom_0().w(width).flex().bg(theme::chat_bg()).child(view);
         let left = px(super::rail::WIDTH);
         let slide = match (pulled, &self.slide) {
             (Some((_, view, dx)), _) => Some(column(view).left(left + px(dx)).into_any_element()),
-            (None, Some(slide)) => Some(
-                motion::slide_across(
-                    ("column-slide", slide.id),
-                    column(slide.view.clone()),
-                    left,
-                    width,
-                    slide.from,
-                    slide.out,
-                )
-                .into_any_element(),
-            ),
+            (None, Some(slide)) => {
+                window.request_animation_frame();
+                let away = motion::slide_across(slide.start.elapsed(), width, slide.from, slide.out);
+                Some(column(slide.view.clone()).left(left + px(away)).into_any_element())
+            }
             (None, None) => None,
         };
         let back_listener = (self.can_go_back() || self.back_swipe.is_some()).then(|| self.back_swipe_listener(cx));
         // A preview has no header of its own to go back from.
         let preview_back = (list_hidden && self.chat.is_none() && self.preview.is_some()).then(|| {
             div().absolute().top_2().left_2().child(
-                Button::new("preview-back")
-                    .ghost()
-                    .icon(Icon::new(Lucide::ChevronLeft))
-                    .tooltip("Back")
-                    .on_click(cx.listener(|this, _, _, cx| this.back_to_list(cx))),
+                layout::back_button("preview-back").on_click(cx.listener(|this, _, _, cx| this.back_to_list(cx))),
             )
         });
         let chat = match (&self.chat, &self.preview, home) {
@@ -1780,7 +1724,7 @@ impl Render for MainView {
 
         // Over the chat, or over everything when the chat doesn't show.
         let (pane_banner, top_banner) = match self.recovery_banner(cx) {
-            banner if columns.pane => (banner, None),
+            banner if columns.pane() => (banner, None),
             banner => (None, banner),
         };
         let viewer = self.viewer.clone();
@@ -1815,7 +1759,7 @@ impl Render for MainView {
                         .min_h_0()
                         .w_full()
                         .child(self.chat_list.clone())
-                        .when(columns.pane, |this| {
+                        .when(columns.pane(), |this| {
                             this.child(
                                 v_flex()
                                     .relative()
@@ -1837,7 +1781,7 @@ impl Render for MainView {
                             )
                         })
                         .when_some(profile, |this, profile| {
-                            if columns.profile_fills {
+                            if columns == Columns::Info {
                                 this.child(div().flex_1().min_w_0().h_full().flex().child(profile))
                             } else {
                                 this.child(motion::slide_in("profile-panel", div().h_full().flex_none().child(profile)))

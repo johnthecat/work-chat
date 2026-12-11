@@ -346,13 +346,12 @@ pub enum Presence {
     LastSeen(u64),
 }
 
-impl Session {
-    /// The other person in a direct chat.
-    pub async fn direct_partner(&self, room_id: &RoomId) -> Option<OwnedUserId> {
-        let room = self.client().get_room(room_id)?;
-        room.direct_targets().into_iter().find_map(|target| target.as_user_id().map(ToOwned::to_owned))
-    }
+/// The other person in a direct chat.
+pub(crate) fn direct_partner(room: &matrix_sdk::Room) -> Option<OwnedUserId> {
+    room.direct_targets().into_iter().find_map(|target| target.as_user_id().map(ToOwned::to_owned))
+}
 
+impl Session {
     /// Someone's presence; `None` when the server doesn't share it (many
     /// turn it off, and then report everyone as plainly offline).
     pub async fn presence(&self, user_id: &UserId) -> Option<Presence> {

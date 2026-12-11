@@ -131,8 +131,7 @@ fn mark_downloaded(path: &Path) {
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::ffi::OsStrExt as _;
-        let secs =
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or_default(|d| d.as_secs());
         let value = format!("0081;{secs:x};Work Chat;");
         let (Ok(path), Ok(name)) =
             (std::ffi::CString::new(path.as_os_str().as_bytes()), std::ffi::CString::new("com.apple.quarantine"))

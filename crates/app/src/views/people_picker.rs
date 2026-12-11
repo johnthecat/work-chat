@@ -89,10 +89,8 @@ impl PeoplePicker {
         cx.subscribe_in(&query, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => this.search(cx),
             InputEvent::PressEnter { .. } => {
-                let shown = if this.searched.is_empty() { &this.recent } else { &this.results };
-                if let Some(person) =
-                    shown.iter().find(|p| !this.selected.iter().any(|s| s.user_id == p.user_id)).cloned()
-                {
+                let first = this.candidates().next().cloned();
+                if let Some(person) = first {
                     this.toggle(person, window, cx);
                 }
             }
@@ -114,6 +112,17 @@ impl PeoplePicker {
             focused: false,
             _search: None,
         }
+    }
+
+    /// Whom the list offers: the recent people until a search starts,
+    /// then those it found; never anyone already picked.
+    fn candidates(&self) -> impl Iterator<Item = &Person> {
+        let shown = if self.searched.is_empty() { &self.recent } else { &self.results };
+        shown.iter().filter(|person| !self.is_picked(&person.user_id))
+    }
+
+    fn is_picked(&self, user_id: &OwnedUserId) -> bool {
+        self.selected.iter().any(|p| &p.user_id == user_id)
     }
 
     fn title(&self) -> String {
@@ -147,7 +156,7 @@ impl PeoplePicker {
             else {
                 return;
             };
-            let people = task.await.and_then(|r| r);
+            let people = task.await.flatten();
             this.update(cx, |this, cx| {
                 this.loading = false;
                 match people {
@@ -201,7 +210,7 @@ impl PeoplePicker {
                 session.direct_chat_with(&user_id).await.map(PickerEvent::Open)
             }),
             PickerMode::Group => {
-                let name = self.name.as_ref().map(|name| name.read(cx).value().to_string()).unwrap_or_default();
+                let name = self.name.as_ref().map_or_default(|name| name.read(cx).value().to_string());
                 runtime::spawn(cx, async move { session.create_group(&name, people).await.map(PickerEvent::Open) })
             }
             PickerMode::Invite { room_id, .. } => runtime::spawn(cx, async move {
@@ -209,7 +218,7 @@ impl PeoplePicker {
             }),
         };
         cx.spawn(async move |this, cx| {
-            let result = task.await.and_then(|r| r);
+            let result = task.await.flatten();
             this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {
@@ -293,24 +302,13 @@ impl Render for PeoplePicker {
             .enumerate()
             .map(|(ix, person)| self.person_row(("picked", ix), person, true, cx).into_any_element())
             .collect();
-        let results: Vec<_> = self
-            .results
-            .iter()
-            .filter(|person| !self.selected.iter().any(|p| p.user_id == person.user_id))
+        let offered: Vec<_> = self
+            .candidates()
             .enumerate()
-            .map(|(ix, person)| self.person_row(("result", ix), person, false, cx).into_any_element())
+            .map(|(ix, person)| self.person_row(("person", ix), person, false, cx).into_any_element())
             .collect();
-        let nothing = results.is_empty() && !self.loading && !self.searched.is_empty();
-        let recent: Vec<_> = if self.searched.is_empty() {
-            self.recent
-                .iter()
-                .filter(|person| !self.selected.iter().any(|p| p.user_id == person.user_id))
-                .enumerate()
-                .map(|(ix, person)| self.person_row(("recent", ix), person, false, cx).into_any_element())
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let recent = self.searched.is_empty() && !offered.is_empty();
+        let nothing = offered.is_empty() && !self.loading && !self.searched.is_empty();
         let confirm_label = match self.mode {
             PickerMode::Message => None,
             PickerMode::Group => Some("Create"),
@@ -320,40 +318,32 @@ impl Render for PeoplePicker {
             .title(self.title())
             .width(px(440.))
             .height(px(600.))
-            .when(confirm_label.is_none(), |this| this.pb_2())
             .when(matches!(self.mode, PickerMode::Group), |this| {
                 this.child(
                     div()
-                        .flex_none()
                         .text_caption()
                         .text_color(theme::text_muted())
                         .child("Groups are private and end-to-end encrypted."),
                 )
             })
-            .children(self.name.as_ref().map(|name| Input::new(name).flex_none()))
-            .child(Input::new(&self.query).flex_none())
-            .child(
+            .children(self.name.as_ref().map(Input::new))
+            .child(Input::new(&self.query))
+            .list(
                 v_flex()
-                    .id("picker-people")
-                    .flex_auto()
-                    .min_h(px(120.))
-                    // Edge to edge, out of the dialog's side padding.
-                    .mx(px(-16.))
-                    .overflow_y_scroll()
                     .children(picked)
-                    .when(!recent.is_empty(), |this| this.child(section("Recent")).children(recent))
-                    .children(results)
+                    .when(recent, |this| this.child(section("Recent")))
+                    .children(offered)
                     .when(self.loading, |this| this.child(h_flex().justify_center().py_3().child(Spinner::new())))
                     .when(nothing, |this| {
                         this.child(div().p_4().text_small().text_color(theme::text_muted()).child("Nobody found"))
                     }),
             )
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().flex_none().text_caption().text_color(theme::danger()).child(error))
+                this.child(div().text_caption().text_color(theme::danger()).child(error))
             })
             .when_some(confirm_label, |this, label| {
-                this.child(
-                    h_flex().flex_none().justify_end().child(
+                this.footer(
+                    h_flex().justify_end().child(
                         Button::new("picker-confirm")
                             .primary()
                             .label(label)

@@ -22,7 +22,7 @@ use work_chat_core::{
     links::Permalink,
     media::MediaSize,
     timeline::{
-        EventBody, EventEntry, MediaItem, ReplyPreview, SendState, TextKind, ThreadSummary, TimelineEntry,
+        EventBody, EventEntry, MediaItem, ReplyPreview, SendState, Shield, TextKind, ThreadSummary, TimelineEntry,
         Undecryptable,
     },
 };
@@ -70,15 +70,15 @@ pub fn render_row(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let content = row_content(context, ix, view, window, cx);
-    let gap = row_kind(context, ix).map_or(0., |kind| {
+    let kind = row_kind(context, ix);
+    let gap = kind.map_or(0., |kind| {
         let above = (0..ix).rev().find_map(|i| row_kind(context, i));
         gap_between(above, kind)
     });
     div()
         .pt(px(gap))
         .when(ix + 1 == context.items.len(), |this| this.pb(px(BOTTOM_GAP)))
-        .child(content)
+        .children(kind.map(|_| row_content(context, ix, view, window, cx)))
         .into_any_element()
 }
 
@@ -148,13 +148,6 @@ fn row_content(
     };
     match item {
         TimelineEntry::DateDivider { timestamp } => pill(format::day(*timestamp)).into_any_element(),
-        // Nothing to read below the marker but notices (renames, joins):
-        // no divider.
-        TimelineEntry::ReadMarker
-            if !items.iter().skip(ix + 1).any(|item| item.as_event().is_some_and(|event| !event.is_service())) =>
-        {
-            div().into_any_element()
-        }
         TimelineEntry::ReadMarker => h_flex()
             .py_1()
             .justify_center()
@@ -242,7 +235,7 @@ fn runs_of(foldable: &[bool]) -> Vec<Option<NoticeRun>> {
 }
 
 /// A row of a run of room changes: folded, the first row stands for the
-/// whole run and the rest take no space.
+/// whole run (and the rest take no space, see [`row_kind`]).
 fn notice_in_run(
     context: &RowContext,
     ix: usize,
@@ -257,7 +250,7 @@ fn notice_in_run(
     let expanded = context.expanded_notices.contains(&key);
     let rows = run.start..run.start + run.len;
     if ix != run.start {
-        return if expanded { notice(text.to_owned()).into_any_element() } else { div().into_any_element() };
+        return notice(text.to_owned()).into_any_element();
     }
     let toggle = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
         let (key, rows) = (key.clone(), rows.clone());
@@ -267,7 +260,7 @@ fn notice_in_run(
     if expanded {
         return v_flex()
             .child(
-                h_flex().w_full().justify_center().pb(px(NOTICE_GAP)).child(
+                centred(
                     h_flex()
                         .id(id)
                         .gap_1()
@@ -280,54 +273,47 @@ fn notice_in_run(
                         .on_click(toggle)
                         .child(format!("Hide {} room changes", run.len))
                         .child(Icon::new(Lucide::ChevronUp).size(px(14.))),
-                ),
+                )
+                .pb(px(NOTICE_GAP)),
             )
             .child(notice(text.to_owned()))
             .into_any_element();
     }
-    h_flex()
-        .w_full()
-        .justify_center()
-        .child(
-            h_flex()
-                .id(id)
-                .max_w(relative(0.8))
-                .gap_2()
-                .px_3()
-                .py(px(2.))
-                .rounded_xl()
-                .cursor_pointer()
-                .hover(|this| this.bg(theme::hover()))
-                .text_small()
-                .text_color(theme::text_muted())
-                .on_click(toggle)
-                .child(div().min_w_0().truncate().child(text.to_owned()))
-                .child(div().flex_none().text_color(theme::link()).child(format!("+{} more", run.len - 1)))
-                .child(Icon::new(Lucide::ChevronDown).size(px(14.)).text_color(theme::link())),
-        )
-        .into_any_element()
+    centred(
+        notice_line(h_flex().id(id))
+            .gap_2()
+            .rounded_xl()
+            .cursor_pointer()
+            .hover(|this| this.bg(theme::hover()))
+            .on_click(toggle)
+            .child(div().min_w_0().truncate().child(text.to_owned()))
+            .child(div().flex_none().text_color(theme::link()).child(format!("+{} more", run.len - 1)))
+            .child(Icon::new(Lucide::ChevronDown).size(px(14.)).text_color(theme::link())),
+    )
+    .into_any_element()
 }
 
 /// A room change, e.g. "Alice changed the topic": a quiet centred line in
 /// the secondary colour, without a pill, so it stays out of the way of the
 /// conversation.
 fn notice(text: String) -> impl IntoElement {
-    h_flex().w_full().justify_center().child(
-        div()
-            .max_w(relative(0.8))
-            .px_3()
-            .py(px(2.))
-            .text_small()
-            .text_center()
-            .text_color(theme::text_muted())
-            .child(text),
-    )
+    centred(notice_line(div()).text_center().child(text))
+}
+
+/// The look of a room change's line.
+fn notice_line<E: gpui::Styled>(element: E) -> E {
+    element.max_w(relative(0.8)).px_3().py(px(2.)).text_small().text_color(theme::text_muted())
+}
+
+/// Across the timeline, in its middle.
+fn centred(child: impl IntoElement) -> gpui::Div {
+    h_flex().w_full().justify_center().child(child)
 }
 
 /// A date or the start of the conversation: a pill, which a sticky date
 /// also is, so it reads over the messages scrolling under it.
 fn pill(text: String) -> impl IntoElement {
-    h_flex().w_full().justify_center().child(
+    centred(
         div()
             .max_w(relative(0.8))
             .px_3()
@@ -1063,42 +1049,33 @@ fn send_icon(event: &EventEntry, seen: bool) -> Option<Lucide> {
 /// How wide [`meta`] draws, so a message's text can leave that much room
 /// at its end.
 fn meta_width(event: &EventEntry, seen: bool, cx: &App) -> Pixels {
-    use gpui_component::ActiveTheme as _;
     let failed = event.is_own && event.send_state == SendState::Failed;
     let texts = [
-        shield_text(event),
+        event.shield.filter(|shield| shield.red).map(shield_text),
         event.edited.then(|| "edited".to_owned()),
         Some(format::time(event.timestamp)),
         failed.then(|| NOT_SENT.to_owned()),
     ];
+    let texts: Vec<_> = texts.into_iter().flatten().collect();
+    let icons =
+        usize::from(event.shield.is_some_and(|shield| !shield.red)) + usize::from(send_icon(event, seen).is_some());
+    let width = texts.iter().fold(px(0.), |sum, text| sum + text_width(text, theme::font::CAPTION, cx));
+    let parts = texts.len() + icons;
+    width + px(META_ICON) * icons as f32 + px(META_GAP) * (parts - 1) as f32 + px(META_SPACE)
+}
+
+/// How wide `text` is in the interface font at `size`. A glyph the font
+/// lacks (the warning sign) counts as a square.
+fn text_width(text: &str, size: Pixels, cx: &App) -> Pixels {
+    use gpui_component::ActiveTheme as _;
     let text_system = cx.text_system();
     let font = text_system.resolve_font(&gpui::font(cx.theme().font_family.clone()));
-    let size = theme::font::CAPTION;
-    // A glyph the font lacks (the warning sign) counts as a square.
-    let text_width = |text: &str| {
-        text.chars()
-            .fold(px(0.), |sum, ch| sum + text_system.advance(font, size, ch).map_or(size, |advance| advance.width))
-    };
-    let mut parts = 0;
-    let mut width = px(0.);
-    for text in texts.iter().flatten() {
-        parts += 1;
-        width += text_width(text);
-    }
-    if event.shield.is_some_and(|shield| !shield.red) {
-        parts += 1;
-        width += px(META_ICON);
-    }
-    if send_icon(event, seen).is_some() {
-        parts += 1;
-        width += px(META_ICON);
-    }
-    width + px(META_GAP) * (parts - 1) as f32 + px(META_SPACE)
+    text.chars().fold(px(0.), |sum, ch| sum + text_system.advance(font, size, ch).map_or(size, |advance| advance.width))
 }
 
 /// The words of a red trust warning; a grey one is only an icon.
-fn shield_text(event: &EventEntry) -> Option<String> {
-    event.shield.filter(|shield| shield.red).map(|shield| format!("\u{26a0} {}", shield.reason))
+fn shield_text(shield: Shield) -> String {
+    format!("\u{26a0} {}", shield.reason)
 }
 
 /// Why a message can't be fully trusted: a real problem in red words
@@ -1106,12 +1083,11 @@ fn shield_text(event: &EventEntry) -> Option<String> {
 /// shield. Either explains itself on hover.
 fn shield_label(event: &EventEntry) -> Option<impl IntoElement + use<>> {
     let shield = event.shield?;
-    let tooltip = format!("{}. {}", shield.reason, shield.detail);
-    let label = div()
-        .id(SharedString::from(format!("shield-{}", event.key)))
-        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx));
+    let label = div().id(SharedString::from(format!("shield-{}", event.key))).tooltip(move |window, cx| {
+        gpui_component::tooltip::Tooltip::new(format!("{}. {}", shield.reason, shield.detail)).build(window, cx)
+    });
     Some(if shield.red {
-        label.text_color(theme::danger()).child(shield_text(event)?)
+        label.text_color(theme::danger()).child(shield_text(shield))
     } else {
         let color = if event.is_own { theme::text_muted_out() } else { theme::text_muted() };
         label.flex().child(Icon::new(Lucide::ShieldQuestionMark).size(px(META_ICON)).text_color(color))
@@ -1387,8 +1363,7 @@ fn live_location(live: &work_chat_core::timeline::LiveLocation) -> AnyElement {
                 .child(div().text_caption().text_color(theme::text_muted()).child(status))
                 .child(match coords {
                     Some((lat, lon)) => {
-                        let updated =
-                            live.updated.map(|ts| format!(" \u{b7} {}", format::time(ts))).unwrap_or_default();
+                        let updated = live.updated.map_or_default(|ts| format!(" \u{b7} {}", format::time(ts)));
                         map_link(format!("live-map-{lat}-{lon}").into(), lat, lon, updated).into_any_element()
                     }
                     None => div()
@@ -1424,7 +1399,7 @@ fn text(
     let id = SharedString::from(format!("text-{key}"));
     // Links whose text says something other than where they go: these
     // show the real address before opening.
-    let hidden: Arc<[String]> = html.map(hidden_links).unwrap_or_default().into();
+    let hidden: Arc<[String]> = html.map_or_default(hidden_links).into();
     let html = match html {
         Some(html) => spoilers(&linkify_html(trim_html_end(html)), key, revealed),
         None => linkify(body.trim_end()),
@@ -1480,16 +1455,8 @@ fn text(
 /// larger than it lays it out, smearing whatever its texture sits beside
 /// across the bubble.
 fn meta_room_spaces(width: Pixels, cx: &App) -> usize {
-    use gpui_component::ActiveTheme as _;
-    let text_system = cx.text_system();
-    let font = text_system.resolve_font(&gpui::font(cx.theme().font_family.clone()));
-    let space = text_system
-        .advance(font, theme::font::BODY, NO_BREAK_SPACE)
-        .map(|advance| advance.width)
-        .ok()
-        .filter(|space| *space > px(0.))
-        .unwrap_or(px(4.));
-    (width / space).ceil() as usize
+    let space = text_width(&NO_BREAK_SPACE.to_string(), theme::font::BODY, cx);
+    (width / space.max(px(1.))).ceil() as usize
 }
 
 const NO_BREAK_SPACE: char = '\u{a0}';
@@ -2147,14 +2114,12 @@ fn resample_bars(waveform: &[f32], bars: usize) -> Vec<f32> {
     if waveform.is_empty() {
         return vec![0.15; bars];
     }
-    (0..bars)
-        .map(|ix| {
-            let start = ix * waveform.len() / bars;
-            let end = ((ix + 1) * waveform.len() / bars).max(start + 1).min(waveform.len());
-            let slice = &waveform[start.min(waveform.len() - 1)..end];
-            slice.iter().copied().fold(0.0f32, f32::max).clamp(0.0, 1.0)
-        })
-        .collect()
+    Vec::from_fn(bars, |ix| {
+        let start = ix * waveform.len() / bars;
+        let end = ((ix + 1) * waveform.len() / bars).max(start + 1).min(waveform.len());
+        let slice = &waveform[start.min(waveform.len() - 1)..end];
+        slice.iter().copied().fold(0.0f32, f32::max).clamp(0.0, 1.0)
+    })
 }
 
 fn file(key: &str, item: &MediaItem, view: WeakEntity<ChatView>) -> AnyElement {

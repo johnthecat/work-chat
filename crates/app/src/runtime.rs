@@ -54,7 +54,7 @@ pub fn run<T: 'static, R: Send + 'static>(
 ) -> Task<()> {
     let task = spawn(cx, future);
     cx.spawn(async move |this, cx| {
-        let result = task.await.and_then(|result| result);
+        let result = task.await.flatten();
         this.update(cx, |this, cx| then(this, result, cx)).ok();
     })
 }

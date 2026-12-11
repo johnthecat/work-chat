@@ -3,8 +3,7 @@
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
-    px,
+    ParentElement as _, Render, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _, Icon, Sizable as _,
@@ -161,9 +160,8 @@ impl DevicesDialog {
         h_flex()
             .id(("device", ix))
             .gap_3()
-            .px_2()
+            .px_4()
             .py_2()
-            .rounded_lg()
             .child(Icon::new(Lucide::Monitor).size(px(22.)).text_color(theme::text_muted()))
             .child(
                 v_flex()
@@ -276,7 +274,6 @@ impl Render for DevicesDialog {
             .height(px(620.))
             .child(
                 div()
-                    .flex_none()
                     .text_small()
                     .text_color(theme::text_muted())
                     .child("Everywhere your account is signed in. Sign out any session you don\u{2019}t recognise."),
@@ -284,7 +281,6 @@ impl Render for DevicesDialog {
             .when(unverified > 0, |this| {
                 this.child(
                     h_flex()
-                        .flex_none()
                         .gap_2()
                         .text_small()
                         .text_color(theme::danger())
@@ -296,23 +292,19 @@ impl Render for DevicesDialog {
                         }),
                 )
             })
-            .children(step.map(|step| div().flex_none().child(step)))
+            .children(step)
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().flex_none().text_small().text_color(theme::danger()).child(error))
+                this.child(div().text_small().text_color(theme::danger()).child(error))
             })
-            .child(
+            .list(
                 v_flex()
-                    .id("devices-list")
-                    .flex_auto()
-                    .min_h(px(120.))
-                    .overflow_y_scroll()
                     .when(self.loading && self.devices.is_none(), |this| {
                         this.child(h_flex().justify_center().p_4().child(Spinner::new()))
                     })
                     .children(rows),
             )
-            .child(
-                h_flex().flex_none().justify_end().child(
+            .footer(
+                h_flex().justify_end().child(
                     Button::new("devices-close")
                         .ghost()
                         .label("Close")

@@ -70,7 +70,7 @@ pub fn open(session: Session, room_id: OwnedRoomId, room_name: String, intent: C
     let prepare = runtime::spawn(cx, prepare(session, room_id.clone(), intent));
     let room = room_id.clone();
     let start = cx.spawn(async move |cx| {
-        let prepared = prepare.await.and_then(|r| r);
+        let prepared = prepare.await.flatten();
         cx.update(|cx| match prepared {
             Ok((bundle, widget)) => attach(&room, bundle, widget, &container, &status, events_tx, cx),
             Err(error) => {

@@ -895,17 +895,13 @@ fn event_body(content: &TimelineItemContent, sender_name: &str, own: &OwnedUserI
                         .map(|d| d.as_secs()),
                 };
                 if audio.voice.is_some() {
-                    let waveform = audio
-                        .audio
-                        .as_ref()
-                        .map(|a| {
-                            a.waveform
-                                .iter()
-                                .map(|v| f32::from(u16::try_from(u64::from(v.get())).unwrap_or(u16::MAX)) / 1024.0)
-                                .map(|v| v.clamp(0.0, 1.0))
-                                .collect()
-                        })
-                        .unwrap_or_default();
+                    let waveform = audio.audio.as_ref().map_or_default(|a| {
+                        a.waveform
+                            .iter()
+                            .map(|v| f32::from(u16::try_from(u64::from(v.get())).unwrap_or(u16::MAX)) / 1024.0)
+                            .map(|v| v.clamp(0.0, 1.0))
+                            .collect()
+                    });
                     EventBody::Voice { item, waveform }
                 } else {
                     EventBody::Audio(item)
@@ -1086,30 +1082,17 @@ pub(crate) fn notice_summary(content: &TimelineItemContent, sender: &str, own: &
     service_text(content, sender, Some(own)).map(|text| text.trim().to_owned())
 }
 
-/// Someone as a sentence names them: "You" when it is `own`.
-struct Who {
-    subject: String,
-    object: String,
-    possessive: String,
-}
-
-impl Who {
-    fn of(user_id: &UserId, name: String, own: Option<&UserId>) -> Self {
-        if own == Some(user_id) {
-            Self { subject: "You".to_owned(), object: "you".to_owned(), possessive: "your".to_owned() }
-        } else {
-            Self { possessive: format!("{name}'s"), subject: name.clone(), object: name }
-        }
-    }
-}
-
 /// `own`, when given, is named "You" (and the caller passes "You" as the
 /// sender of the user's own events).
 fn service_text(content: &TimelineItemContent, sender: &str, own: Option<&UserId>) -> Option<String> {
     let text = match content {
         TimelineItemContent::MembershipChange(change) => {
             let name = change.display_name().unwrap_or_else(|| short_id(change.user_id()));
-            let Who { subject: target, object: them, possessive: their } = Who::of(change.user_id(), name, own);
+            // As the subject, as the object, and whose.
+            let (target, them, their) = match own == Some(change.user_id()) {
+                true => ("You".to_owned(), "you".to_owned(), "your".to_owned()),
+                false => (name.clone(), name.clone(), format!("{name}'s")),
+            };
             match change.change()? {
                 MembershipChange::Joined | MembershipChange::InvitationAccepted => format!("{target} joined"),
                 MembershipChange::Left => format!("{target} left"),
@@ -1131,29 +1114,22 @@ fn service_text(content: &TimelineItemContent, sender: &str, own: Option<&UserId
                 }
             }
         }
-        TimelineItemContent::ProfileChange(change) if own == Some(change.user_id()) => {
-            if let Some(names) = change.displayname_change() {
-                match &names.new {
-                    Some(new) => format!("You are now known as {new}"),
-                    None => "You removed your display name".to_owned(),
-                }
-            } else if change.avatar_url_change().is_some_and(|avatar| avatar.new.is_none()) {
-                "You removed your photo".to_owned()
-            } else {
-                "You changed your photo".to_owned()
-            }
-        }
         TimelineItemContent::ProfileChange(change) => {
-            let name = short_id(change.user_id());
+            let is_own = own == Some(change.user_id());
+            let (who, their) = match is_own {
+                true => ("You".to_owned(), "your"),
+                false => (short_id(change.user_id()), "their"),
+            };
             if let Some(names) = change.displayname_change() {
                 match &names.new {
-                    Some(new) => format!("{} is now known as {new}", names.old.clone().unwrap_or(name)),
-                    None => format!("{name} removed their display name"),
+                    Some(new) if is_own => format!("You are now known as {new}"),
+                    Some(new) => format!("{} is now known as {new}", names.old.clone().unwrap_or(who)),
+                    None => format!("{who} removed {their} display name"),
                 }
             } else if change.avatar_url_change().is_some_and(|avatar| avatar.new.is_none()) {
-                format!("{name} removed their photo")
+                format!("{who} removed {their} photo")
             } else {
-                format!("{name} changed their photo")
+                format!("{who} changed {their} photo")
             }
         }
         TimelineItemContent::OtherState(state) => state_text(state.content(), sender),

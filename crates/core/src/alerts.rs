@@ -46,7 +46,7 @@ pub enum AlertKind {
 
 /// Events older than this when they arrive are catch-up after being offline,
 /// not something happening now.
-const MAX_AGE: Duration = Duration::from_secs(120);
+const MAX_AGE: Duration = Duration::from_mins(2);
 
 pub(crate) fn channel() -> tokio::sync::broadcast::Sender<Alert> {
     tokio::sync::broadcast::channel(64).0

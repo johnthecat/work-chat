@@ -18,9 +18,9 @@ use crate::{
 const TICK: Duration = Duration::from_secs(5);
 /// Send the position at least this often, even when it hasn't changed, so
 /// others can tell the share is alive.
-const RESEND: Duration = Duration::from_secs(60);
+const RESEND: Duration = Duration::from_mins(1);
 /// How long macOS may take to answer the permission question.
-const ACCESS_WAIT: Duration = Duration::from_secs(120);
+const ACCESS_WAIT: Duration = Duration::from_mins(2);
 
 /// A share ended without the user stopping it.
 pub struct LiveShareFailed(pub String);
@@ -116,7 +116,7 @@ impl LiveShares {
         let session = self.session.clone();
         let task = runtime::spawn(cx, async move { session.stop_live_location(&room_id).await });
         cx.spawn(async move |this, cx| {
-            if let Err(error) = task.await.and_then(|r| r) {
+            if let Err(error) = task.await.flatten() {
                 this.update(cx, |_, cx| cx.emit(LiveShareFailed(format!("{error:#}")))).ok();
             }
         })

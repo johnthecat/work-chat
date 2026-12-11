@@ -131,7 +131,7 @@ impl<T: Send + 'static> QrPanel<T> {
         self.checking = true;
         let task = runtime::spawn(cx, async move { sender.send(code).await });
         self._send = Some(cx.spawn(async move |this, cx| {
-            if let Err(error) = task.await.and_then(|r| r) {
+            if let Err(error) = task.await.flatten() {
                 this.update(cx, |this, cx| {
                     this.checking = false;
                     this.error = Some(format!("{error:#}").into());

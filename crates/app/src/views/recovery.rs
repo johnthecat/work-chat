@@ -125,7 +125,7 @@ impl RecoveryDialog {
 
     fn await_key(&mut self, task: Task<anyhow::Result<anyhow::Result<String>>>, cx: &mut Context<Self>) {
         self._task = Some(cx.spawn(async move |this, cx| {
-            let result = task.await.and_then(|r| r);
+            let result = task.await.flatten();
             this.update(cx, |this, cx| {
                 match result {
                     Ok(key) => this.stage = Stage::Key(key.into()),

@@ -392,7 +392,7 @@ pub(crate) fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()>
     use std::io::Write as _;
     // A fresh name per write, so two writes of the same file at once
     // can't interleave in one temporary file.
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
     let tmp = path.with_file_name(format!(".{name}.{}.tmp", random_string(8)));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);

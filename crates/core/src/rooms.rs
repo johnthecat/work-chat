@@ -25,6 +25,7 @@ use matrix_sdk_ui::{
 use crate::{
     Feed, Session,
     media::Media,
+    people::direct_partner,
     timeline::{content_summary, notice_summary},
 };
 
@@ -62,14 +63,21 @@ pub struct RoomEntry {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LastMessage {
-    /// `None` when the message is ours.
-    pub sender_name: Option<String>,
+    pub from: Sender,
     pub text: String,
     /// Milliseconds since the Unix epoch.
     pub timestamp: u64,
-    /// A room event (a join, a rename): `text` is the whole sentence,
-    /// naming whoever did it.
-    pub is_notice: bool,
+}
+
+/// Whose a chat's latest message is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sender {
+    Own,
+    /// Someone else, by name.
+    Other(String),
+    /// A room event (a join, a rename, an invitation): the text is the
+    /// whole sentence, naming whoever did it.
+    Event,
 }
 
 /// A top-level space, shown as a folder.
@@ -196,11 +204,7 @@ impl Session {
     pub async fn room_details(&self, room_id: &RoomId) -> Result<RoomDetails> {
         let room = self.room(room_id)?;
         let is_direct = room.is_direct().await.unwrap_or(false);
-        let direct_target = if is_direct {
-            room.direct_targets().into_iter().find_map(|target| target.as_user_id().map(ToOwned::to_owned))
-        } else {
-            None
-        };
+        let direct_target = if is_direct { direct_partner(&room) } else { None };
         use matrix_sdk::ruma::events::StateEventType;
         let own = room.get_member_no_sync(&self.user_id()).await.ok().flatten();
         Ok(RoomDetails {
@@ -403,28 +407,19 @@ async fn room_entry(room: &Room) -> RoomEntry {
     let last_message = match room.latest_event().await {
         LatestEventValue::Remote { timestamp, is_own, profile, sender, content } => {
             let who = if is_own { "You".to_owned() } else { profile_name(&profile, &sender) };
-            Some(match notice_summary(&content, &who, room.own_user_id()) {
-                Some(text) => LastMessage { sender_name: None, text, timestamp: timestamp.0.into(), is_notice: true },
-                None => LastMessage {
-                    sender_name: (!is_own).then_some(who),
-                    text: content_summary(&content),
-                    timestamp: timestamp.0.into(),
-                    is_notice: false,
-                },
-            })
+            let (from, text) = match notice_summary(&content, &who, room.own_user_id()) {
+                Some(text) => (Sender::Event, text),
+                None if is_own => (Sender::Own, content_summary(&content)),
+                None => (Sender::Other(who), content_summary(&content)),
+            };
+            Some(LastMessage { from, text, timestamp: timestamp.0.into() })
         }
-        LatestEventValue::Local { timestamp, content, .. } => Some(LastMessage {
-            sender_name: None,
-            text: content_summary(&content),
-            timestamp: timestamp.0.into(),
-            is_notice: false,
-        }),
-        LatestEventValue::RemoteInvite { timestamp, .. } => Some(LastMessage {
-            sender_name: None,
-            text: "Invitation".to_owned(),
-            timestamp: timestamp.0.into(),
-            is_notice: true,
-        }),
+        LatestEventValue::Local { timestamp, content, .. } => {
+            Some(LastMessage { from: Sender::Own, text: content_summary(&content), timestamp: timestamp.0.into() })
+        }
+        LatestEventValue::RemoteInvite { timestamp, .. } => {
+            Some(LastMessage { from: Sender::Event, text: "Invitation".to_owned(), timestamp: timestamp.0.into() })
+        }
         LatestEventValue::None => None,
     };
     let is_direct = room.is_direct().await.unwrap_or(false);
@@ -433,11 +428,7 @@ async fn room_entry(room: &Room) -> RoomEntry {
         None if is_direct => direct_chat_avatar(room).await,
         None => None,
     };
-    let direct_target = if is_direct {
-        room.direct_targets().into_iter().find_map(|target| target.as_user_id().map(ToOwned::to_owned))
-    } else {
-        None
-    };
+    let direct_target = if is_direct { direct_partner(room) } else { None };
     RoomEntry {
         id: room.room_id().to_owned(),
         name: display_name(room),

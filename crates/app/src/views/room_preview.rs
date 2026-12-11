@@ -167,7 +167,7 @@ impl RoomPreview {
         self.busy = Some(busy);
         self.error = None;
         cx.spawn(async move |this, cx| {
-            let result = task.await.and_then(|r| r);
+            let result = task.await.flatten();
             this.update(cx, |this, cx| {
                 this.busy = None;
                 if let Err(error) = result {

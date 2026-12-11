@@ -11,6 +11,13 @@ pub const PANE_MIN: f32 = 420.;
 /// The info panel's width beside the chat.
 pub const PROFILE_WIDTH: f32 = 340.;
 
+/// The button that takes a column off a narrow window, back to the one
+/// under it.
+pub fn back_button(id: &'static str) -> gpui_component::button::Button {
+    use gpui_component::button::{Button, ButtonVariants as _};
+    Button::new(id).ghost().icon(gpui_component::Icon::new(gpui_kit_assets::IconName::ChevronLeft)).tooltip("Back")
+}
+
 /// How the chat list shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListMode {
@@ -22,87 +29,87 @@ pub enum ListMode {
     Hidden,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct Columns {
-    pub list: ListMode,
+/// What the main view shows, besides the info panel when it is open and
+/// doesn't fill the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Columns {
+    /// The list as a column, the chat (or its placeholder) beside it.
+    Split,
+    /// The chat alone, the list behind a back button.
+    Chat,
+    /// The list, filling the window.
+    List,
+    /// The info panel, filling the window.
+    Info,
+}
+
+impl Columns {
+    pub fn list_mode(self) -> ListMode {
+        match self {
+            Self::Split => ListMode::Column,
+            Self::List => ListMode::Fill,
+            Self::Chat | Self::Info => ListMode::Hidden,
+        }
+    }
+
     /// The chat shows (or, with none open, its placeholder).
-    pub pane: bool,
-    /// The info panel takes all the room, in place of the chat.
-    pub profile_fills: bool,
+    pub fn pane(self) -> bool {
+        matches!(self, Self::Split | Self::Chat)
+    }
 }
 
 /// The columns for `width` (right of the rail) and a list `list` wide.
 /// `chat` is whether a chat (or a room's preview) is open, `profile`
 /// whether the info panel is.
 pub fn columns(width: f32, list: f32, chat: bool, profile: bool) -> Columns {
-    let beside_list = |rest: f32| rest - list >= PANE_MIN;
-    match (chat, profile) {
-        (true, true) => {
-            let rest = width - PROFILE_WIDTH;
-            if rest < PANE_MIN {
-                Columns { list: ListMode::Hidden, pane: false, profile_fills: true }
-            } else {
-                let list = if beside_list(rest) { ListMode::Column } else { ListMode::Hidden };
-                Columns { list, pane: true, profile_fills: false }
-            }
-        }
-        // A room's info opened from the list, with no chat open.
-        (false, true) => {
-            let rest = width - PROFILE_WIDTH;
-            if rest < list {
-                Columns { list: ListMode::Hidden, pane: false, profile_fills: true }
-            } else if beside_list(rest) {
-                Columns { list: ListMode::Column, pane: true, profile_fills: false }
-            } else {
-                Columns { list: ListMode::Fill, pane: false, profile_fills: false }
-            }
-        }
-        (true, false) => {
-            let list = if beside_list(width) { ListMode::Column } else { ListMode::Hidden };
-            Columns { list, pane: true, profile_fills: false }
-        }
-        (false, false) => {
-            if beside_list(width) {
-                Columns { list: ListMode::Column, pane: true, profile_fills: false }
-            } else {
-                Columns { list: ListMode::Fill, pane: false, profile_fills: false }
-            }
-        }
+    if profile {
+        // Beside the info, the chat; or, with no chat open, the list.
+        let rest = width - PROFILE_WIDTH;
+        return if rest < if chat { PANE_MIN } else { list } {
+            Columns::Info
+        } else {
+            columns(rest, list, chat, false)
+        };
+    }
+    if width - list >= PANE_MIN {
+        Columns::Split
+    } else if chat {
+        Columns::Chat
+    } else {
+        Columns::List
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Columns, ListMode, columns};
+    use super::{Columns, columns};
 
     const LIST: f32 = 340.;
 
-    fn shown(list: ListMode, pane: bool, profile_fills: bool) -> Columns {
-        Columns { list, pane, profile_fills }
-    }
-
     #[test]
     fn a_wide_window_shows_every_column() {
-        assert_eq!(columns(1400., LIST, true, true), shown(ListMode::Column, true, false));
-        assert_eq!(columns(1400., LIST, true, false), shown(ListMode::Column, true, false));
-        assert_eq!(columns(1400., LIST, false, false), shown(ListMode::Column, true, false));
+        assert_eq!(columns(1400., LIST, true, true), Columns::Split);
+        assert_eq!(columns(1400., LIST, true, false), Columns::Split);
+        assert_eq!(columns(1400., LIST, false, false), Columns::Split);
     }
 
     #[test]
     fn a_narrow_window_shows_the_deepest_column() {
         // No chat: the list takes the window.
-        assert_eq!(columns(600., LIST, false, false), shown(ListMode::Fill, false, false));
+        assert_eq!(columns(600., LIST, false, false), Columns::List);
         // A chat: the chat does, the list behind a back button.
-        assert_eq!(columns(600., LIST, true, false), shown(ListMode::Hidden, true, false));
+        assert_eq!(columns(600., LIST, true, false), Columns::Chat);
         // Its info: the info, the chat behind a back button.
-        assert_eq!(columns(600., LIST, true, true), shown(ListMode::Hidden, false, true));
+        assert_eq!(columns(600., LIST, true, true), Columns::Info);
     }
 
     #[test]
     fn the_list_goes_first_then_the_chat() {
         // Room for the chat and its info, not the list too.
-        assert_eq!(columns(900., LIST, true, true), shown(ListMode::Hidden, true, false));
+        assert_eq!(columns(900., LIST, true, true), Columns::Chat);
         // Room for the list and the info, not a placeholder between them.
-        assert_eq!(columns(900., LIST, false, true), shown(ListMode::Fill, false, false));
+        assert_eq!(columns(900., LIST, false, true), Columns::List);
+        // Room for the list, not the info beside it.
+        assert_eq!(columns(560., LIST, false, true), Columns::Info);
     }
 }

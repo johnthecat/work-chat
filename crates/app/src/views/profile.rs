@@ -300,7 +300,7 @@ impl ProfilePanel {
                 let room_id = room_id.clone();
                 let task = runtime::spawn(cx, async move { session.room_members(&room_id).await });
                 Some(cx.spawn(async move |this, cx| {
-                    let members = match task.await.and_then(|r| r) {
+                    let members = match task.await.flatten() {
                         Ok(members) => members,
                         Err(error) => {
                             tracing::warn!("could not load members: {error:#}");
@@ -340,7 +340,7 @@ impl ProfilePanel {
             }
         });
         let task = cx.spawn(async move |this, cx| {
-            let (loaded, direct_chat) = match task.await.and_then(|r| r) {
+            let (loaded, direct_chat) = match task.await.flatten() {
                 Ok(loaded) => loaded,
                 Err(error) => (Loaded::Failed(format!("{error:#}").into()), None),
             };

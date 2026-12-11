@@ -119,7 +119,7 @@ impl UpdateConfig {
         reqwest::Client::builder()
             .user_agent(format!("work-chat/{}", self.current))
             .connect_timeout(Duration::from_secs(30))
-            .read_timeout(Duration::from_secs(60))
+            .read_timeout(Duration::from_mins(1))
             .https_only(self.feed.scheme() == "https")
             .build()
             .context("starting the update client")
@@ -197,8 +197,7 @@ impl UpdateConfig {
             if let Some(length) = response.content_length() {
                 ensure!(length == asset.size, "the update's size is not what the release says");
             }
-            let mut file =
-                std::fs::OpenOptions::new().write(true).create_new(true).open(&path).context("saving the update")?;
+            let mut file = std::fs::File::create_new(&path).context("saving the update")?;
             let mut received = 0u64;
             progress(0, asset.size);
             while let Some(chunk) = response.chunk().await.context("downloading the update")? {
@@ -227,7 +226,7 @@ impl UpdateConfig {
 /// address.
 fn github_urls(repository: &str) -> Option<(String, String)> {
     let repo = repository.strip_prefix("https://github.com/")?.trim_end_matches('/');
-    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    let repo = repo.trim_suffix(".git");
     let (owner, name) = repo.split_once('/')?;
     let valid = |part: &str| {
         !part.is_empty()
@@ -469,7 +468,7 @@ fn sibling(path: &Path, name: impl FnOnce(&str) -> String) -> PathBuf {
 
 fn writable(folder: &Path) -> bool {
     let probe = folder.join(format!(".work-chat-write-test-{}", std::process::id()));
-    let created = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe).is_ok();
+    let created = std::fs::File::create_new(&probe).is_ok();
     if created {
         let _ = std::fs::remove_file(&probe);
     }
@@ -536,11 +535,8 @@ fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
     let a = CString::new(a.as_os_str().as_bytes())?;
     let b = CString::new(b.as_os_str().as_bytes())?;
     // SAFETY: two valid NUL-terminated paths.
-    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
+    (unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } == 0)
+        .ok_or_else(std::io::Error::last_os_error)
 }
 
 /// The `.app` in a signed archive, unpacked as `into`. Only folders and
@@ -603,7 +599,7 @@ fn unpack_executable(archive: &Path, into: &Path) -> Result<()> {
             _ => false,
         };
         if named && entry.header().entry_type().is_file() {
-            let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(into)?;
+            let mut out = std::fs::File::create_new(into)?;
             std::io::copy(&mut entry, &mut out).context("unpacking the update")?;
             #[cfg(unix)]
             {

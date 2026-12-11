@@ -3,10 +3,10 @@
 //! `WORK_CHAT_UPDATE_KEY` set for the build wins (a fork's own key, tests).
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=WORK_CHAT_UPDATE_KEY");
+    println!("cargo::rerun-if-env-changed=WORK_CHAT_UPDATE_KEY");
     // The folder, not the file: it may not exist yet, and cargo reruns
     // every build for a missing file.
-    println!("cargo:rerun-if-changed=../../packaging/update");
+    println!("cargo::rerun-if-changed=../../packaging/update");
     if std::env::var_os("WORK_CHAT_UPDATE_KEY").is_some() {
         return;
     }
@@ -15,6 +15,6 @@ fn main() {
     if let Some(key) =
         file.lines().map(str::trim).rfind(|line| !line.is_empty() && !line.starts_with("untrusted comment:"))
     {
-        println!("cargo:rustc-env=WORK_CHAT_UPDATE_KEY={key}");
+        println!("cargo::rustc-env=WORK_CHAT_UPDATE_KEY={key}");
     }
 }

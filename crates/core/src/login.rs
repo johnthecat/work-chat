@@ -21,7 +21,7 @@ use crate::{
 };
 
 /// How long to wait for the user to finish signing in in the browser.
-const BROWSER_LOGIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const BROWSER_LOGIN_TIMEOUT: Duration = Duration::from_mins(5);
 
 /// Shown on the homeserver's consent screen as this client's home page.
 const CLIENT_URI: &str = env!("CARGO_PKG_REPOSITORY");

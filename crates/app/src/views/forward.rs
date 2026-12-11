@@ -42,10 +42,8 @@ impl ForwardDialog {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats"));
         cx.subscribe(&filter, |this, _, event: &InputEvent, cx| match event {
             InputEvent::Change => cx.notify(),
-            InputEvent::PressEnter { .. } => {
-                if let Some(room) = this.matching(cx).into_iter().next() {
-                    cx.emit(ForwardEvent::Pick(Box::new(room)));
-                }
+            InputEvent::PressEnter { .. } if let Some(room) = this.matching(cx).into_iter().next() => {
+                cx.emit(ForwardEvent::Pick(Box::new(room)));
             }
             _ => {}
         })
@@ -78,27 +76,21 @@ impl Render for ForwardDialog {
             .when(self.encrypted_only, |this| {
                 this.child(
                     div()
-                        .flex_none()
                         .text_caption()
                         .text_color(theme::text_muted())
                         .child("This chat is encrypted, so only encrypted chats are shown."),
                 )
             })
-            .child(Input::new(&self.filter).flex_none())
-            .child(
+            .child(Input::new(&self.filter))
+            .list(
                 v_flex()
-                    .id("forward-rooms")
-                    .flex_auto()
-                    .min_h(px(120.))
-                    .overflow_y_scroll()
                     .children(rooms.into_iter().take(ROWS_SHOWN).enumerate().map(|(ix, room)| {
                         let pick = room.clone();
                         h_flex()
                             .id(("forward-room", ix))
                             .gap_3()
-                            .px_2()
+                            .px_4()
                             .py_1p5()
-                            .rounded_lg()
                             .cursor_pointer()
                             .hover(|this| this.bg(theme::hover()))
                             .child(avatar(room.id.as_str(), &room.name, room.avatar.as_ref(), px(36.), cx))
@@ -113,8 +105,8 @@ impl Render for ForwardDialog {
                         this.child(div().p_4().text_small().text_color(theme::text_muted()).child("No chats found"))
                     }),
             )
-            .child(
-                h_flex().flex_none().justify_end().child(
+            .footer(
+                h_flex().justify_end().child(
                     Button::new("forward-cancel")
                         .ghost()
                         .label("Cancel")

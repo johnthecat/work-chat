@@ -83,15 +83,13 @@ fn resample(samples: &[f32], from: f64, to: f64) -> Vec<f32> {
     }
     let len = (samples.len() as f64 * to / from).round() as usize;
     let step = from / to;
-    (0..len)
-        .map(|i| {
-            let at = i as f64 * step;
-            let ix = at as usize;
-            let next = samples.get(ix + 1).or(samples.last()).copied().unwrap_or(0.0);
-            let here = samples.get(ix).copied().unwrap_or(next);
-            here + (next - here) * (at - ix as f64) as f32
-        })
-        .collect()
+    Vec::from_fn(len, |i| {
+        let at = i as f64 * step;
+        let ix = at as usize;
+        let next = samples.get(ix + 1).or(samples.last()).copied().unwrap_or(0.0);
+        let here = samples.get(ix).copied().unwrap_or(next);
+        here + (next - here) * (at - ix as f64) as f32
+    })
 }
 
 /// A stream format cpal hands out, read as `f32`.
@@ -190,7 +188,7 @@ impl Recorder {
     /// Stop and hand over what was recorded, and its sample rate.
     pub fn finish(mut self) -> (Vec<f32>, f64) {
         self.stream.take();
-        let samples = self.samples.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
+        let samples = self.samples.lock().map_or_default(|mut s| std::mem::take(&mut *s));
         (samples, self.rate)
     }
 }
@@ -393,9 +391,9 @@ mod tests {
     use super::*;
 
     fn tone(rate: f64, seconds: f64) -> Vec<f32> {
-        (0..(rate * seconds) as usize)
-            .map(|i| (i as f64 * 440.0 * std::f64::consts::TAU / rate).sin() as f32 * 0.5)
-            .collect()
+        Vec::from_fn((rate * seconds) as usize, |i| {
+            (i as f64 * 440.0 * std::f64::consts::TAU / rate).sin() as f32 * 0.5
+        })
     }
 
     #[test]

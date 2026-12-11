@@ -120,7 +120,7 @@ impl Playback {
         cx.notify();
         let fetch = runtime::spawn(cx, async move { session.fetch_media(&media, MediaSize::Original).await });
         cx.spawn(async move |this, cx| {
-            let decoded = match fetch.await.and_then(|r| r) {
+            let decoded = match fetch.await.flatten() {
                 Ok(bytes) => cx.background_executor().spawn(async move { audio::decode(&bytes) }).await,
                 Err(error) => Err(error),
             };

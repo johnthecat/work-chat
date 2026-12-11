@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use gpui::{
-    Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    Context, EventEmitter, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _,
@@ -105,6 +105,7 @@ impl Render for LeaveSpaceDialog {
             let checked = self.picked.contains(&room.id);
             let label = if room.is_space { format!("{} (space)", room.name) } else { room.name.clone() };
             v_flex()
+                .px_4()
                 .py_1()
                 .child(Checkbox::new(("leave-room", ix)).checked(checked).label(label).on_click(cx.listener(
                     move |this, checked: &bool, _, cx| {
@@ -135,17 +136,15 @@ impl Render for LeaveSpaceDialog {
             .when(space_last_admin, |this| {
                 this.child(
                     div()
-                        .flex_none()
                         .text_small()
                         .text_color(theme::danger())
                         .child("You are the space's only admin: nobody will be able to manage it."),
                 )
             })
-            .when(self.loading, |this| this.child(h_flex().flex_none().justify_center().py_3().child(Spinner::new())))
+            .when(self.loading, |this| this.child(h_flex().justify_center().py_3().child(Spinner::new())))
             .when(!self.loading && !others.is_empty(), |this| {
                 this.child(
                     h_flex()
-                        .flex_none()
                         .child(
                             div()
                                 .flex_1()
@@ -167,23 +166,16 @@ impl Render for LeaveSpaceDialog {
                                 })),
                         ),
                 )
-                .child(v_flex().id("leave-space-rooms").flex_auto().min_h_0().overflow_y_scroll().children(rows))
+                .list(v_flex().children(rows))
             })
             .when(!self.loading && others.is_empty() && self.error.is_none(), |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .text_small()
-                        .text_color(theme::text_muted())
-                        .child("You are in none of its rooms."),
-                )
+                this.child(div().text_small().text_color(theme::text_muted()).child("You are in none of its rooms."))
             })
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().flex_none().text_small().text_color(theme::danger()).child(error))
+                this.child(div().text_small().text_color(theme::danger()).child(error))
             })
-            .child(
+            .footer(
                 h_flex()
-                    .flex_none()
                     .justify_end()
                     .gap_2()
                     .child(

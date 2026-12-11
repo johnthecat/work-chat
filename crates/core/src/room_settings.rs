@@ -93,9 +93,8 @@ impl Session {
         if let Ok(parents) = room.parent_spaces().await {
             let parents: Vec<_> = parents.collect().await;
             for parent in parents.into_iter().flatten() {
-                let space = match parent {
-                    ParentSpace::Reciprocal(space) | ParentSpace::WithPowerlevel(space) => space,
-                    _ => continue,
+                let (ParentSpace::Reciprocal(space) | ParentSpace::WithPowerlevel(space)) = parent else {
+                    continue;
                 };
                 let name = space
                     .cached_display_name()
@@ -106,7 +105,7 @@ impl Session {
         }
         let own = room.get_member_no_sync(&self.user_id()).await.ok().flatten();
         let can = |kind: StateEventType| own.as_ref().is_some_and(|own| own.can_send_state(kind));
-        let encrypted = room.latest_encryption_state().await.map(|s| s.is_encrypted()).unwrap_or(false);
+        let encrypted = room.latest_encryption_state().await.is_ok_and(|s| s.is_encrypted());
         Ok(RoomSettings {
             access,
             history,

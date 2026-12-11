@@ -21,7 +21,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// When the first automatic check runs: after startup has settled.
 const FIRST_CHECK: Duration = Duration::from_secs(20);
 /// Between automatic checks.
-const CHECK_EVERY: Duration = Duration::from_secs(4 * 60 * 60);
+const CHECK_EVERY: Duration = Duration::from_hours(4);
 
 #[derive(Clone)]
 pub enum Phase {
