@@ -12,7 +12,8 @@
 #   scripts/sign-dev.sh <binary or .app>...
 set -eu
 [ "$(uname)" = Darwin ] || exit 0
-IDENTIFIER="dev.workchat.WorkChat"
+# The dev build's own identifier (scripts/dev-bundle.sh), apart from releases.
+IDENTIFIER="dev.workchat.WorkChat.dev"
 identity=$(security find-identity -v -p codesigning | awk '/"Apple Development: /{print $2; exit}')
 if [ -z "$identity" ]; then
     echo "sign-dev: no Apple Development certificate; see scripts/sign-dev.sh" >&2

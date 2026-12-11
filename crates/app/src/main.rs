@@ -24,8 +24,9 @@ mod views;
 
 use gpui::{App, AppContext as _, Bounds, Styled as _, TaskExt as _, WindowBounds, WindowOptions, px, size};
 
-/// The app’s name, for the system.
-pub const APP_NAME: &str = "Work Chat";
+/// The app’s name, for the system. A development (debug) build says so, to
+/// tell it from an installed copy running beside it.
+pub const APP_NAME: &str = if cfg!(debug_assertions) { "Work Chat (dev)" } else { "Work Chat" };
 
 /// The app’s id on Linux: the Wayland app id and the name of its desktop
 /// file (packaging/linux), which the desktop uses for the window’s icon and

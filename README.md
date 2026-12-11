@@ -173,8 +173,11 @@ cargo run
 On macOS, notifications and calls need an app bundle:
 
 ```sh
-scripts/dev-bundle.sh && open "target/debug/Work Chat.app"
+scripts/dev-bundle.sh && open "target/debug/Work Chat (dev).app"
 ```
+
+A debug build is Work Chat (dev): it keeps its own data and keychain entry,
+so it runs beside an installed Work Chat and is signed in to separately.
 
 On Linux, install the system libraries first (Debian and Ubuntu package names):
 

@@ -1,4 +1,5 @@
-//! Device preferences, kept in `<data dir>/work-chat/settings.json`.
+//! Device preferences, kept in `<data dir>/work-chat/settings.json`
+//! (`work-chat-dev` for a debug build).
 //! Nothing secret or account-specific goes here.
 
 use anyhow::{Context as _, Result};

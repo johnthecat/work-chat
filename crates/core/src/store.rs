@@ -27,8 +27,11 @@ use matrix_sdk::{AuthSession, authentication::matrix::MatrixSession, authenticat
 use rand::{Rng as _, distr::Alphanumeric};
 use serde::{Deserialize, Serialize};
 
-pub(crate) const APP_DIR: &str = "work-chat";
-const KEYCHAIN_SERVICE: &str = "work-chat";
+/// The data and cache folders' name. A development (debug) build keeps its
+/// own, and its own keychain entry, so it runs beside an installed copy
+/// without sharing its lock, session or settings.
+pub(crate) const APP_DIR: &str = if cfg!(debug_assertions) { "work-chat-dev" } else { "work-chat" };
+const KEYCHAIN_SERVICE: &str = APP_DIR;
 const KEYCHAIN_ACCOUNT: &str = "session";
 
 /// The app's own data: the encrypted store, the session, settings. Kept on
@@ -66,8 +69,12 @@ pub enum Migration {
 /// Move what the app kept under its old name, Matrix Chat: the data folder
 /// (and the store path the session records in it) and the keychain entry.
 /// The old cache folder (decrypted files, the call app) is deleted, not
-/// moved. Call once at start, before anything uses the data folder.
+/// moved. Call once at start, before anything uses the data folder. A
+/// development build leaves them to the installed app.
 pub fn migrate_from_old_name() -> Migration {
+    if cfg!(debug_assertions) {
+        return Migration::Done;
+    }
     let (Some(data), Some(cache)) = (dirs::data_local_dir(), dirs::cache_dir()) else { return Migration::Done };
     match migrate_folders(&data, &cache) {
         Ok(Migration::OldAppRunning) => return Migration::OldAppRunning,
@@ -429,7 +436,7 @@ mod tests {
         drop(held);
 
         assert_eq!(migrate_folders(&data, &cache).unwrap(), Migration::Done);
-        let new = data.join("work-chat");
+        let new = data.join(super::APP_DIR);
         assert!(!old.exists() && new.join("stores/abc").is_dir());
         let moved: Metadata = serde_json::from_slice(&std::fs::read(new.join("session.json")).unwrap()).unwrap();
         assert_eq!(moved.store_path, new.join("stores/abc"));
