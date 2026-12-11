@@ -25,7 +25,6 @@ use matrix_sdk_ui::{
 use crate::{
     Feed, Session,
     media::Media,
-    people::direct_partner,
     timeline::{content_summary, notice_summary},
 };
 
@@ -204,7 +203,7 @@ impl Session {
     pub async fn room_details(&self, room_id: &RoomId) -> Result<RoomDetails> {
         let room = self.room(room_id)?;
         let is_direct = room.is_direct().await.unwrap_or(false);
-        let direct_target = if is_direct { direct_partner(&room) } else { None };
+        let direct_target = direct_target(&room, is_direct);
         use matrix_sdk::ruma::events::StateEventType;
         let own = room.get_member_no_sync(&self.user_id()).await.ok().flatten();
         Ok(RoomDetails {
@@ -428,7 +427,7 @@ async fn room_entry(room: &Room) -> RoomEntry {
         None if is_direct => direct_chat_avatar(room).await,
         None => None,
     };
-    let direct_target = if is_direct { direct_partner(room) } else { None };
+    let direct_target = direct_target(room, is_direct);
     RoomEntry {
         id: room.room_id().to_owned(),
         name: display_name(room),
@@ -514,4 +513,12 @@ pub(crate) fn member_name(member: &matrix_sdk::room::RoomMember) -> Option<Strin
 
 fn disambiguated(name: &str, user_id: &UserId) -> String {
     format!("{name} ({user_id})")
+}
+
+/// The other person of a direct chat (`is_direct`); none in any other.
+fn direct_target(room: &matrix_sdk::Room, is_direct: bool) -> Option<OwnedUserId> {
+    if !is_direct {
+        return None;
+    }
+    room.direct_targets().into_iter().find_map(|target| target.as_user_id().map(ToOwned::to_owned))
 }

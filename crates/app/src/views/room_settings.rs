@@ -357,8 +357,9 @@ impl Render for RoomSettingsDialog {
             .when_some(self.error.clone(), |this, error| {
                 this.child(div().text_small().text_color(theme::danger()).child(error))
             })
-            .child(
-                h_flex().justify_end().pt_2().child(
+            // Below the scrolling settings, always in reach.
+            .footer(
+                h_flex().justify_end().child(
                     Button::new("close-room-settings")
                         .primary()
                         .label("Done")

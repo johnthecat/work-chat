@@ -118,11 +118,7 @@ impl PeoplePicker {
     /// then those it found; never anyone already picked.
     fn candidates(&self) -> impl Iterator<Item = &Person> {
         let shown = if self.searched.is_empty() { &self.recent } else { &self.results };
-        shown.iter().filter(|person| !self.is_picked(&person.user_id))
-    }
-
-    fn is_picked(&self, user_id: &OwnedUserId) -> bool {
-        self.selected.iter().any(|p| &p.user_id == user_id)
+        shown.iter().filter(|person| !self.selected.iter().any(|picked| picked.user_id == person.user_id))
     }
 
     fn title(&self) -> String {

@@ -459,13 +459,7 @@ impl Render for ProfilePanel {
             (Loaded::User(_), _) | (_, ProfileTarget::User { .. }) => "User info",
             _ => "Chat info",
         };
-        let close = div()
-            .id("profile-close")
-            .cursor_pointer()
-            .text_color(theme::text_muted())
-            .hover(|this| this.text_color(theme::text()))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(ProfileEvent::Close)));
-        // Filling the window, it closes back to the chat, from the left.
+        // Filling the window, it goes back to the chat, from the left.
         let header = h_flex()
             .h(px(super::layout::HEADER_HEIGHT))
             .flex_none()
@@ -476,8 +470,16 @@ impl Render for ProfilePanel {
             .map(|this| {
                 let title = div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title);
                 if self.fills {
-                    this.child(close.child(Icon::new(Lucide::ChevronLeft))).child(title)
+                    let back = super::layout::back_button("profile-back")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ProfileEvent::Close)));
+                    this.pl_2().gap_1().child(back).child(title)
                 } else {
+                    let close = div()
+                        .id("profile-close")
+                        .cursor_pointer()
+                        .text_color(theme::text_muted())
+                        .hover(|this| this.text_color(theme::text()))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ProfileEvent::Close)));
                     this.child(title).child(close.child(Icon::new(IconName::Close)))
                 }
             });

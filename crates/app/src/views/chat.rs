@@ -192,7 +192,6 @@ struct ThreadList {
 /// Whether the homeserver offers a call server (see
 /// [`Session::calls_available`]); without one the call button would only
 /// lead to a call that can't connect. Unknown, and so no, until it answers.
-#[derive(Default)]
 pub struct CallsAvailable(pub bool);
 
 impl gpui::Global for CallsAvailable {}
@@ -1753,21 +1752,19 @@ impl ChatView {
             .title("Edit history")
             .width(px(460.))
             .max_height(px(560.))
-            .scrollable()
-            .px_0()
-            .pb_0()
-            .gap_0()
-            .border_t_1()
-            .border_color(theme::divider())
-            .children(rows)
-            .when(history.loading, |this| this.child(h_flex().justify_center().py_4().child(Spinner::new())))
-            .when_some(history.error.clone(), |this, error| {
-                this.child(div().p_4().text_small().text_color(theme::danger()).child(error))
-            }),
+            .list(
+                v_flex()
+                    .border_t_1()
+                    .border_color(theme::divider())
+                    .children(rows)
+                    .when(history.loading, |this| this.child(h_flex().justify_center().py_4().child(Spinner::new())))
+                    .when_some(history.error.clone(), |this, error| {
+                        this.child(div().p_4().text_small().text_color(theme::danger()).child(error))
+                    }),
+            ),
         )
     }
 
-    /// Someone asks to join: let them in or turn them away, one at a time.
     pub fn spoilers_revealed(&self, key: &str) -> bool {
         self.revealed_spoilers.contains(key)
     }
@@ -1854,6 +1851,7 @@ impl ChatView {
         )
     }
 
+    /// Someone asks to join: let them in or turn them away, one at a time.
     fn join_request_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let request = self.join_requests.iter().find(|r| !self.answering.contains(&r.user_id))?.clone();
         let others = self.join_requests.len().saturating_sub(1 + self.answering.len());
@@ -1965,21 +1963,16 @@ impl ChatView {
             TouchPhase::Moved => {
                 self.swipe_nested = false;
                 // After the fingers lift, momentum keeps sending moves: no
-                // gesture is open for them.
+                // gesture is open for them, and the timeline ignores
+                // sideways ones.
                 let Some(swipe) = self.swipe.as_mut().filter(|swipe| swipe_id(&swipe.target) == id) else {
                     return false;
                 };
-                match swipe.gesture.moved(delta) {
-                    Moved::Swiping => {
-                        cx.notify();
-                        true
-                    }
-                    Moved::NotSwipe => {
-                        self.swipe = None;
-                        false
-                    }
-                    Moved::Undecided => false,
+                let moved = swipe.gesture.moved(delta);
+                if moved == Moved::Pulled {
+                    cx.notify();
                 }
+                moved.taken()
             }
             // The end arrives through [`Self::swipe_end_listener`]: the
             // timeline's overscroll handling stops it before the rows.
@@ -1994,15 +1987,15 @@ impl ChatView {
     /// message eases back, and replies if it was pulled far enough.
     fn swipe_release(&mut self, phase: TouchPhase, window: &mut Window, cx: &mut Context<Self>) {
         self.swipe_nested = false;
-        let Some(swipe) = self.swipe.take() else {
+        let Some(mut swipe) = self.swipe.take() else {
             return;
         };
-        if !swipe.gesture.is_sideways() {
+        let Some((pull, reply)) = swipe.gesture.release(phase) else {
             return;
-        }
+        };
         self.swipe_count += 1;
-        self.swipe_back = Some((swipe_id(&swipe.target), swipe_shown(swipe.gesture.pull()), self.swipe_count));
-        if swipe.gesture.armed() && phase == TouchPhase::Ended {
+        self.swipe_back = Some((swipe_id(&swipe.target), swipe_shown(pull), self.swipe_count));
+        if reply {
             self.message_action(MessageAction::Reply, swipe.target, window, cx);
         }
         cx.notify();
@@ -2156,7 +2149,6 @@ impl ChatView {
     /// then while the chat is open; stops with it.
     fn watch_presence(session: Session, partner: OwnedUserId, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
-            // Asked now and then while the chat is open; dropped with it.
             loop {
                 let (session, partner) = (session.clone(), partner.clone());
                 let lookup = cx.update(|cx| runtime::spawn(cx, async move { session.presence(&partner).await }));
@@ -3289,32 +3281,32 @@ impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.maybe_paginate(cx);
 
-        let context =
-            Rc::new(RowContext {
-                items: self.items.clone(),
-                threads: self
-                    .threads
-                    .iter()
-                    .map(|(root, state)| (root.clone(), (state.items.clone(), state.loading)))
-                    .collect(),
-                is_direct: self.room.is_direct,
-                highlight: self.highlight.clone(),
-                seen_upto: self
-                    .items
-                    .iter()
-                    .rposition(|item| item.as_event().is_some_and(|event| !event.seen_by.is_empty())),
-                notice_runs: message::notice_runs(&self.items),
-                expanded_notices: self.expanded_notices.clone(),
-                swipe: message::SwipeState {
-                    dragging: self.swipe.as_ref().filter(|swipe| swipe.gesture.is_sideways()).map(|swipe| {
-                        (swipe_id(&swipe.target), swipe_shown(swipe.gesture.pull()), swipe.gesture.armed())
-                    }),
-                    back: self.swipe_back.clone(),
-                },
-            });
+        let context = Rc::new(RowContext {
+            items: self.items.clone(),
+            threads: self
+                .threads
+                .iter()
+                .map(|(root, state)| (root.clone(), (state.items.clone(), state.loading)))
+                .collect(),
+            is_direct: self.room.is_direct,
+            highlight: self.highlight.clone(),
+            seen_upto: self
+                .items
+                .iter()
+                .rposition(|item| item.as_event().is_some_and(|event| !event.seen_by.is_empty())),
+            notice_runs: message::notice_runs(&self.items),
+            expanded_notices: self.expanded_notices.clone(),
+            swipe: message::SwipeState {
+                dragging: self.swipe.as_ref().and_then(|swipe| {
+                    let pull = swipe.gesture.pull()?;
+                    Some((swipe_id(&swipe.target), swipe_shown(pull), swipe.gesture.armed()))
+                }),
+                back: self.swipe_back.clone(),
+            },
+        });
         let view = cx.entity().downgrade();
-        let timeline = MessageScroller::new("timeline", self.scroller.clone(), move |ix, window, cx| {
-            message::render_row(&context, ix, view.clone(), window, cx)
+        let timeline = MessageScroller::new("timeline", self.scroller.clone(), move |ix, _, cx| {
+            message::render_row(&context, ix, view.clone(), cx)
         })
         // Our own button: the library's lets a click through to a link under it.
         .jump_button(false)

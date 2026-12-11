@@ -301,7 +301,10 @@ impl Modal {
             body = body.overflow_y_scroll();
         }
         let followed = list.is_some() || self.footer.is_some();
-        let body = body.pb(if followed { px(12.) } else { px(16.) }).children(self.children).refine_style(&self.style);
+        // A dialog that is only a list has no body above it.
+        let body = (!self.children.is_empty()).then(|| {
+            body.pb(if followed { px(12.) } else { px(16.) }).children(self.children).refine_style(&self.style)
+        });
         let footer = self
             .footer
             .map(|footer| div().flex_none().px_4().pb_4().when(list.is_some(), |footer| footer.pt_3()).child(footer));
@@ -316,7 +319,7 @@ impl Modal {
             // Presses on the card stay on it, away from the dimmed area.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(header)
-            .child(body)
+            .children(body)
             .children(list)
             .children(footer)
             // Rows that end the card stop short of its rounded corners.

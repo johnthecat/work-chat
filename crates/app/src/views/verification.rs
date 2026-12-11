@@ -299,6 +299,6 @@ impl Render for VerificationDialog {
             .when_some(self.error.clone(), |this, error| {
                 this.child(div().text_caption().text_color(theme::danger()).child(error))
             })
-            .child(self.buttons(cx))
+            .footer(self.buttons(cx))
     }
 }

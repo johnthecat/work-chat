@@ -63,13 +63,7 @@ const JUST_ARRIVED_MS: u64 = 2000;
 /// Under the newest row, above the composer.
 const BOTTOM_GAP: f32 = 10.;
 
-pub fn render_row(
-    context: &RowContext,
-    ix: usize,
-    view: WeakEntity<ChatView>,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
+pub fn render_row(context: &RowContext, ix: usize, view: WeakEntity<ChatView>, cx: &mut App) -> AnyElement {
     let kind = row_kind(context, ix);
     let gap = kind.map_or(0., |kind| {
         let above = (0..ix).rev().find_map(|i| row_kind(context, i));
@@ -78,7 +72,7 @@ pub fn render_row(
     div()
         .pt(px(gap))
         .when(ix + 1 == context.items.len(), |this| this.pb(px(BOTTOM_GAP)))
-        .children(kind.map(|_| row_content(context, ix, view, window, cx)))
+        .children(kind.map(|kind| row_content(context, ix, kind, view, cx)))
         .into_any_element()
 }
 
@@ -135,18 +129,10 @@ fn gap_between(above: Option<RowKind>, kind: RowKind) -> f32 {
     }
 }
 
-fn row_content(
-    context: &RowContext,
-    ix: usize,
-    view: WeakEntity<ChatView>,
-    _: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
+/// Row `ix`, which [`row_kind`] found to show as `kind`.
+fn row_content(context: &RowContext, ix: usize, kind: RowKind, view: WeakEntity<ChatView>, cx: &mut App) -> AnyElement {
     let items = &context.items;
-    let Some(item) = items.get(ix) else {
-        return div().into_any_element();
-    };
-    match item {
+    match &items[ix] {
         TimelineEntry::DateDivider { timestamp } => pill(format::day(*timestamp)).into_any_element(),
         TimelineEntry::ReadMarker => h_flex()
             .py_1()
@@ -160,14 +146,13 @@ fn row_content(
         TimelineEntry::Event(event) if event.is_service() => {
             let EventBody::Service { text, .. } = &event.body else { unreachable!() };
             match context.notice_runs.get(ix).copied().flatten() {
-                Some(run) if run.len > 1 => notice_in_run(context, ix, run, text, view).into_any_element(),
+                Some(run) if run.len > 1 && ix == run.start => notice_in_run(context, run, text, view),
                 _ => notice(text.clone()).into_any_element(),
             }
         }
         TimelineEntry::Event(event) => {
-            let prev = ix.checked_sub(1).and_then(|i| items.get(i)).and_then(TimelineEntry::as_event);
             let next = items.get(ix + 1).and_then(TimelineEntry::as_event);
-            let first_in_group = !same_group(prev, event);
+            let first_in_group = kind == RowKind::Message { first: true };
             let last_in_group = !same_group(next, event);
             let thread = event.event_id.as_ref().and_then(|id| context.threads.get(id));
             let highlighted = event.event_id.is_some() && event.event_id == context.highlight;
@@ -234,24 +219,16 @@ fn runs_of(foldable: &[bool]) -> Vec<Option<NoticeRun>> {
     runs
 }
 
-/// A row of a run of room changes: folded, the first row stands for the
-/// whole run (and the rest take no space, see [`row_kind`]).
-fn notice_in_run(
-    context: &RowContext,
-    ix: usize,
-    run: NoticeRun,
-    text: &str,
-    view: WeakEntity<ChatView>,
-) -> AnyElement {
+/// The first row of a run of room changes, `text` being its own: folded,
+/// it stands for the whole run (and the rest take no space, see
+/// [`row_kind`]).
+fn notice_in_run(context: &RowContext, run: NoticeRun, text: &str, view: WeakEntity<ChatView>) -> AnyElement {
     let Some(first) = context.items.get(run.start).and_then(TimelineEntry::as_event) else {
         return div().into_any_element();
     };
     let key = first.key.clone();
     let expanded = context.expanded_notices.contains(&key);
     let rows = run.start..run.start + run.len;
-    if ix != run.start {
-        return notice(text.to_owned()).into_any_element();
-    }
     let toggle = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
         let (key, rows) = (key.clone(), rows.clone());
         view.update(cx, |chat, cx| chat.toggle_notices(key, rows, cx)).ok();
@@ -1056,21 +1033,20 @@ fn meta_width(event: &EventEntry, seen: bool, cx: &App) -> Pixels {
         Some(format::time(event.timestamp)),
         failed.then(|| NOT_SENT.to_owned()),
     ];
-    let texts: Vec<_> = texts.into_iter().flatten().collect();
     let icons =
         usize::from(event.shield.is_some_and(|shield| !shield.red)) + usize::from(send_icon(event, seen).is_some());
-    let width = texts.iter().fold(px(0.), |sum, text| sum + text_width(text, theme::font::CAPTION, cx));
-    let parts = texts.len() + icons;
+    let width = text_width(texts.iter().flatten().flat_map(|text| text.chars()), theme::font::CAPTION, cx);
+    let parts = texts.iter().flatten().count() + icons;
     width + px(META_ICON) * icons as f32 + px(META_GAP) * (parts - 1) as f32 + px(META_SPACE)
 }
 
 /// How wide `text` is in the interface font at `size`. A glyph the font
 /// lacks (the warning sign) counts as a square.
-fn text_width(text: &str, size: Pixels, cx: &App) -> Pixels {
+fn text_width(text: impl Iterator<Item = char>, size: Pixels, cx: &App) -> Pixels {
     use gpui_component::ActiveTheme as _;
     let text_system = cx.text_system();
     let font = text_system.resolve_font(&gpui::font(cx.theme().font_family.clone()));
-    text.chars().fold(px(0.), |sum, ch| sum + text_system.advance(font, size, ch).map_or(size, |advance| advance.width))
+    text.fold(px(0.), |sum, ch| sum + text_system.advance(font, size, ch).map_or(size, |advance| advance.width))
 }
 
 /// The words of a red trust warning; a grey one is only an icon.
@@ -1455,7 +1431,7 @@ fn text(
 /// larger than it lays it out, smearing whatever its texture sits beside
 /// across the bubble.
 fn meta_room_spaces(width: Pixels, cx: &App) -> usize {
-    let space = text_width(&NO_BREAK_SPACE.to_string(), theme::font::BODY, cx);
+    let space = text_width(std::iter::once(NO_BREAK_SPACE), theme::font::BODY, cx);
     (width / space.max(px(1.))).ceil() as usize
 }
 

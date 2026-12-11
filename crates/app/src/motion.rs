@@ -3,10 +3,10 @@
 //! side panels slide in a little. All are short and ease out; none plays
 //! again while its element stays on screen.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationElement, AnimationExt as _, ElementId, IntoElement, Pixels, Styled, ease_out_quint, px,
+    Animation, AnimationElement, AnimationExt as _, ElementId, IntoElement, Pixels, Styled, Window, ease_out_quint, px,
 };
 
 /// Appearing: menus, banners, messages, toasts.
@@ -46,26 +46,35 @@ pub fn rise_in<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, elem
     })
 }
 
-/// Fade in while sliding in from the right, for panels at the right edge.
-/// Only for elements in the flow.
-pub fn slide_in<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, element: E) -> AnimationElement<E> {
-    element.with_animation(id, eased(SOFT), |element, delta| {
-        element.relative().left(px(SLIDE * (1. - delta))).opacity(delta)
-    })
+/// How far along, eased from 0 to 1, a motion begun at `start` is; until
+/// it is done it asks for the next frame.
+///
+/// For moving a view (or anything else keeping state), which the
+/// animations above must not wrap: they add an element with an id, and an
+/// element keeps its state (a running fade, a scroll bar's, a scrolled
+/// offset) by its place among the elements with ids, so a wrapper coming
+/// or going starts all of it over. The caller keeps `start` instead.
+pub fn progress(start: Instant, duration: Duration, window: &mut Window) -> f32 {
+    let done = start.elapsed().as_secs_f32() / duration.as_secs_f32();
+    if done >= 1. {
+        return 1.;
+    }
+    window.request_animation_frame();
+    ease_out_quint()(done)
+}
+
+/// Fading in while sliding in from the right, `progress` along: a panel at
+/// the right edge. Only for elements in the flow.
+pub fn slid_in<E: Styled>(element: E, progress: f32) -> E {
+    element.relative().left(px(SLIDE * (1. - progress))).opacity(progress)
 }
 
 /// How far from its place a column pushed on or taken off a narrow window
-/// is, `elapsed` into its slide across `width`: from `from` pixels in
+/// is, `progress` along its slide across `width`: from `from` pixels in
 /// to its place, or (`out`) out past the right edge.
-///
-/// The caller places the column itself, rather than wrapping it in an
-/// animation element: state such as a running fade or a scroll bar's is
-/// kept by an element's place among the elements with ids, so a column
-/// coming out of a wrapper would start all of it over.
-pub fn slide_across(elapsed: Duration, width: Pixels, from: f32, out: bool) -> f32 {
+pub fn slide_across(progress: f32, width: Pixels, from: f32, out: bool) -> f32 {
     let to = if out { f32::from(width) } else { 0. };
-    let delta = ease_out_quint()((elapsed.as_secs_f32() / PUSH.as_secs_f32()).min(1.));
-    from + (to - from) * delta
+    from + (to - from) * progress
 }
 
 /// A slow, endless breathing of opacity: something is going on (recording,

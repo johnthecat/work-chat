@@ -179,7 +179,7 @@ impl Render for UpdateDialog {
                 },
                 |this, percent| this.child(Progress::new("update-progress").value(percent as f32)),
             )
-            .child(h_flex().gap_2().children(buttons))
+            .when(!buttons.is_empty(), |this| this.footer(h_flex().gap_2().children(buttons)))
     }
 }
 

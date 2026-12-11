@@ -1052,12 +1052,6 @@ impl Render for ChatList {
                 .collect()
         })
         .track_scroll(&self.scroll)
-        // Only up and down: a sideways swipe (taking a chat off a narrow
-        // window, say) would scroll it by as much, with its momentum.
-        .map(|mut list| {
-            list.style().restrict_scroll_to_axis = Some(true);
-            list
-        })
         .w_full()
         .flex_1();
 

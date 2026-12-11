@@ -159,7 +159,7 @@ impl Render for EditDialog {
             .when_some(self.error.clone(), |this, error| {
                 this.child(div().text_small().text_color(theme::danger()).child(error))
             })
-            .child(
+            .footer(
                 h_flex()
                     .justify_end()
                     .gap_2()

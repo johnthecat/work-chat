@@ -3,7 +3,7 @@
 //! it off. The fingers' first few pixels decide whether it is a swipe or a
 //! scroll. Trackpad gestures only: a mouse wheel never swipes.
 
-use gpui::{Pixels, Point};
+use gpui::{Pixels, Point, TouchPhase};
 
 /// How far the travel must go before the gesture counts as sideways or not.
 const DECIDE: f32 = 8.;
@@ -15,18 +15,36 @@ pub enum Toward {
     Right,
 }
 
-/// What a move made of the gesture.
+/// What a move was to the gesture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Moved {
-    /// Too little travel yet to tell.
-    Undecided,
-    /// A swipe: it takes the move, so nothing under it scrolls.
-    Swiping,
-    /// A scroll, or a swipe the other way: let it go.
-    NotSwipe,
+    /// Not the swipe's (too little travel yet to tell, a scroll, a swipe
+    /// the other way): it scrolls what is under it.
+    Scroll,
+    /// The swipe's: it pulls further, or less far.
+    Pulled,
+    /// The momentum after letting go of a swipe: taken, so it scrolls
+    /// nothing, and moves nothing either.
+    Coasting,
 }
 
-/// One gesture, from the fingers touching down.
+impl Moved {
+    /// Whether the swipe keeps the move from what is under it.
+    pub fn taken(self) -> bool {
+        self != Self::Scroll
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Deciding,
+    Sideways,
+    Scroll,
+    /// Let go of after going sideways: the rest is momentum.
+    Released,
+}
+
+/// One gesture, from the fingers touching down until they next do.
 #[derive(Debug)]
 pub struct Swipe {
     toward: Toward,
@@ -35,50 +53,61 @@ pub struct Swipe {
     /// How far the fingers have travelled since the gesture began.
     dx: f32,
     dy: f32,
-    sideways: bool,
+    stage: Stage,
 }
 
 impl Swipe {
     pub fn new(toward: Toward, distance: f32) -> Self {
-        Self { toward, distance, dx: 0., dy: 0., sideways: false }
+        Self { toward, distance, dx: 0., dy: 0., stage: Stage::Deciding }
     }
 
-    /// The fingers moved. A light tap from the trackpad marks the moment a
-    /// swipe is pulled far enough to act.
+    /// The fingers moved, or the momentum after them. A light tap from the
+    /// trackpad marks the moment a swipe is pulled far enough to act.
     pub fn moved(&mut self, delta: Point<Pixels>) -> Moved {
+        match self.stage {
+            Stage::Scroll => return Moved::Scroll,
+            Stage::Released => return Moved::Coasting,
+            Stage::Deciding | Stage::Sideways => {}
+        }
         let armed = self.armed();
         self.dx += f32::from(delta.x);
         self.dy += f32::from(delta.y);
-        if !self.sideways {
+        if self.stage == Stage::Deciding {
             if self.dx.abs().max(self.dy.abs()) < DECIDE {
-                return Moved::Undecided;
+                return Moved::Scroll;
             }
             // The swipe's way and mostly sideways; anything else scrolls.
             let along = self.along();
             if along <= 0. || along <= self.dy.abs() * 1.5 {
-                return Moved::NotSwipe;
+                self.stage = Stage::Scroll;
+                return Moved::Scroll;
             }
-            self.sideways = true;
+            self.stage = Stage::Sideways;
         }
         if self.armed() && !armed {
             tick();
         }
-        Moved::Swiping
+        Moved::Pulled
     }
 
-    /// Whether it was found to be a swipe.
-    pub fn is_sideways(&self) -> bool {
-        self.sideways
+    /// The fingers lifted (`Ended`) or the system took the gesture: how far
+    /// the swipe was pulled, and whether it acts. None when it was no swipe.
+    pub fn release(&mut self, phase: TouchPhase) -> Option<(f32, bool)> {
+        let pull = self.pull()?;
+        let acts = self.armed() && phase == TouchPhase::Ended;
+        self.stage = Stage::Released;
+        Some((pull, acts))
     }
 
-    /// How far it is pulled the way it goes, in pixels.
-    pub fn pull(&self) -> f32 {
-        if self.sideways { self.along().max(0.) } else { 0. }
+    /// How far it is pulled the way it goes, in pixels, while it is a swipe
+    /// held.
+    pub fn pull(&self) -> Option<f32> {
+        (self.stage == Stage::Sideways).then(|| self.along().max(0.))
     }
 
     /// Pulled far enough that letting go acts.
     pub fn armed(&self) -> bool {
-        self.sideways && self.pull() >= self.distance
+        self.pull().is_some_and(|pull| pull >= self.distance)
     }
 
     fn along(&self) -> f32 {
@@ -116,15 +145,19 @@ mod tests {
     #[test]
     fn a_few_pixels_decide_between_a_swipe_and_a_scroll() {
         let mut swipe = Swipe::new(Toward::Left, 64.);
-        assert_eq!(moved(&mut swipe, -4., 0.), Moved::Undecided);
-        assert_eq!(moved(&mut swipe, -6., 1.), Moved::Swiping);
-        assert_eq!(swipe.pull(), 10.);
+        assert_eq!(moved(&mut swipe, -4., 0.), Moved::Scroll);
+        assert_eq!(swipe.pull(), None);
+        assert_eq!(moved(&mut swipe, -6., 1.), Moved::Pulled);
+        assert_eq!(swipe.pull(), Some(10.));
 
         let mut scroll = Swipe::new(Toward::Left, 64.);
-        assert_eq!(moved(&mut scroll, -6., 9.), Moved::NotSwipe);
+        assert_eq!(moved(&mut scroll, -6., 9.), Moved::Scroll);
+        // Decided: a scroll stays one, however sideways it goes on.
+        assert_eq!(moved(&mut scroll, -100., 0.), Moved::Scroll);
+        assert_eq!(scroll.release(TouchPhase::Ended), None);
 
         let mut wrong_way = Swipe::new(Toward::Right, 120.);
-        assert_eq!(moved(&mut wrong_way, -10., 0.), Moved::NotSwipe);
+        assert_eq!(moved(&mut wrong_way, -10., 0.), Moved::Scroll);
     }
 
     #[test]
@@ -136,6 +169,19 @@ mod tests {
         assert!(swipe.armed());
         moved(&mut swipe, -200., 0.);
         assert!(!swipe.armed());
-        assert_eq!(swipe.pull(), 0.);
+        assert_eq!(swipe.release(TouchPhase::Ended), Some((0., false)));
+
+        let mut cancelled = Swipe::new(Toward::Right, 120.);
+        moved(&mut cancelled, 130., 0.);
+        assert_eq!(cancelled.release(TouchPhase::Cancelled), Some((130., false)));
+    }
+
+    #[test]
+    fn its_momentum_after_letting_go_is_taken() {
+        let mut swipe = Swipe::new(Toward::Right, 120.);
+        moved(&mut swipe, 130., 0.);
+        assert_eq!(swipe.release(TouchPhase::Ended), Some((130., true)));
+        assert_eq!(moved(&mut swipe, 40., 0.), Moved::Coasting);
+        assert_eq!(swipe.pull(), None);
     }
 }

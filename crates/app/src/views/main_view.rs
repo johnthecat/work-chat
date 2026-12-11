@@ -96,8 +96,6 @@ struct Slide {
     /// How far from its place it starts, in pixels: a column let go of
     /// mid-swipe goes on from where the fingers left it.
     from: f32,
-    /// Which slide: a newer one replaces it, and its timer.
-    id: usize,
     start: Instant,
 }
 
@@ -157,7 +155,10 @@ pub struct MainView {
     /// change to a deeper or shallower one slides.
     single: Option<(Depth, AnyView)>,
     slide: Option<Slide>,
-    slides: usize,
+    /// What fills the right side, and since when: each new one fades in.
+    pane_shown: (Option<gpui::EntityId>, Instant),
+    /// When the info panel opened: beside the chat, it slides in.
+    profile_opened: Instant,
     /// A two-finger swipe to the right over a column pushed onto a narrow
     /// window, taking it off as on a phone: the column follows the
     /// fingers, showing the one under it.
@@ -309,7 +310,8 @@ impl MainView {
             signing_out: false,
             single: None,
             slide: None,
-            slides: 0,
+            pane_shown: (None, Instant::now()),
+            profile_opened: Instant::now(),
             back_swipe: None,
             release_from: None,
             _tasks: vec![
@@ -440,8 +442,8 @@ impl MainView {
             ChatListEvent::RoomsChanged => {
                 // The open chat shows the room as the list now has it.
                 if let Some(chat) = &this.chat {
-                    let id = chat.read(cx).room.id.clone();
-                    if let Some(room) = list.read(cx).known_room(&id).cloned() {
+                    let shown = &chat.read(cx).room;
+                    if let Some(room) = list.read(cx).known_room(&shown.id).filter(|room| *room != shown).cloned() {
                         chat.update(cx, |chat, cx| chat.set_room(room, cx));
                     }
                 }
@@ -738,7 +740,7 @@ impl MainView {
 
     /// Notes the one column a narrow window shows; a deeper one slides in
     /// over the last, a shallower one is shown under the last sliding out.
-    fn track_single(&mut self, columns: Columns, width: f32, cx: &mut Context<Self>) {
+    fn track_single(&mut self, columns: Columns, width: f32) {
         let pane = || self.chat.clone().map(AnyView::from).or_else(|| self.preview.clone().map(AnyView::from));
         let single = match columns {
             Columns::Info => self.profile.clone().map(|view| (Depth::Info, view.into())),
@@ -758,24 +760,13 @@ impl MainView {
             true => release_from.unwrap_or(0.),
             false => width,
         };
-        self.start_slide(view, depth, out, from, cx);
+        self.start_slide(view, depth, out, from);
     }
 
-    fn start_slide(&mut self, view: AnyView, depth: Depth, out: bool, from: f32, cx: &mut Context<Self>) {
-        self.slides += 1;
-        let id = self.slides;
-        self.slide = Some(Slide { view, depth, out, from, id, start: Instant::now() });
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(motion::PUSH).await;
-            this.update(cx, |this, cx| {
-                if this.slide.as_ref().is_some_and(|slide| slide.id == id) {
-                    this.slide = None;
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
+    /// Replaces any slide still going; each frame moves it (see
+    /// [`Render::render`]), the last one ends it.
+    fn start_slide(&mut self, view: AnyView, depth: Depth, out: bool, from: f32) {
+        self.slide = Some(Slide { view, depth, out, from, start: Instant::now() });
     }
 
     /// Takes the column a narrow window shows off it, as its back button
@@ -810,22 +801,16 @@ impl MainView {
                 false
             }
             TouchPhase::Moved => {
-                // After the fingers lift, momentum keeps sending moves: no
-                // gesture is open for them.
+                // After the fingers lift, the swipe keeps its momentum, which
+                // would scroll the list it uncovered sideways.
                 let Some(swipe) = self.back_swipe.as_mut() else {
                     return false;
                 };
-                match swipe.moved(delta) {
-                    Moved::Swiping => {
-                        cx.notify();
-                        true
-                    }
-                    Moved::NotSwipe => {
-                        self.back_swipe = None;
-                        false
-                    }
-                    Moved::Undecided => false,
+                let moved = swipe.moved(delta);
+                if moved == Moved::Pulled {
+                    cx.notify();
                 }
+                moved.taken()
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
                 self.back_swipe_release(event.touch_phase, cx);
@@ -837,16 +822,14 @@ impl MainView {
     /// The fingers lifted: the column goes off if pulled far enough, or
     /// eases back into place.
     fn back_swipe_release(&mut self, phase: TouchPhase, cx: &mut Context<Self>) {
-        let Some(swipe) = self.back_swipe.take() else { return };
-        if !swipe.is_sideways() {
+        let Some((from, back)) = self.back_swipe.as_mut().and_then(|swipe| swipe.release(phase)) else {
             return;
-        }
-        let from = swipe.pull();
-        if swipe.armed() && phase == TouchPhase::Ended {
+        };
+        if back {
             self.release_from = Some(from);
             self.go_back(cx);
         } else if let Some((depth, view)) = self.single.clone() {
-            self.start_slide(view, depth, false, from, cx);
+            self.start_slide(view, depth, false, from);
         }
         cx.notify();
     }
@@ -1242,6 +1225,7 @@ impl MainView {
         })
         .detach();
         self.profile = Some(panel);
+        self.profile_opened = Instant::now();
         cx.notify();
     }
 
@@ -1649,7 +1633,9 @@ impl Render for MainView {
             (None, None, Some(home)) => Some(home.entity_id()),
             (None, None, None) => None,
         };
-        let pane_id = SharedString::from(format!("pane-{}", pane.map_or(0, |id| id.as_u64())));
+        if self.pane_shown.0 != pane {
+            self.pane_shown = (pane, Instant::now());
+        }
         // A space's home stands in for the placeholder: it shows only
         // where that would.
         let viewport = window.viewport_size().width;
@@ -1665,14 +1651,19 @@ impl Render for MainView {
         if let Some(profile) = &self.profile {
             profile.update(cx, |profile, cx| profile.set_fills(columns == Columns::Info, cx));
         }
-        self.track_single(columns, f32::from(width), cx);
+        self.track_single(columns, f32::from(width));
+        // A slide's position, and the end of it.
+        let slid = self.slide.as_ref().map(|slide| motion::progress(slide.start, motion::PUSH, window));
+        if slid == Some(1.) {
+            self.slide = None;
+        }
         // A column the fingers pull aside, and how far.
         let pulled = self
             .back_swipe
             .as_ref()
-            .filter(|swipe| swipe.is_sideways())
+            .and_then(Swipe::pull)
             .zip(self.single.clone())
-            .map(|(swipe, (depth, view))| (depth, view, swipe.pull().min(f32::from(width))));
+            .map(|(pull, (depth, view))| (depth, view, pull.min(f32::from(width))));
         // While a column slides in (or is pulled aside), the one under it
         // shows as without it.
         let sliding_in = match &pulled {
@@ -1692,8 +1683,7 @@ impl Render for MainView {
         let slide = match (pulled, &self.slide) {
             (Some((_, view, dx)), _) => Some(column(view).left(left + px(dx)).into_any_element()),
             (None, Some(slide)) => {
-                window.request_animation_frame();
-                let away = motion::slide_across(slide.start.elapsed(), width, slide.from, slide.out);
+                let away = motion::slide_across(slid.unwrap_or(1.), width, slide.from, slide.out);
                 Some(column(slide.view.clone()).left(left + px(away)).into_any_element())
             }
             (None, None) => None,
@@ -1770,12 +1760,11 @@ impl Render for MainView {
                                     .child({
                                         // Alone in the window it came by sliding (or is
                                         // under one sliding out): fading too would flash.
-                                        let pane = div().flex_1().min_h_0().child(chat);
-                                        if list_hidden {
-                                            pane.into_any_element()
-                                        } else {
-                                            motion::fade_in(pane_id, motion::QUICK, pane).into_any_element()
-                                        }
+                                        let fade = match list_hidden {
+                                            true => 1.,
+                                            false => motion::progress(self.pane_shown.1, motion::QUICK, window),
+                                        };
+                                        div().flex_1().min_h_0().opacity(fade).child(chat)
                                     })
                                     .children(preview_back),
                             )
@@ -1784,7 +1773,8 @@ impl Render for MainView {
                             if columns == Columns::Info {
                                 this.child(div().flex_1().min_w_0().h_full().flex().child(profile))
                             } else {
-                                this.child(motion::slide_in("profile-panel", div().h_full().flex_none().child(profile)))
+                                let slid = motion::progress(self.profile_opened, motion::SOFT, window);
+                                this.child(motion::slid_in(div().h_full().flex_none().child(profile), slid))
                             }
                         }),
                 ),
