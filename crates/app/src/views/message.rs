@@ -369,7 +369,13 @@ fn bubble_row(
     // there, and on a line of its own when not; below reactions or a
     // thread it keeps its own line.
     let meta_room = (reactions.is_none() && event.thread.is_none()).then(|| meta_width(event, seen, cx));
-    let (content, room_kept) = body(&target, view.clone(), meta_room, cx);
+    // Pictures fill the bubble edge to edge, from its top when nothing is
+    // over them.
+    // A picture alone, nothing under it: the time goes on it, in a chip.
+    let media_only = matches!(&event.body, EventBody::Image(item) | EventBody::Video(item) if item.caption.is_none())
+        && meta_room.is_some();
+    let flush = Flush { top: !(show_peer && first) && event.reply_to.is_none(), bottom: media_only };
+    let (content, room_kept) = body(&target, view.clone(), meta_room, Some(flush), cx);
     bubble = bubble.child(content);
     // Reactions share their line with the time, like Telegram.
     bubble = match reactions {
@@ -378,12 +384,24 @@ fn bubble_row(
                 .items_end()
                 .gap_3()
                 .child(div().flex_1().min_w_0().child(reactions))
-                .child(div().flex_none().child(meta(event, seen))),
+                .child(div().flex_none().child(meta(event, seen, false))),
         ),
         // In the room the text left at its end: the bubble's padding in
         // from its corner.
-        None if room_kept => bubble.relative().child(div().absolute().right_3().bottom_1p5().child(meta(event, seen))),
-        None => bubble.child(meta(event, seen)),
+        None if media_only => bubble.relative().child(
+            div()
+                .absolute()
+                .right(px(8.))
+                .bottom(px(8.))
+                .px_1p5()
+                .rounded_full()
+                .bg(theme::pill_bg())
+                .child(meta(event, seen, true)),
+        ),
+        None if room_kept => {
+            bubble.relative().child(div().absolute().right_3().bottom_1p5().child(meta(event, seen, false)))
+        }
+        None => bubble.child(meta(event, seen, false)),
     };
     if let Some(summary) = &event.thread {
         bubble = bubble.child(thread_block(event, summary, thread, own, swipe, &view, cx));
@@ -952,7 +970,7 @@ fn thread_reply(
                                 .child(super::name::label(&event.sender_name, muted)),
                         )
                         .child(div().text_caption().text_color(muted).child(format::time(event.timestamp)))
-                        .children(shield_label(event).map(|label| div().text_caption().flex().child(label)))
+                        .children(shield_label(event, false).map(|label| div().text_caption().flex().child(label)))
                         .when(event.edited, |this| this.child(div().text_caption().text_color(muted).child("edited")))
                         .when(event.is_own && event.send_state != SendState::Sent, |this| {
                             this.child(div().text_caption().text_color(muted).child(match event.send_state {
@@ -961,7 +979,7 @@ fn thread_reply(
                             }))
                         }),
                 )
-                .child(body(&target, view.clone(), None, cx).0)
+                .child(body(&target, view.clone(), None, None, cx).0)
                 .children(reactions(&target, view)),
         )
         .relative()
@@ -1000,15 +1018,20 @@ const META_SPACE: f32 = 8.;
 /// The time line: a trust warning, "edited", the time, and for one's own
 /// messages how far they got: a clock while sending, a tick once sent,
 /// two once seen, or "not sent".
-fn meta(event: &EventEntry, seen: bool) -> impl IntoElement {
-    let color = if event.is_own { theme::text_muted_out() } else { theme::text_muted() };
+/// The time and send state; `on_media` for the chip over a picture.
+fn meta(event: &EventEntry, seen: bool, on_media: bool) -> impl IntoElement {
+    let color = match (on_media, event.is_own) {
+        (true, _) => theme::text(),
+        (false, true) => theme::text_muted_out(),
+        (false, false) => theme::text_muted(),
+    };
     let failed = event.is_own && event.send_state == SendState::Failed;
     h_flex()
         .justify_end()
         .gap(px(META_GAP))
         .text_caption()
         .text_color(if failed { theme::danger() } else { color })
-        .children(shield_label(event))
+        .children(shield_label(event, on_media))
         .when(event.edited, |this| this.child("edited"))
         .child(format::time(event.timestamp))
         .when(failed, |this| this.child(NOT_SENT))
@@ -1060,7 +1083,8 @@ fn shield_text(shield: Shield) -> String {
 /// Why a message can't be fully trusted: a real problem in red words
 /// ("⚠ Not encrypted"), a mild one, common and mostly harmless, as a grey
 /// shield. Either explains itself on hover.
-fn shield_label(event: &EventEntry) -> Option<impl IntoElement + use<>> {
+/// `on_media`: in the chip over a picture, in its text colour.
+fn shield_label(event: &EventEntry, on_media: bool) -> Option<impl IntoElement + use<>> {
     let shield = event.shield?;
     let label = div().id(SharedString::from(format!("shield-{}", event.key))).tooltip(move |window, cx| {
         gpui_component::tooltip::Tooltip::new(format!("{}. {}", shield.reason, shield.detail)).build(window, cx)
@@ -1068,15 +1092,34 @@ fn shield_label(event: &EventEntry) -> Option<impl IntoElement + use<>> {
     Some(if shield.red {
         label.text_color(theme::danger()).child(shield_text(shield))
     } else {
-        let color = if event.is_own { theme::text_muted_out() } else { theme::text_muted() };
+        let color = match (on_media, event.is_own) {
+            (true, _) => theme::text(),
+            (false, true) => theme::text_muted_out(),
+            (false, false) => theme::text_muted(),
+        };
         label.flex().child(Icon::new(Lucide::ShieldQuestionMark).size(px(META_ICON)).text_color(color))
     })
+}
+
+/// Media set into a bubble without its padding.
+#[derive(Clone, Copy)]
+struct Flush {
+    /// Nothing is over it: it takes the bubble's top edge and corners too.
+    top: bool,
+    /// Nothing is under it either: the bottom edge too.
+    bottom: bool,
 }
 
 /// What the message holds. Given `meta_room`, text ends with that much
 /// room for the time; the flag says whether it did, which only a text
 /// alone (with no link preview under it) can.
-fn body(target: &Target, view: WeakEntity<ChatView>, meta_room: Option<Pixels>, cx: &mut App) -> (AnyElement, bool) {
+fn body(
+    target: &Target,
+    view: WeakEntity<ChatView>,
+    meta_room: Option<Pixels>,
+    flush: Option<Flush>,
+    cx: &mut App,
+) -> (AnyElement, bool) {
     let event = &target.event;
     let element = match &event.body {
         EventBody::Text { kind, body, html } => {
@@ -1101,8 +1144,8 @@ fn body(target: &Target, view: WeakEntity<ChatView>, meta_room: Option<Pixels>, 
                 None => (text, room.is_some()),
             };
         }
-        EventBody::Image(item) => media_box(&event.key, item, false, view, cx),
-        EventBody::Video(item) => media_box(&event.key, item, true, view, cx),
+        EventBody::Image(item) => media_box(&event.key, item, false, flush, view, cx),
+        EventBody::Video(item) => media_box(&event.key, item, true, flush, view, cx),
         EventBody::Sticker(item) => sticker(item, cx),
         EventBody::Audio(item) | EventBody::File(item) => file(&event.key, item, view),
         EventBody::Voice { item, waveform } => voice(&event.key, item, waveform, cx),
@@ -1903,15 +1946,29 @@ fn preview_image(item: &MediaItem, cx: &mut App) -> MediaState {
     })
 }
 
-fn media_box(key: &str, item: &MediaItem, is_video: bool, view: WeakEntity<ChatView>, cx: &mut App) -> AnyElement {
+fn media_box(
+    key: &str,
+    item: &MediaItem,
+    is_video: bool,
+    flush: Option<Flush>,
+    view: WeakEntity<ChatView>,
+    cx: &mut App,
+) -> AnyElement {
     let (w, h) = fit(item, MAX_MEDIA);
+    // In a bubble it keeps a 1px rim of the bubble's padding (px_3,
+    // py_1p5), its corners following the bubble's (rounded_xl). The picture
+    // is rounded itself: clipping to a rounded parent stays square.
+    let radius = if flush.is_some() { px(11.) } else { px(8.) };
     // A video without a thumbnail has nothing to preview.
     let state = if is_video && item.thumbnail.is_none() { MediaState::Failed } else { preview_image(item, cx) };
     let picture = match state {
-        MediaState::Ready(image) => img(image).size_full().object_fit(ObjectFit::Cover).into_any_element(),
-        MediaState::Loading => div().size_full().bg(theme::hover()).into_any_element(),
+        MediaState::Ready(image) => {
+            img(image).size_full().rounded(radius).object_fit(ObjectFit::Cover).into_any_element()
+        }
+        MediaState::Loading => div().size_full().rounded(radius).bg(theme::hover()).into_any_element(),
         MediaState::Failed => div()
             .size_full()
+            .rounded(radius)
             .bg(theme::hover())
             .flex()
             .items_center()
@@ -1921,46 +1978,55 @@ fn media_box(key: &str, item: &MediaItem, is_video: bool, view: WeakEntity<ChatV
             .into_any_element(),
     };
     let target = item.clone();
+    // The full width there is, up to its own; the height follows from the
+    // aspect ratio, capped with the width (the max width carries over).
+    let media = div()
+        .id(SharedString::from(format!("media-{key}")))
+        .relative()
+        .w_full()
+        .max_w(px(w))
+        .aspect_ratio(w / h)
+        .rounded(radius)
+        .overflow_hidden()
+        .cursor_pointer()
+        .child(picture)
+        .when(is_video, |this| {
+            this.child(
+                div().absolute().inset_0().flex().items_center().justify_center().child(
+                    div()
+                        .size(px(52.))
+                        .rounded_full()
+                        .bg(theme::pill_bg())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(IconName::Play).size(px(26.))),
+                ),
+            )
+            .children(item.duration_secs.map(|secs| {
+                div()
+                    .absolute()
+                    .top_2()
+                    .left_2()
+                    .px_1p5()
+                    .rounded_md()
+                    .bg(theme::pill_bg())
+                    .text_caption()
+                    .child(format::duration(secs))
+            }))
+        })
+        .on_click(tap(&view, move |_, _, cx| cx.emit(ChatEvent::OpenMedia { item: target.clone(), is_video })));
     v_flex()
+        .min_w_0()
         .gap_1()
-        .child(
-            div()
-                .id(SharedString::from(format!("media-{key}")))
-                .relative()
-                .w(px(w))
-                .h(px(h))
-                .rounded_lg()
-                .overflow_hidden()
-                .cursor_pointer()
-                .child(picture)
-                .when(is_video, |this| {
-                    this.child(
-                        div().absolute().inset_0().flex().items_center().justify_center().child(
-                            div()
-                                .size(px(52.))
-                                .rounded_full()
-                                .bg(theme::pill_bg())
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(Icon::new(IconName::Play).size(px(26.))),
-                        ),
-                    )
-                    .children(item.duration_secs.map(|secs| {
-                        div()
-                            .absolute()
-                            .top_2()
-                            .left_2()
-                            .px_1p5()
-                            .rounded_md()
-                            .bg(theme::pill_bg())
-                            .text_caption()
-                            .child(format::duration(secs))
-                    }))
-                })
-                .on_click(tap(&view, move |_, _, cx| cx.emit(ChatEvent::OpenMedia { item: target.clone(), is_video }))),
+        .when_some(flush, |this, flush| {
+            this.mx(px(-11.)).when(flush.top, |this| this.mt(px(-5.))).when(flush.bottom, |this| this.mb(px(-5.)))
+        })
+        // Asks for the picture's own width, which the bubble then caps.
+        .child(div().child(div().w(px(w)).h_0()).child(media))
+        .children(
+            item.caption.clone().map(|caption| div().when(flush.is_some(), |this| this.px(px(11.))).child(caption)),
         )
-        .children(item.caption.clone().map(|caption| div().child(caption)))
         .into_any_element()
 }
 
