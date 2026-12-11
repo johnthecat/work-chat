@@ -11889,7 +11889,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "work-chat"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -11939,7 +11939,7 @@ dependencies = [
 
 [[package]]
 name = "work-chat-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -11980,7 +11980,7 @@ dependencies = [
 
 [[package]]
 name = "work-chat-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -12002,7 +12002,7 @@ dependencies = [
 
 [[package]]
 name = "work-chat-update-tools"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "minisign",
