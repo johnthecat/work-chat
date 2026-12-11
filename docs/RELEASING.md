@@ -1,8 +1,9 @@
 # Releasing
 
 Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`. It builds
-every platform in parallel. Then it attests each file and attaches them all,
-with a `SHA256SUMS`, to a **draft** GitHub release, which you publish by hand.
+every platform in parallel. Then it attests each file and publishes them all,
+with a `SHA256SUMS`, in a GitHub release. GitHub writes its title and notes:
+the changes since the last release.
 
 | File | Built by | Runner |
 | --- | --- | --- |
@@ -134,11 +135,10 @@ only from this computer.
    has reviewers: one for the macOS build, one for publishing (it signs the
    updates). Building takes a while, longest for macOS (two architectures),
    unless a run on `main` saved the cache.
-4. Open the draft release and check the notes. The workflow puts the files in
-   `packaging/*/release-notes*.md` above GitHub's generated changelog.
-   Download a file or two and try them, then publish. Installed copies
-   find the new version once it is published (and `latest.json` is among
-   its files), within about 4 hours.
+4. The release is published when the run ends. Installed copies find the
+   new version (`latest.json` is among its files) within about 4 hours. To
+   try the files before anyone gets them, run Release by hand on the branch
+   first: it builds the same files and keeps them as the run's artifacts.
 
 ### macOS built by hand
 
@@ -154,8 +154,8 @@ as "not acquired"), build macOS on a Mac instead:
 3. `gh release upload <tag>` the `.dmg` and `.app.tar.gz` from
    `target/release-macos/`, then upload a `SHA256SUMS` that lists them too
    (`--clobber`).
-4. In the draft's notes, say that the macOS files were built outside the
-   workflow: they have no attestation. `latest.json` has no macOS entry,
+4. Edit the release's notes to say that the macOS files were built outside
+   the workflow: they have no attestation. `latest.json` has no macOS entry,
    so installed Macs get a link to the release page rather than the update.
 
 ## macOS
@@ -166,11 +166,10 @@ A signed release is a DMG with one universal app. The app is signed with a
 offline.
 
 **For now, macOS releases are unsigned.** Without the secrets below, the
-workflow builds `WorkChat-<v>-macos-unsigned.dmg` with an ad hoc signature
-and uses `packaging/macos/release-notes-unsigned.md` for its notes. The
-README's *Install* section has the steps to get past Gatekeeper. Once the
-secrets are added, the next tag is signed and notarized, and nothing else
-needs to change.
+workflow builds `WorkChat-<v>-macos-unsigned.dmg` with an ad hoc signature.
+The README's *Install* section has the steps to get past Gatekeeper. Once
+the secrets are added, the next tag is signed and notarized, and nothing
+else needs to change.
 
 ### Why a paid Apple account is needed
 
