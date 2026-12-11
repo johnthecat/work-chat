@@ -98,12 +98,25 @@ pub struct EventEntry {
 /// Why a message in an encrypted room can't be fully trusted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shield {
+    pub code: ShieldCode,
     /// Red: a real problem (not encrypted, sender mismatch, identity
     /// changed). Grey: only unconfirmed.
     pub red: bool,
     pub reason: &'static str,
     /// What it means, in a sentence or two, for a tooltip.
     pub detail: &'static str,
+}
+
+/// What a [`Shield`] is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShieldCode {
+    SentInClear,
+    MismatchedSender,
+    VerificationViolation,
+    UnverifiedIdentity,
+    UnsignedDevice,
+    UnknownDevice,
+    AuthenticityNotGuaranteed,
 }
 
 fn shield(event: &EventTimelineItem) -> Option<Shield> {
@@ -113,28 +126,41 @@ fn shield(event: &EventTimelineItem) -> Option<Shield> {
         State::Grey { code } => (false, code),
         State::None => return None,
     };
-    let (reason, detail) = match code {
-        Code::SentInClear => ("Not encrypted", "This message was sent unencrypted in an encrypted chat."),
+    let (code, reason, detail) = match code {
+        Code::SentInClear => {
+            (ShieldCode::SentInClear, "Not encrypted", "This message was sent unencrypted in an encrypted chat.")
+        }
         Code::MismatchedSender => (
+            ShieldCode::MismatchedSender,
             "Sender not confirmed",
             "The session that sent this message doesn\u{2019}t belong to the person shown as its sender.",
         ),
         Code::VerificationViolation => (
+            ShieldCode::VerificationViolation,
             "Sender\u{2019}s identity changed",
             "The sender was verified before, but their identity has changed since. Verify them again.",
         ),
-        Code::UnverifiedIdentity => ("Sender not verified", "You haven\u{2019}t verified the sender."),
-        Code::UnsignedDevice => {
-            ("Unverified session", "The sender hasn\u{2019}t verified the session they sent this from.")
+        Code::UnverifiedIdentity => {
+            (ShieldCode::UnverifiedIdentity, "Sender not verified", "You haven\u{2019}t verified the sender.")
         }
-        Code::UnknownDevice => ("Unknown session", "This message was sent from a session that is unknown or deleted."),
+        Code::UnsignedDevice => (
+            ShieldCode::UnsignedDevice,
+            "Unverified session",
+            "The sender hasn\u{2019}t verified the session they sent this from.",
+        ),
+        Code::UnknownDevice => (
+            ShieldCode::UnknownDevice,
+            "Unknown session",
+            "This message was sent from a session that is unknown or deleted.",
+        ),
         Code::AuthenticityNotGuaranteed => (
+            ShieldCode::AuthenticityNotGuaranteed,
             "Authenticity not guaranteed",
             "This message\u{2019}s key came from the key backup, which can\u{2019}t confirm who sent it. \
              Usual for messages sent before this session signed in.",
         ),
     };
-    Some(Shield { red, reason, detail })
+    Some(Shield { code, red, reason, detail })
 }
 
 impl EventEntry {
@@ -307,6 +333,8 @@ pub struct MediaItem {
     pub media: Media,
     pub thumbnail: Option<Media>,
     pub filename: String,
+    /// The file's type as the sender gave it (`image/png`).
+    pub mimetype: Option<String>,
     pub caption: Option<String>,
     /// Pixel dimensions, when the sender included them.
     pub width: Option<u32>,
@@ -363,6 +391,42 @@ impl Session {
             .build()
             .await
             .context("opening the room")?;
+        let own_user_id = self.user_id();
+        let can_redact_others =
+            room.power_levels().await.is_ok_and(|levels| levels.user_can_redact_event_of_other(&own_user_id));
+        Ok(RoomTimeline {
+            room,
+            context: Arc::new(ConvertContext { own_user_id, can_redact_others }),
+            thread_root: None,
+            timeline: Arc::new(timeline),
+        })
+    }
+}
+
+impl Session {
+    /// A room's timeline around one message, with up to `context` events on
+    /// each side; it pages both ways from there. A message in a thread
+    /// opens that thread.
+    pub async fn open_timeline_at(
+        &self,
+        room_id: &matrix_sdk::ruma::RoomId,
+        event_id: OwnedEventId,
+        context: u16,
+    ) -> Result<RoomTimeline> {
+        use matrix_sdk_ui::timeline::TimelineEventFocusThreadMode;
+        let room = self.room(room_id)?;
+        let timeline = room
+            .timeline_builder()
+            .with_focus(TimelineFocus::Event {
+                target: event_id,
+                num_context_events: context,
+                thread_mode: TimelineEventFocusThreadMode::Automatic { hide_threaded_events: true },
+            })
+            .event_filter(shown_in_timeline)
+            .add_failed_to_parse(false)
+            .build()
+            .await
+            .context("loading the message")?;
         let own_user_id = self.user_id();
         let can_redact_others =
             room.power_levels().await.is_ok_and(|levels| levels.user_can_redact_event_of_other(&own_user_id));
@@ -517,6 +581,23 @@ impl RoomTimeline {
     /// Load older messages. Returns true once the start of the room is reached.
     pub async fn paginate_backwards(&self, count: u16) -> Result<bool> {
         self.timeline.paginate_backwards(count).await.context("loading older messages")
+    }
+
+    /// Load newer messages, on a timeline opened at a message. Returns true
+    /// once the newest is reached (a live timeline always has it).
+    pub async fn paginate_forwards(&self, count: u16) -> Result<bool> {
+        self.timeline.paginate_forwards(count).await.context("loading newer messages")
+    }
+
+    /// Load what the message `event_id` replies to, when the timeline
+    /// hasn't yet.
+    pub async fn load_reply(&self, event_id: &matrix_sdk::ruma::EventId) -> Result<()> {
+        self.timeline.fetch_details_for_event(event_id).await.context("loading the message replied to")
+    }
+
+    /// What the timeline holds now, oldest first, without following it.
+    pub async fn entries(&self) -> Vec<TimelineEntry> {
+        self.timeline.items().await.iter().map(|item| convert(item, &self.context)).collect()
     }
 
     /// Send a message, optionally as a reply; Markdown is converted to HTML.
@@ -862,6 +943,7 @@ fn event_body(content: &TimelineItemContent, sender_name: &str, own: &OwnedUserI
                     media: Media::new(image.source.clone()),
                     thumbnail: info.and_then(|i| i.thumbnail_source.clone()).map(Media::new),
                     filename: image.filename().to_owned(),
+                    mimetype: info.and_then(|i| i.mimetype.clone()),
                     caption: image.caption().map(ToOwned::to_owned),
                     width: info.and_then(|i| i.width).map(uint),
                     height: info.and_then(|i| i.height).map(uint),
@@ -875,6 +957,7 @@ fn event_body(content: &TimelineItemContent, sender_name: &str, own: &OwnedUserI
                     media: Media::new(video.source.clone()),
                     thumbnail: info.and_then(|i| i.thumbnail_source.clone()).map(Media::new),
                     filename: video.filename().to_owned(),
+                    mimetype: info.and_then(|i| i.mimetype.clone()),
                     caption: video.caption().map(ToOwned::to_owned),
                     width: info.and_then(|i| i.width).map(uint),
                     height: info.and_then(|i| i.height).map(uint),
@@ -888,6 +971,7 @@ fn event_body(content: &TimelineItemContent, sender_name: &str, own: &OwnedUserI
                     media: Media::new(audio.source.clone()),
                     thumbnail: None,
                     filename: audio.filename().to_owned(),
+                    mimetype: info.and_then(|i| i.mimetype.clone()),
                     caption: audio.caption().map(ToOwned::to_owned),
                     width: None,
                     height: None,
@@ -916,6 +1000,7 @@ fn event_body(content: &TimelineItemContent, sender_name: &str, own: &OwnedUserI
                     media: Media::new(file.source.clone()),
                     thumbnail: info.and_then(|i| i.thumbnail_source.clone()).map(Media::new),
                     filename: file.filename().to_owned(),
+                    mimetype: info.and_then(|i| i.mimetype.clone()),
                     caption: file.caption().map(ToOwned::to_owned),
                     width: None,
                     height: None,
@@ -936,6 +1021,7 @@ fn event_body(content: &TimelineItemContent, sender_name: &str, own: &OwnedUserI
                 media: Media::new(content.source.clone().into()),
                 thumbnail: None,
                 filename: content.body.clone(),
+                mimetype: content.info.mimetype.clone(),
                 caption: None,
                 width: content.info.width.map(uint),
                 height: content.info.height.map(uint),

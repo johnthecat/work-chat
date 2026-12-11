@@ -459,6 +459,17 @@ async fn convert_diff(
     }
 }
 
+/// When something last happened in `room` (milliseconds since the Unix
+/// epoch), as far as the app knows.
+pub async fn last_activity(room: &Room) -> Option<u64> {
+    match room.latest_event().await {
+        LatestEventValue::Remote { timestamp, .. }
+        | LatestEventValue::Local { timestamp, .. }
+        | LatestEventValue::RemoteInvite { timestamp, .. } => Some(timestamp.0.into()),
+        LatestEventValue::None => None,
+    }
+}
+
 async fn room_entry(room: &Room) -> RoomEntry {
     let last_message = match room.latest_event().await {
         LatestEventValue::Remote { timestamp, is_own, profile, sender, content } => {

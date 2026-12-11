@@ -50,6 +50,14 @@ pub fn webview_dir() -> Result<PathBuf> {
     Ok(data_dir()?.join("webview"))
 }
 
+/// Folder of the logs of what AI agents asked (crates/mcp), one per agent;
+/// readable only by this user.
+pub fn agent_logs_dir() -> Result<PathBuf> {
+    let dir = data_dir()?.join("agent-logs");
+    create_private_dir(&dir)?;
+    Ok(dir)
+}
+
 /// Folder for decrypted files opened in external apps.
 pub(crate) fn open_dir() -> Result<PathBuf> {
     Ok(dirs::cache_dir().context("no cache directory on this system")?.join(APP_DIR).join("open"))
@@ -345,12 +353,34 @@ impl SavedSession {
 }
 
 fn keychain_entry() -> Result<keyring_core::Entry> {
+    keychain_entry_for(KEYCHAIN_ACCOUNT)
+}
+
+fn keychain_entry_for(account: &str) -> Result<keyring_core::Entry> {
     static INIT: Once = Once::new();
     INIT.call_once(|| match platform_store() {
         Ok(store) => keyring_core::set_default_store(store),
         Err(error) => tracing::error!(%error, "no OS credential store available"),
     });
-    keyring_core::Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).context("the OS credential store is unavailable")
+    keyring_core::Entry::new(KEYCHAIN_SERVICE, account).context("the OS credential store is unavailable")
+}
+
+/// The keychain entry for the AI agents the user let in (crates/mcp): in
+/// the OS credential store rather than a file, so no other program can add
+/// itself to the list.
+const AGENTS_ACCOUNT: &str = "ai-agents";
+
+/// The saved list of AI agents the user let in; `None` before the first.
+pub fn load_agents() -> Result<Option<Vec<u8>>> {
+    match keychain_entry_for(AGENTS_ACCOUNT)?.get_secret() {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(keyring_core::Error::NoEntry) => Ok(None),
+        Err(error) => Err(error).context("reading the AI agents from the OS credential store"),
+    }
+}
+
+pub fn save_agents(bytes: &[u8]) -> Result<()> {
+    keychain_entry_for(AGENTS_ACCOUNT)?.set_secret(bytes).context("saving the AI agents in the OS credential store")
 }
 
 #[cfg(target_os = "macos")]

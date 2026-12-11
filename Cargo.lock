@@ -11932,6 +11932,7 @@ dependencies = [
  "windows 0.62.2",
  "winresource",
  "work-chat-core",
+ "work-chat-mcp",
  "wry",
  "zbus 5.19.0",
 ]
@@ -11975,6 +11976,28 @@ dependencies = [
  "wiremock",
  "work-chat-update-tools",
  "zbus-secret-service-keyring-store",
+]
+
+[[package]]
+name = "work-chat-mcp"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "matrix-sdk",
+ "rand 0.9.5",
+ "reqwest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "url",
+ "work-chat-core",
 ]
 
 [[package]]

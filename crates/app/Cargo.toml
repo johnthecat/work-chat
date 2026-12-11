@@ -12,6 +12,8 @@ regex = "=1.13.2"
 # Colours are defined and adjusted in OkLCH. Exact pin: pre-1.0.
 color = "=0.3.3"
 work-chat-core.workspace = true
+# The MCP server for AI agents, and the `work-chat mcp` bridge (mcp.rs).
+work-chat-mcp.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
 gpui-base.workspace = true

@@ -25,6 +25,9 @@ It's built to keep company conversations on the company's devices and server:
 - **Live location:** share yours for a set time, and see other people's.
 - **Rooms and spaces:** create them, change their settings and roles, and
   report messages or people to server admins.
+- **AI agents:** an optional MCP server lets agents you approve, such as
+  Claude Code, read your chats, messages and files and open them in the app
+  (see [below](#ai-agents-mcp)).
 
 What's planned next is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -160,6 +163,62 @@ The app updates itself where it can replace its own files:
 
 Anywhere else, such as running from the DMG or a folder you can't write
 to, the app tells you about the new version and links to its download page.
+
+### AI agents (MCP)
+
+AI agents, such as Claude Code, can use Work Chat through the
+[Model Context Protocol](https://modelcontextprotocol.io) (revision
+2026-07-28). They can read everything you can in Work Chat: your rooms,
+messages, threads and files, people, spaces and sessions. They can also
+open a room, a message or a profile in the app. They can't send messages,
+join rooms or mark anything as read.
+
+What an agent reads can leave your computer: an agent sends what it reads
+to the AI service behind it. Approve only agents your organization allows.
+
+This is off by default. Turn it on in **Settings → Privacy and security →
+AI agents**. The app then runs an MCP server (Streamable HTTP) on
+`127.0.0.1`, which only programs on your computer can reach. It keeps the
+same port across restarts. Settings shows its address, and **Copy prompt to
+connect** copies instructions you can paste into an agent so it connects
+itself. With Claude Code:
+
+```sh
+claude mcp add --transport http --scope user work-chat http://127.0.0.1:PORT/mcp
+```
+
+Then run `/mcp` in Claude Code and authenticate.
+
+Agents sign in with OAuth 2.1, following the MCP authorization spec, and
+Work Chat is the authorization server:
+
+- The first time an agent connects, your browser opens and Work Chat asks
+  whether to let it in. You answer in the app, not on the web page, so a
+  program can't approve itself. The dialog shows the website that vouches
+  for the agent's name, when one does, and where its access goes.
+- Agents register with a Client ID Metadata Document or by dynamic
+  registration. PKCE is required, and tokens are bound to this server.
+- Access tokens last an hour. Refresh tokens change on every use, and if an
+  old one comes back (it was copied), the agent is let go.
+- Settings lists the agents you let in. **Forget** ends an agent's access
+  at once. An agent unused for 90 days has to ask again.
+- The list is kept in the OS keychain, as hashes of the tokens only.
+- Every request an agent sends is written to its own log, which **Log**
+  next to the agent in Settings opens. Each line has the time, the method
+  and the parameters (such as the tool and its arguments). What the app
+  answered and tokens are never written. The logs are in `agent-logs` in
+  the app’s data folder, readable only by you, and are kept after you
+  forget an agent.
+- The server answers only requests addressed to `127.0.0.1` or
+  `localhost` that don't come from another website, so a web page can't
+  reach it, even through DNS rebinding.
+
+Rooms, people and messages are identified by the same Matrix links people
+share (`https://matrix.to/#/…` or `matrix:` URIs). Search results include
+one for each item, and `open` accepts them.
+
+Every call, result, error and the sign-in flow are described in
+[crates/mcp/README.md](crates/mcp/README.md).
 
 ## Build from source
 

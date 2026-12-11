@@ -27,5 +27,6 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     if new_theme != theme {
         crate::theme::apply(new_theme, cx);
     }
+    crate::mcp::settings_changed(cx);
     cx.refresh_windows();
 }

@@ -1,0 +1,36 @@
+[package]
+name = "work-chat-mcp"
+description = "MCP server (protocol revision 2026-07-28, Streamable HTTP with OAuth): lets AI agents look up chats and people in Work Chat and open them."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+readme = "README.md"
+
+[dependencies]
+work-chat-core.workspace = true
+# Room states and fields the core crate hands out as SDK rooms.
+matrix-sdk.workspace = true
+anyhow.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+url.workspace = true
+rand.workspace = true
+chrono.workspace = true
+# The tools' JSON schemas, from their types; the version gpui already builds.
+schemars = "=1.2.3"
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+# The HTTP server, on 127.0.0.1; the version matrix-sdk already builds.
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "json", "form", "query"] }
+# Token hashes and PKCE.
+sha2 = "=0.10.9"
+base64 = "=0.22.1"
+# Fetching agents' Client ID Metadata Documents (OAuth client registration);
+# the version core uses.
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "rt", "sync", "time", "macros", "rt-multi-thread"] }

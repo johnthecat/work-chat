@@ -1,0 +1,418 @@
+//! AI agents (MCP clients such as Claude Code): the MCP server in
+//! crates/mcp, on 127.0.0.1 while the user allows it in Settings. Agents
+//! sign in with OAuth; the user approves each one here, in a dialog, and
+//! can let any of them go in Settings.
+
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+use gpui::{
+    AnyElement, AnyWindowHandle, App, ClipboardItem, Global, IntoElement as _, ParentElement as _, SharedString,
+    Styled as _, Task, WeakEntity, div, px,
+};
+use gpui_component::{
+    ActiveTheme as _, Sizable as _, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    h_flex, v_flex,
+};
+use tokio::sync::{mpsc, oneshot, watch};
+use work_chat_core::{Session, links::Permalink};
+use work_chat_mcp::{Agent, AuditLog, Authority, ConsentRequest};
+
+use crate::{
+    theme::{self, TextScale as _},
+    views::MainView,
+};
+
+struct Agents {
+    /// The signed-in session, for the server's tools.
+    session: watch::Sender<Option<Session>>,
+    /// Links the `open` tool asks to show.
+    open: mpsc::UnboundedSender<Permalink>,
+    /// Where links open, while signed in.
+    main: Option<(WeakEntity<MainView>, AnyWindowHandle)>,
+    /// The agents let in; loaded from the keychain the first time the
+    /// server starts.
+    authority: Option<Arc<Authority>>,
+    /// What each agent asked, a file per agent.
+    log: Option<Arc<AuditLog>>,
+    server: Option<Running>,
+    /// Why the server could not start.
+    error: Option<String>,
+    _opening: Task<()>,
+}
+
+struct Running {
+    port: u16,
+    /// Dropping these stops the server and every connection, and drops
+    /// the approval dialogs' requests (which says no to them).
+    _serving: Task<anyhow::Result<()>>,
+    _consent: Task<()>,
+    _changes: Task<()>,
+}
+
+impl Global for Agents {}
+
+pub fn init(cx: &mut App) {
+    let (open, mut links) = mpsc::unbounded_channel();
+    let opening = cx.spawn(async move |cx| {
+        while let Some(link) = links.recv().await {
+            tracing::debug!("AI agent: opening a link");
+            cx.update(|cx| show(link, cx));
+        }
+    });
+    cx.set_global(Agents {
+        session: watch::Sender::new(None),
+        open,
+        main: None,
+        authority: None,
+        log: None,
+        server: None,
+        error: None,
+        _opening: opening,
+    });
+    settings_changed(cx);
+}
+
+/// Signed in: the tools work on `session`, and links open in `main`.
+pub fn signed_in(session: Session, main: WeakEntity<MainView>, window: AnyWindowHandle, cx: &mut App) {
+    let agents = cx.global_mut::<Agents>();
+    agents.session.send_replace(Some(session));
+    agents.main = Some((main, window));
+}
+
+pub fn signed_out(cx: &mut App) {
+    let agents = cx.global_mut::<Agents>();
+    agents.session.send_replace(None);
+    agents.main = None;
+}
+
+/// Start or stop the server as the setting says.
+pub fn settings_changed(cx: &mut App) {
+    let wanted = crate::settings::get(cx).ai_agents;
+    let running = cx.global::<Agents>().server.is_some();
+    if wanted && !running {
+        start(cx);
+    } else if !wanted && running {
+        let agents = cx.global_mut::<Agents>();
+        agents.server = None;
+        agents.error = None;
+    }
+}
+
+fn start(cx: &mut App) {
+    let authority = match cx.global::<Agents>().authority.clone() {
+        Some(authority) => authority,
+        None => {
+            let (consent, _) = mpsc::unbounded_channel();
+            let authority = Authority::new(Box::new(Keychain), consent);
+            cx.global_mut::<Agents>().authority = Some(authority.clone());
+            authority
+        }
+    };
+    // The port agents were set up with, so they keep working; another if
+    // it is taken (they then have to be set up again).
+    let saved = crate::settings::get(cx).ai_agents_port;
+    let bound = saved
+        .and_then(|port| std::net::TcpListener::bind(("127.0.0.1", port)).ok())
+        .map_or_else(|| std::net::TcpListener::bind(("127.0.0.1", 0)), Ok)
+        .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
+        .and_then(|listener| Ok((listener.local_addr()?.port(), listener)));
+    let (port, listener) = match bound {
+        Ok(bound) => bound,
+        Err(error) => {
+            tracing::warn!("AI agents can't connect: {error}");
+            cx.global_mut::<Agents>().error = Some(format!("Could not start: {error}"));
+            return;
+        }
+    };
+    if saved.is_some_and(|saved| saved != port) {
+        tracing::warn!("AI agents: port {} is taken; now on {port}", saved.unwrap_or_default());
+    }
+
+    let (consent, requests) = mpsc::unbounded_channel();
+    authority.set_consent(consent);
+    let log = match work_chat_core::agent_logs_dir() {
+        Ok(dir) => Some(Arc::new(AuditLog::new(dir))),
+        Err(error) => {
+            tracing::warn!("AI agents' requests won’t be logged: {error:#}");
+            None
+        }
+    };
+    cx.global_mut::<Agents>().log = log.clone();
+    let agents = cx.global::<Agents>();
+    let backend = work_chat_mcp::SessionBackend::new(agents.session.subscribe(), agents.open.clone());
+    let server = Arc::new(work_chat_mcp::Server::new(backend));
+    let serving = {
+        let authority = authority.clone();
+        crate::runtime::spawn(cx, async move {
+            let served = match tokio::net::TcpListener::from_std(listener) {
+                Ok(listener) => work_chat_mcp::http::serve(listener, server, authority, log).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = served {
+                tracing::warn!("AI agents can’t connect: {error}");
+            }
+        })
+    };
+    let consent = cx.spawn(async move |cx| ask(requests, cx).await);
+    let mut changed = authority.changes();
+    let changes = cx.spawn(async move |cx| {
+        while changed.changed().await.is_ok() {
+            cx.update(|cx| cx.refresh_windows());
+        }
+    });
+    let agents = cx.global_mut::<Agents>();
+    agents.server = Some(Running { port, _serving: serving, _consent: consent, _changes: changes });
+    agents.error = None;
+    if saved != Some(port) {
+        crate::settings::update(cx, |settings| settings.ai_agents_port = Some(port));
+    }
+}
+
+/// The list of agents, in the OS credential store.
+struct Keychain;
+
+impl work_chat_mcp::Vault for Keychain {
+    fn load(&self) -> anyhow::Result<Option<Vec<u8>>> {
+        work_chat_core::load_agents()
+    }
+    fn save(&self, bytes: &[u8]) -> anyhow::Result<()> {
+        work_chat_core::save_agents(bytes)
+    }
+}
+
+/// Ask the user about each agent that wants in, one at a time.
+async fn ask(mut requests: mpsc::UnboundedReceiver<ConsentRequest>, cx: &mut gpui::AsyncApp) {
+    while let Some(request) = requests.recv().await {
+        let (done, answered) = oneshot::channel();
+        cx.update(|cx| open_consent(request, done, cx));
+        answered.await.ok();
+    }
+}
+
+fn open_consent(request: ConsentRequest, done: oneshot::Sender<()>, cx: &mut App) {
+    let main = cx.global::<Agents>().main.as_ref().map(|(_, window)| *window);
+    let Some(window) = main.or_else(|| cx.windows().first().copied()) else {
+        // Nowhere to ask: no (the request is dropped).
+        return;
+    };
+    let name = request.name.clone();
+    let who = match &request.verified_host {
+        Some(host) => format!("“{name}”, as {host} vouches,"),
+        None => format!("An app calling itself “{name}”"),
+    };
+    let caution = match &request.verified_host {
+        Some(_) => "",
+        None => " Its name is not verified: allow it only if you are connecting it yourself right now.",
+    };
+    let description: SharedString = format!(
+        "{who} wants to read your chats, messages, files and people, and open them in Work Chat. It can't send \
+         anything, and what it reads may go to the AI service behind it.\
+         {caution}\n\nIts access goes to {}.",
+        request.redirect_host
+    )
+    .into();
+    // Whichever button, Escape or closing the dialog: one answer.
+    let reply = Rc::new(RefCell::new(Some((request.reply, done))));
+    let answer = move |allowed: bool| {
+        let reply = reply.clone();
+        move || {
+            if let Some((reply, done)) = reply.borrow_mut().take() {
+                reply.send(allowed).ok();
+                done.send(()).ok();
+            }
+        }
+    };
+    let shown = window.update(cx, |_, window, cx| {
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (allow, deny, close) = (answer(true), answer(false), answer(false));
+            alert
+                .title("Let an AI agent in?")
+                .description(description.clone())
+                .confirm()
+                .close_button(true)
+                .keyboard(true)
+                .ok_text("Allow")
+                .cancel_text("Deny")
+                .on_ok(move |_, _, _| {
+                    allow();
+                    true
+                })
+                .on_cancel(move |_, _, _| {
+                    deny();
+                    true
+                })
+                .on_close(move |_, _, _| close())
+        });
+        window.activate_window();
+    });
+    if shown.is_err() {
+        return;
+    }
+    cx.activate(true);
+    request_attention();
+}
+
+/// macOS keeps a background app from coming forward by itself: bounce its
+/// Dock icon until the user switches to it.
+fn request_attention() {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            NSApplication::sharedApplication(mtm).requestUserAttention(NSRequestUserAttentionType::CriticalRequest);
+        }
+    }
+}
+
+/// Show what an agent asked to open, and bring the app forward.
+fn show(link: Permalink, cx: &mut App) {
+    let Some((main, window)) = cx.global::<Agents>().main.clone() else {
+        tracing::debug!("AI agent: nothing to open a link in");
+        return;
+    };
+    let shown = window.update(cx, |_, window, cx| {
+        main.update(cx, |main, cx| main.open_link(link, window, cx))?;
+        window.activate_window();
+        anyhow::Ok(())
+    });
+    if let Err(error) = shown.and_then(|shown| shown) {
+        tracing::debug!("AI agent: could not open a link: {error:#}");
+    }
+    cx.activate(true);
+    request_attention();
+}
+
+fn url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/mcp")
+}
+
+/// What to give an agent so it connects itself.
+fn prompt(port: u16) -> String {
+    let url = url(port);
+    format!(
+        "Set up the Work Chat MCP server, then explain to the user what it gives you. Follow these steps \
+         in order.\n\
+         \n\
+         Work Chat is a Matrix chat app running on this computer. Its MCP server:\n\
+         - URL: {url}\n\
+         - Transport: Streamable HTTP, MCP protocol 2026-07-28\n\
+         - Sign-in: OAuth 2.1 with PKCE, dynamic client registration and Client ID Metadata Documents. \
+         There is no API key.\n\
+         \n\
+         Step 1. Check whether it is already connected. If you have tools from a server named work-chat, \
+         call its get_current_user tool. If that succeeds, go to step 4. If it fails with an authorization \
+         error, go to step 3.\n\
+         \n\
+         Step 2. Add the server.\n\
+         - Claude Code: run `claude mcp get work-chat`. If it exists with a URL other than {url}, run \
+         `claude mcp remove work-chat --scope user`. Then, unless it already exists with this URL, run \
+         `claude mcp add --transport http --scope user work-chat {url}`.\n\
+         - Any other MCP client: add a remote (HTTP) MCP server named work-chat with this URL, by its own \
+         configuration. If you can't change it yourself, give the user exact instructions and wait.\n\
+         If the connection is refused, Work Chat is closed or the server is off: ask the user to open Work \
+         Chat and turn on Settings → Privacy and security → AI agents, then retry.\n\
+         \n\
+         Step 3. Sign in. Only the user can do this; don't try to do it for them. Ask them to:\n\
+         1. In Claude Code, run /mcp, pick work-chat and choose Authenticate. (In another client, use its \
+         sign-in for the server.) A browser page opens.\n\
+         2. Click Allow in the dialog Work Chat shows.\n\
+         Wait until they say it's done, then call get_current_user. If the work-chat tools still don't \
+         appear, ask them to restart this session and paste this prompt again.\n\
+         \n\
+         Step 4. Tell the user, briefly, that it is connected as the user get_current_user returned, and \
+         what it is for: answering questions about their chats and finding things in them. With it you can:\n\
+         - List and search their rooms, direct chats and spaces, with unread counts, members and settings.\n\
+         - Read messages and threads, search messages (encrypted rooms included), and see pinned messages \
+         and edits.\n\
+         - Open files sent in messages: images, documents, audio.\n\
+         - Look up people: profiles, presence, roles.\n\
+         - Preview public rooms and the rooms of a space, and list their signed-in sessions.\n\
+         - Open a room, message or person in the Work Chat window.\n\
+         It can't send messages, join rooms or mark anything as read. Say that what you read from it goes \
+         to the AI service you run on, and that the user can remove your access in Work Chat under \
+         Settings → Privacy and security → AI agents.\n\
+         \n\
+         Rooms, messages and people are named by Matrix links (https://matrix.to/#/…). Every result carries \
+         them; pass them back to other tools as they are."
+    )
+}
+
+/// Under the setting, while it is on: the address, the prompt to copy, and
+/// the agents let in, each with Forget.
+pub fn settings_rows(cx: &App) -> Vec<AnyElement> {
+    if !crate::settings::get(cx).ai_agents {
+        return Vec::new();
+    }
+    let agents = cx.global::<Agents>();
+    let mut rows = Vec::new();
+    let muted = |text: String| div().text_small().text_color(theme::text_muted()).child(text);
+    match (&agents.server, &agents.error) {
+        (Some(running), _) => {
+            let port = running.port;
+            rows.push(
+                h_flex()
+                    .px_4()
+                    .py_1()
+                    .gap_4()
+                    .child(v_flex().flex_1().min_w_0().child(muted("Address".into())).child(
+                        div().font_family(cx.theme().mono_font_family.clone()).text_small().truncate().child(url(port)),
+                    ))
+                    .child(
+                        Button::new("settings-ai-agents-prompt")
+                            .small()
+                            .label("Copy prompt to connect")
+                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(prompt(port)))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        (None, Some(error)) => rows
+            .push(div().px_4().py_1().text_small().text_color(theme::danger()).child(error.clone()).into_any_element()),
+        (None, None) => {}
+    }
+
+    let list: Vec<Agent> = agents.authority.as_ref().map(|authority| authority.agents()).unwrap_or_default();
+    rows.push(
+        div().px_4().pt_2().text_small().text_color(theme::text_muted()).child("Agents let in").into_any_element(),
+    );
+    if list.is_empty() {
+        rows.push(muted("None yet. An agent asks here the first time it connects.".into()).px_4().into_any_element());
+    }
+    for (ix, agent) in list.into_iter().enumerate() {
+        let who = agent.verified_host.clone().unwrap_or_else(|| "name not verified".to_owned());
+        let used = crate::format::list_time(agent.last_used_at * 1000);
+        let log = agents.log.as_ref().map(|log| log.path(&agent.id)).filter(|path| path.exists());
+        let id = agent.id.clone();
+        rows.push(
+            h_flex()
+                .px_4()
+                .py_1()
+                .gap_4()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(agent.name))
+                        .child(muted(format!("{who} · last used {used}")).truncate()),
+                )
+                .children(log.map(|path| {
+                    Button::new(("settings-ai-agent-log", ix))
+                        .ghost()
+                        .small()
+                        .label("Log")
+                        .on_click(move |_, _, _| crate::external::open_file(&path))
+                }))
+                .child(Button::new(("settings-ai-agent-forget", ix)).ghost().small().label("Forget").on_click(
+                    move |_, _, cx| {
+                        if let Some(authority) = &cx.global::<Agents>().authority {
+                            authority.forget(&id);
+                        }
+                    },
+                ))
+                .into_any_element(),
+        );
+    }
+    rows.push(div().h(px(4.)).into_any_element());
+    rows
+}

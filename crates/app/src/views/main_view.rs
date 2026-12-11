@@ -1089,7 +1089,7 @@ impl MainView {
 
     /// A Matrix link: people open their profile, rooms open (or offer to
     /// join), messages open their room and scroll to them.
-    fn open_link(&mut self, link: Permalink, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_link(&mut self, link: Permalink, window: &mut Window, cx: &mut Context<Self>) {
         match link {
             Permalink::User(user_id) => {
                 let room_id = self.chat.as_ref().map(|chat| chat.read(cx).room.id.clone());

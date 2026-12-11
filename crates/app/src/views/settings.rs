@@ -407,9 +407,9 @@ impl Render for SettingsDialog {
         {
             self.status.update(cx, |input, cx| input.set_value(loaded, window, cx));
         }
-        let (link_previews, verified_only) = {
+        let (link_previews, verified_only, ai_agents) = {
             let settings = crate::settings::get(cx);
-            (settings.link_previews, settings.verified_sessions_only)
+            (settings.link_previews, settings.verified_sessions_only, settings.ai_agents)
         };
         Modal::new("settings", modal::emit(cx, || SettingsEvent::Close))
             .title("Settings")
@@ -464,6 +464,14 @@ impl Render for SettingsDialog {
                                 verified_only,
                                 |s| s.verified_sessions_only = !s.verified_sessions_only,
                             ))
+                            .child(self.toggle(
+                                "settings-ai-agents",
+                                "AI agents",
+                                "AI agents you approve, like Claude Code, can read your chats, messages and files, and open them here (MCP, on this computer only). They can’t send anything. What they read may go to the AI service behind them.",
+                                ai_agents,
+                                |s| s.ai_agents = !s.ai_agents,
+                            ))
+                            .children(crate::mcp::settings_rows(cx))
                             .child(self.action_row(
                                 "settings-devices",
                                 Lucide::Monitor,

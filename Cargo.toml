@@ -10,6 +10,7 @@ repository = "https://github.com/johnthecat/work-chat"
 
 [workspace.dependencies]
 work-chat-core = { path = "crates/core" }
+work-chat-mcp = { path = "crates/mcp" }
 
 # Matrix. Exact pins: the SDK is pre-1.0 and its APIs move between minors.
 matrix-sdk = { version = "=0.20.0", default-features = false, features = ["e2e-encryption", "automatic-room-key-forwarding", "sqlite", "bundled-sqlite", "rustls-aws-lc-rs", "sso-login", "local-server", "markdown", "experimental-search", "qrcode", "experimental-widgets"] }

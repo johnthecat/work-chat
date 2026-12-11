@@ -10,6 +10,7 @@ mod external;
 mod format;
 mod link_previews;
 mod location;
+mod mcp;
 mod media;
 mod motion;
 mod notify;
@@ -90,6 +91,7 @@ fn main() {
         link_previews::LinkPreviews::init(cx);
         notify::init(cx);
         settings::init(cx);
+        mcp::init(cx);
         theme::apply(settings::get(cx).theme, cx);
         views::bind_keys(cx);
         views::set_menus(cx);

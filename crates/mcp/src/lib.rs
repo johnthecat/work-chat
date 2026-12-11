@@ -1,0 +1,31 @@
+//! An MCP server for Work Chat: AI agents (Claude Code and others) can look
+//! up the user's chats and people and open them in the app.
+//!
+//! It speaks protocol revision 2026-07-28 over Streamable HTTP on
+//! 127.0.0.1 ([`http`]), only while the user allows it in Settings. Agents
+//! sign in with OAuth 2.1 ([`oauth`]): the app is its own authorization
+//! server, and the user approves each agent in the app.
+//!
+//! The revision is stateless: there is no `initialize` handshake, and every
+//! request carries its protocol version and the client's capabilities.
+//! Rooms, people and messages are named by Matrix links, the ones people
+//! share (`https://matrix.to/#/…`, `matrix:` URIs).
+
+mod audit;
+mod cimd;
+pub mod http;
+pub mod oauth;
+pub mod protocol;
+mod server;
+mod session;
+#[cfg(test)]
+mod tests;
+pub mod tools;
+pub mod types;
+
+pub use audit::AuditLog;
+pub use oauth::{Agent, Authority, ConsentRequest, Vault};
+pub use protocol::PROTOCOL_VERSION;
+pub use server::Server;
+pub use session::SessionBackend;
+pub use tools::Backend;

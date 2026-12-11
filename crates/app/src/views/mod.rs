@@ -224,6 +224,7 @@ impl AppView {
     }
 
     fn show_login(&mut self, notice: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        crate::mcp::signed_out(cx);
         crate::media::MediaCache::global(cx).update(cx, |cache, cx| cache.set_session(None, cx));
         crate::playback::Playback::global(cx).update(cx, |playback, cx| playback.stop(cx));
         crate::link_previews::LinkPreviews::global(cx).update(cx, |previews, cx| previews.clear(cx));
@@ -238,7 +239,8 @@ impl AppView {
 
     fn show_main(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
         crate::media::MediaCache::global(cx).update(cx, |cache, cx| cache.set_session(Some(session.clone()), cx));
-        let main = cx.new(|cx| MainView::new(session, window, cx));
+        let main = cx.new(|cx| MainView::new(session.clone(), window, cx));
+        crate::mcp::signed_in(session, main.downgrade(), window.window_handle(), cx);
         cx.subscribe_in(&main, window, |this, _, SignedOut { notice }, window, cx| {
             this.show_login(notice.clone(), window, cx);
         })
