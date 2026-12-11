@@ -28,6 +28,13 @@ pub struct DeviceInfo {
     pub is_verified: Option<bool>,
 }
 
+impl DeviceInfo {
+    /// Its name, or its ID when it has none.
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(self.id.as_str())
+    }
+}
+
 /// How the user proved it's them, to sign a session out.
 #[derive(Clone, Debug)]
 pub enum Confirmation {
@@ -66,14 +73,12 @@ impl Session {
         let client = self.client();
         let own = client.device_id().map(ToOwned::to_owned);
         let response = client.devices().await.context("loading your sessions")?;
-        let encryption = client.encryption();
+        let known = client.encryption().get_user_devices(&self.user_id()).await.ok();
         let mut devices = Vec::with_capacity(response.devices.len());
         for device in response.devices {
-            let is_verified = encryption
-                .get_device(&self.user_id(), &device.device_id)
-                .await
-                .ok()
-                .flatten()
+            let is_verified = known
+                .as_ref()
+                .and_then(|known| known.get(&device.device_id))
                 // Signed by our own identity, and that identity trusted by this
                 // device: a signature from a reset or stolen identity counts for nothing.
                 .map(|d| d.is_verified());

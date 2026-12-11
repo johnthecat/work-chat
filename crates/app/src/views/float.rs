@@ -123,6 +123,30 @@ struct Pending {
     keep: Vec<Subscription>,
 }
 
+impl Pending {
+    /// A surface with no menu, focus, watch or subscriptions.
+    fn new(id: u64, kind: Kind, parent: AnyWindowHandle, place: Place, content: Content) -> Self {
+        Self {
+            id,
+            kind,
+            menu: None,
+            parent,
+            place,
+            content,
+            size: Rc::default(),
+            focus: None,
+            watch: None,
+            keep: Vec::new(),
+        }
+    }
+}
+
+/// Draws `menu` as a floating surface's content.
+fn menu_content(menu: &Entity<PopupMenu>) -> Content {
+    let menu = menu.clone();
+    Rc::new(move |_: &mut Window, _: &mut App| menu_element(&menu).into_any_element())
+}
+
 /// Subscribes the surface's window to what it shows.
 pub type Watch = Rc<dyn Fn(&mut Window, &mut Context<FloatView>) -> Subscription>;
 
@@ -184,11 +208,7 @@ pub fn menu(
     if menu.read(cx).is_empty() {
         return;
     }
-    let content = {
-        let menu = menu.clone();
-        Rc::new(move |_: &mut Window, _: &mut App| menu_element(&menu).into_any_element()) as Content
-    };
-    open_menu(place, content, &menu, None, window, cx);
+    open_menu(place, menu_content(&menu), &menu, None, window, cx);
 }
 
 /// Opens `content` as a floating menu at `place`, with `menu` in it taking
@@ -208,16 +228,11 @@ pub fn open_menu(
     let dismissed = cx.subscribe(menu, move |_, _: &DismissEvent, cx| close(id, cx));
     let focus = Some(menu.focus_handle(cx));
     floats(cx).pending.push(Pending {
-        id,
-        kind: Kind::Menu,
         menu: Some(menu.entity_id()),
-        parent: window.window_handle(),
-        place,
-        content,
-        size: Rc::default(),
         focus,
         watch,
         keep: vec![dismissed],
+        ..Pending::new(id, Kind::Menu, window.window_handle(), place, content)
     });
     window.refresh();
 }
@@ -400,24 +415,14 @@ fn open_submenu(
     open.set(Some(id));
     // An item chosen there closes every menu.
     let dismissed = cx.subscribe(&menu, |_, _: &DismissEvent, cx| close_menus(cx));
-    let content = {
-        let menu = menu.clone();
-        Rc::new(move |_: &mut Window, _: &mut App| menu_element(&menu).into_any_element()) as Content
-    };
+    let content = menu_content(&menu);
     let menu_box = menu_box(window, cx);
     let anchor =
         Bounds::new(point(menu_box.left(), row.top() - px(MENU_PADDING)), size(menu_box.size.width, row.size.height));
     floats(cx).pending.push(Pending {
-        id,
-        kind: Kind::Submenu,
         menu: Some(menu.entity_id()),
-        parent: window.window_handle(),
-        place: Place::Beside(anchor),
-        content,
-        size: Rc::default(),
-        focus: None,
-        watch: None,
         keep: vec![dismissed],
+        ..Pending::new(id, Kind::Submenu, window.window_handle(), Place::Beside(anchor), content)
     });
     window.refresh();
 }
@@ -528,18 +533,7 @@ fn show_tip(text: SharedString, window: &mut Window, cx: &mut App) {
         tip.shown = Some(id);
         tip._wait = None;
     }
-    floats.pending.push(Pending {
-        id,
-        kind: Kind::Tip,
-        menu: None,
-        parent: handle,
-        place,
-        content,
-        size: Rc::default(),
-        focus: None,
-        watch: None,
-        keep: Vec::new(),
-    });
+    floats.pending.push(Pending::new(id, Kind::Tip, handle, place, content));
     window.refresh();
 }
 

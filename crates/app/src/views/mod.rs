@@ -11,40 +11,6 @@
 //! ```
 
 mod avatar;
-
-/// Ask before an action. `on_ok` runs on `view` if the user agrees and the
-/// view still exists; `danger` paints the button red.
-#[allow(clippy::too_many_arguments)]
-pub fn confirm<T: 'static>(
-    window: &mut Window,
-    cx: &mut gpui::App,
-    view: gpui::WeakEntity<T>,
-    title: impl Into<gpui::SharedString>,
-    description: impl Into<gpui::SharedString>,
-    ok: &'static str,
-    danger: bool,
-    on_ok: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
-) {
-    use gpui::prelude::FluentBuilder as _;
-    use gpui_component::{WindowExt as _, button::ButtonVariant};
-    let (title, description, on_ok) = (title.into(), description.into(), std::rc::Rc::new(on_ok));
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        let (view, on_ok) = (view.clone(), on_ok.clone());
-        alert
-            .title(title.clone())
-            .description(description.clone())
-            .confirm()
-            // Like every dialog: a close button, and Escape closes it.
-            .close_button(true)
-            .keyboard(true)
-            .ok_text(ok)
-            .when(danger, |alert| alert.ok_variant(ButtonVariant::Danger))
-            .on_ok(move |_, window, cx| {
-                view.update(cx, |this, cx| on_ok(this, window, cx)).ok();
-                true
-            })
-    });
-}
 mod call;
 mod chat;
 mod chat_list;
@@ -89,7 +55,42 @@ use work_chat_core::Session;
 use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 use login::{LoggedIn, LoginView};
-use main_view::{MainView, SignedOut};
+pub(crate) use main_view::MainView;
+use main_view::SignedOut;
+
+/// Ask before an action. `on_ok` runs on `view` if the user agrees and the
+/// view still exists; `danger` paints the button red.
+#[allow(clippy::too_many_arguments)]
+pub fn confirm<T: 'static>(
+    window: &mut Window,
+    cx: &mut gpui::App,
+    view: gpui::WeakEntity<T>,
+    title: impl Into<gpui::SharedString>,
+    description: impl Into<gpui::SharedString>,
+    ok: &'static str,
+    danger: bool,
+    on_ok: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) {
+    use gpui::prelude::FluentBuilder as _;
+    use gpui_component::{WindowExt as _, button::ButtonVariant};
+    let (title, description, on_ok) = (title.into(), description.into(), std::rc::Rc::new(on_ok));
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let (view, on_ok) = (view.clone(), on_ok.clone());
+        alert
+            .title(title.clone())
+            .description(description.clone())
+            .confirm()
+            // Like every dialog: a close button, and Escape closes it.
+            .close_button(true)
+            .keyboard(true)
+            .ok_text(ok)
+            .when(danger, |alert| alert.ok_variant(ButtonVariant::Danger))
+            .on_ok(move |_, window, cx| {
+                view.update(cx, |this, cx| on_ok(this, window, cx)).ok();
+                true
+            })
+    });
+}
 
 gpui::actions!(
     work_chat,
@@ -202,20 +203,15 @@ enum Screen {
 
 impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let restore = runtime::spawn(cx, Session::restore());
-        cx.spawn_in(window, async move |this, cx| {
-            let session = match restore.await.flatten() {
-                Ok(session) => session,
-                Err(error) => {
-                    tracing::error!("could not restore the session: {error:#}");
-                    None
-                }
-            };
-            this.update_in(cx, |this, window, cx| match session {
+        runtime::run_in(window, cx, Session::restore(), |this, result, window, cx| {
+            let session = result.unwrap_or_else(|error| {
+                tracing::error!("could not restore the session: {error:#}");
+                None
+            });
+            match session {
                 Some(session) => this.show_main(session, window, cx),
                 None => this.show_login(None, window, cx),
-            })
-            .ok();
+            }
         })
         .detach();
         Self {

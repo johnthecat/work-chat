@@ -83,28 +83,14 @@ pub(crate) async fn register(client: &Client, alerts: tokio::sync::broadcast::Se
 impl Session {
     /// Messages that should notify the user, as they arrive.
     pub fn alerts(&self) -> Feed<Alert> {
-        let mut alerts = self.alert_sender().subscribe();
-        Feed::spawn(move |sender| async move {
-            loop {
-                match alerts.recv().await {
-                    Ok(alert) => {
-                        if sender.send(alert).is_err() {
-                            break;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        })
+        Feed::from_broadcast(self.alert_sender().subscribe())
     }
 }
 
 async fn to_alert(notification: Notification, room: Room, client: &Client) -> Option<Alert> {
     let own_user = client.user_id()?;
     let is_highlight = notification.actions.iter().any(|action| action.is_highlight());
-    let room_name =
-        room.cached_display_name().map(|name| name.to_string()).unwrap_or_else(|| room.room_id().to_string());
+    let room_name = crate::rooms::display_name(&room);
     let is_direct = room.is_direct().await.unwrap_or(false);
 
     let (sender, timestamp, event_id, text, kind) = match notification.event {

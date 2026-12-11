@@ -58,28 +58,24 @@ impl RoomSettingsDialog {
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (session, room_id) = (self.session.clone(), self.room_id.clone());
-        let task = runtime::spawn(cx, async move { session.room_settings(&room_id).await });
-        self._task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = task.await.flatten();
-            this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok(settings) => {
-                        let localpart = settings
-                            .alias
-                            .as_deref()
-                            .and_then(|alias| alias.strip_prefix('#'))
-                            .and_then(|alias| alias.split(':').next())
-                            .unwrap_or_default()
-                            .to_owned();
-                        this.alias.update(cx, |input, cx| input.set_value(localpart, window, cx));
-                        this.settings = Some(settings);
-                    }
-                    Err(error) => this.error = Some(format!("{error:#}").into()),
+        let load = async move { session.room_settings(&room_id).await };
+        self._task = Some(runtime::run_in(window, cx, load, |this, result, window, cx| {
+            match result {
+                Ok(settings) => {
+                    let localpart = settings
+                        .alias
+                        .as_deref()
+                        .and_then(|alias| alias.strip_prefix('#'))
+                        .and_then(|alias| alias.split(':').next())
+                        .unwrap_or_default()
+                        .to_owned();
+                    this.alias.update(cx, |input, cx| input.set_value(localpart, window, cx));
+                    this.settings = Some(settings);
                 }
-                this.busy = false;
-                cx.notify();
-            })
-            .ok();
+                Err(error) => this.error = Some(format!("{error:#}").into()),
+            }
+            this.busy = false;
+            cx.notify();
         }));
     }
 
@@ -117,26 +113,22 @@ impl RoomSettingsDialog {
         self.busy = true;
         self.error = None;
         cx.notify();
-        let task = runtime::spawn(cx, async move {
+        let change = async move {
             match change {
                 Change::Access(access) => session.set_room_access(&room_id, access).await,
                 Change::History(history) => session.set_room_history(&room_id, history).await,
                 Change::Encrypt => session.enable_room_encryption(&room_id).await,
                 Change::Alias(localpart) => session.set_room_alias(&room_id, &localpart).await,
             }
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await.flatten();
-            this.update_in(cx, |this, window, cx| match result {
-                // Read back what the server now has.
-                Ok(()) => this.reload(window, cx),
-                Err(error) => {
-                    this.busy = false;
-                    this.error = Some(format!("{error:#}").into());
-                    cx.notify();
-                }
-            })
-            .ok();
+        };
+        runtime::run_in(window, cx, change, |this, result, window, cx| match result {
+            // Read back what the server now has.
+            Ok(()) => this.reload(window, cx),
+            Err(error) => {
+                this.busy = false;
+                this.error = Some(format!("{error:#}").into());
+                cx.notify();
+            }
         })
         .detach();
     }
@@ -342,8 +334,8 @@ impl RoomSettingsDialog {
 
 impl Render for RoomSettingsDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = match self.settings.clone() {
-            Some(settings) => self.body(&settings, cx).into_any_element(),
+        let body = match &self.settings {
+            Some(settings) => self.body(settings, cx).into_any_element(),
             None if self.error.is_none() => h_flex().justify_center().p_4().child(Spinner::new()).into_any_element(),
             None => div().into_any_element(),
         };
@@ -354,9 +346,7 @@ impl Render for RoomSettingsDialog {
             .scrollable()
             .gap_2()
             .child(body)
-            .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_small().text_color(theme::danger()).child(error))
-            })
+            .error(self.error.clone())
             // Below the scrolling settings, always in reach.
             .footer(
                 h_flex().justify_end().child(

@@ -69,14 +69,14 @@ pub struct SettingsDialog {
     /// A status loaded from the server, for the field once it can be set.
     loaded_status: Option<String>,
     status_error: Option<SharedString>,
-    _load: Option<Task<()>>,
     _save: Option<Task<()>>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsDialog {}
 
 impl SettingsDialog {
-    pub fn new(session: Session, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `me`: the user's profile, as the chat list has it.
+    pub fn new(session: Session, me: Option<Person>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // The update status line follows the updater.
         cx.observe(&crate::update::updater(cx), |_, _, cx| cx.notify()).detach();
         let status = cx.new(|cx| InputState::new(window, cx).placeholder("Set a status: OOO, on leave, back Monday…"));
@@ -87,26 +87,19 @@ impl SettingsDialog {
             }
         })
         .detach();
-        let mut this =
-            Self { session, profile: None, status, loaded_status: None, status_error: None, _load: None, _save: None };
-        this.reload(cx);
+        let mut this = Self { session, profile: None, status, loaded_status: None, status_error: None, _save: None };
+        this.set_profile(me, cx);
         this
     }
 
-    /// Load the name and photo again, after either changed.
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        self._load = Some(runtime::run(cx, async move { session.own_profile().await }, |this, result, cx| {
-            match result {
-                Ok(profile) => {
-                    let full = profile.name.as_deref().unwrap_or_default();
-                    this.loaded_status = Some(status::split(full).status.unwrap_or_default().to_owned());
-                    this.profile = Some(profile);
-                }
-                Err(error) => tracing::warn!("loading own profile failed: {error:#}"),
-            }
-            cx.notify();
-        }));
+    /// Show the user's name and photo as they are now.
+    pub fn set_profile(&mut self, profile: Option<Person>, cx: &mut Context<Self>) {
+        if let Some(profile) = &profile {
+            let full = profile.name.as_deref().unwrap_or_default();
+            self.loaded_status = Some(status::split(full).status.unwrap_or_default().to_owned());
+        }
+        self.profile = profile;
+        cx.notify();
     }
 
     /// The name and status the server has now.

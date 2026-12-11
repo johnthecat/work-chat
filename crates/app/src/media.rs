@@ -28,7 +28,8 @@ type Key = (Media, MediaSize);
 
 pub struct MediaCache {
     session: Option<Session>,
-    entries: HashMap<Key, MediaState>,
+    /// By media, then size: a lookup needs no copy of the media.
+    entries: HashMap<Media, HashMap<MediaSize, MediaState>>,
     /// Ready entries, oldest first, with their size.
     order: VecDeque<(Key, usize)>,
     total: usize,
@@ -54,8 +55,10 @@ impl MediaCache {
     /// Point the cache at a session, dropping everything from the previous one.
     pub fn set_session(&mut self, session: Option<Session>, cx: &mut Context<Self>) {
         self.session = session;
-        for (_, state) in self.entries.drain() {
-            forget_decoded(state, cx);
+        for (_, sizes) in self.entries.drain() {
+            for (_, state) in sizes {
+                forget_decoded(state, cx);
+            }
         }
         self.order.clear();
         self.total = 0;
@@ -64,19 +67,19 @@ impl MediaCache {
 
     /// The image for `media`, starting a download if needed.
     pub fn image(&mut self, media: &Media, size: MediaSize, cx: &mut Context<Self>) -> MediaState {
-        let key = (media.clone(), size);
-        if let Some(state) = self.entries.get(&key) {
+        if let Some(state) = self.entries.get(media).and_then(|sizes| sizes.get(&size)) {
             return state.clone();
         }
         let Some(session) = self.session.clone() else {
             return MediaState::Failed;
         };
-        self.entries.insert(key.clone(), MediaState::Loading);
+        self.entries.entry(media.clone()).or_default().insert(size, MediaState::Loading);
 
+        let key = (media.clone(), size);
         let media = media.clone();
         runtime::run(cx, async move { session.fetch_media(&media, size).await }, move |this, result, cx| {
             // The session changed while downloading: drop the result.
-            if !this.entries.contains_key(&key) {
+            if !this.entries.get(&key.0).is_some_and(|sizes| sizes.contains_key(&key.1)) {
                 return;
             }
             let state = match result {
@@ -94,7 +97,7 @@ impl MediaCache {
                     MediaState::Failed
                 }
             };
-            this.entries.insert(key, state);
+            this.entries.entry(key.0).or_default().insert(key.1, state);
             this.evict(cx);
             cx.notify();
         })
@@ -104,11 +107,16 @@ impl MediaCache {
 
     fn evict(&mut self, cx: &mut App) {
         while self.total > MAX_BYTES {
-            let Some((key, len)) = self.order.pop_front() else {
+            let Some(((media, size), len)) = self.order.pop_front() else {
                 break;
             };
-            if let Some(state) = self.entries.remove(&key) {
-                forget_decoded(state, cx);
+            if let Some(sizes) = self.entries.get_mut(&media) {
+                if let Some(state) = sizes.remove(&size) {
+                    forget_decoded(state, cx);
+                }
+                if sizes.is_empty() {
+                    self.entries.remove(&media);
+                }
             }
             self.total -= len;
         }

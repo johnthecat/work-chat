@@ -11,6 +11,59 @@ use work_chat_core::voice::Voice;
 /// The longest voice message, in seconds.
 pub const MAX_SECONDS: u64 = 15 * 60;
 
+/// What a recorder and its audio callback share: the mono samples so far,
+/// up to [`MAX_SECONDS`], and how loud the latest ones were.
+struct Capture {
+    samples: std::sync::Mutex<Vec<f32>>,
+    /// The latest loudness, as `f32` bits.
+    level: std::sync::atomic::AtomicU32,
+    rate: f64,
+    max: usize,
+}
+
+impl Capture {
+    fn new(rate: f64) -> Self {
+        Self { samples: Default::default(), level: Default::default(), rate, max: (rate as u64 * MAX_SECONDS) as usize }
+    }
+
+    /// Take in some mono samples, from the audio callback.
+    fn push(&self, mono: &[f32]) {
+        if mono.is_empty() {
+            return;
+        }
+        let rms = (mono.iter().map(|s| s * s).sum::<f32>() / mono.len() as f32).sqrt();
+        self.level.store(rms.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut all) = self.samples.lock()
+            && all.len() < self.max
+        {
+            let room = self.max - all.len();
+            all.extend_from_slice(&mono[..mono.len().min(room)]);
+        }
+    }
+
+    fn seconds(&self) -> f64 {
+        self.samples.lock().map_or(0, |s| s.len()) as f64 / self.rate
+    }
+
+    /// How loud it is now, from 0 to about 1.
+    fn level(&self) -> f32 {
+        f32::from_bits(self.level.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// What was recorded, and its sample rate.
+    fn take(&self) -> (Vec<f32>, f64) {
+        (self.samples.lock().map_or_default(|mut s| std::mem::take(&mut *s)), self.rate)
+    }
+
+    /// Overwrite what was recorded, for a recording thrown away.
+    fn wipe(&self) {
+        if let Ok(mut samples) = self.samples.lock() {
+            samples.fill(0.0);
+            samples.clear();
+        }
+    }
+}
+
 /// A WAV file (16-bit, mono) of `samples` at `rate`, for the player.
 pub fn wav(samples: &[f32], rate: u32) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
@@ -100,10 +153,7 @@ mod imp {
     use std::{
         cell::{Cell, RefCell},
         ptr::NonNull,
-        sync::{
-            Arc, Mutex,
-            atomic::{AtomicU32, Ordering},
-        },
+        sync::Arc,
     };
 
     use anyhow::{Context as _, Result, anyhow, bail};
@@ -117,7 +167,7 @@ mod imp {
     use objc2_core_audio_types::{AudioStreamBasicDescription, AudioStreamPacketDescription, kAudioFormatOpus};
     use objc2_foundation::{NSData, NSError};
 
-    use super::MicAccess;
+    use super::{Capture, MicAccess};
     use work_chat_core::voice::{OPUS_RATE, OggOpus};
 
     const BITRATE: isize = 32_000;
@@ -266,7 +316,7 @@ mod imp {
             let capacity = FRAMES_PER_PACKET * 32;
             // A received file can be packed with silence that decodes to
             // gigabytes: stop at the longest message we would record.
-            let max_samples = OPUS_RATE as usize * super::super::audio::MAX_SECONDS as usize;
+            let max_samples = OPUS_RATE as usize * super::MAX_SECONDS as usize;
             let mut samples = Vec::new();
             loop {
                 let out = AVAudioPCMBuffer::initWithPCMFormat_frameCapacity(
@@ -332,16 +382,11 @@ mod imp {
     /// throws the audio away.
     pub struct Recorder {
         engine: Retained<AVAudioEngine>,
-        samples: Arc<Mutex<Vec<f32>>>,
-        /// The latest loudness, as `f32` bits.
-        level: Arc<AtomicU32>,
-        rate: f64,
+        capture: Arc<Capture>,
     }
 
     impl Recorder {
         pub fn start() -> Result<Self> {
-            let samples = Arc::new(Mutex::new(Vec::<f32>::new()));
-            let level = Arc::new(AtomicU32::new(0));
             // SAFETY: AVFoundation calls with live objects. The tap block
             // runs on an audio thread and only touches the shared buffers.
             unsafe {
@@ -353,8 +398,8 @@ mod imp {
                 if rate <= 0.0 || channels == 0 {
                     bail!("no microphone is available");
                 }
-                let max = (rate as u64 * super::super::audio::MAX_SECONDS) as usize;
-                let (tap_samples, tap_level) = (samples.clone(), level.clone());
+                let capture = Arc::new(Capture::new(rate));
+                let tap_capture = capture.clone();
                 let tap = RcBlock::new(move |buffer: NonNull<AVAudioPCMBuffer>, _: NonNull<AVAudioTime>| {
                     let buffer = buffer.as_ref();
                     let frames = buffer.frameLength() as usize;
@@ -369,38 +414,30 @@ mod imp {
                             *out += sample / channels as f32;
                         }
                     }
-                    let rms = (mono.iter().map(|s| s * s).sum::<f32>() / frames as f32).sqrt();
-                    tap_level.store(rms.to_bits(), Ordering::Relaxed);
-                    if let Ok(mut all) = tap_samples.lock()
-                        && all.len() < max
-                    {
-                        let room = max - all.len();
-                        all.extend_from_slice(&mono[..frames.min(room)]);
-                    }
+                    tap_capture.push(&mono);
                 });
                 input.installTapOnBus_bufferSize_format_block(0, 4096, Some(&format), &*tap as *const _ as *mut _);
                 engine.prepare();
                 engine
                     .startAndReturnError()
                     .map_err(|error| anyhow!("the microphone didn\u{2019}t start: {}", describe(&error)))?;
-                Ok(Self { engine, samples, level, rate })
+                Ok(Self { engine, capture })
             }
         }
 
         pub fn seconds(&self) -> f64 {
-            self.samples.lock().map_or(0, |s| s.len()) as f64 / self.rate
+            self.capture.seconds()
         }
 
         /// How loud it is now, from 0 to about 1.
         pub fn level(&self) -> f32 {
-            f32::from_bits(self.level.load(Ordering::Relaxed))
+            self.capture.level()
         }
 
         /// Stop and hand over what was recorded, and its sample rate.
         pub fn finish(self) -> (Vec<f32>, f64) {
             self.stop();
-            let samples = self.samples.lock().map_or_default(|mut s| std::mem::take(&mut *s));
-            (samples, self.rate)
+            self.capture.take()
         }
 
         fn stop(&self) {
@@ -415,10 +452,7 @@ mod imp {
     impl Drop for Recorder {
         fn drop(&mut self) {
             self.stop();
-            if let Ok(mut samples) = self.samples.lock() {
-                samples.iter_mut().for_each(|s| *s = 0.0);
-                samples.clear();
-            }
+            self.capture.wipe();
         }
     }
 

@@ -64,6 +64,17 @@ pub enum VerificationStep {
     },
 }
 
+impl VerificationStep {
+    fn cancelled(info: &matrix_sdk::encryption::verification::CancelInfo) -> Self {
+        Self::Cancelled { reason: info.reason().to_owned(), by_us: info.cancelled_by_us() }
+    }
+
+    /// Nothing comes after it.
+    pub fn is_final(&self) -> bool {
+        matches!(self, Self::Done | Self::Cancelled { .. })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceLabel {
     pub id: String,
@@ -130,20 +141,7 @@ fn forward(
 impl Session {
     /// Verification requests from other devices and people, as they arrive.
     pub fn verification_requests(&self) -> Feed<Verification> {
-        let mut requests = self.verification_sender().subscribe();
-        Feed::spawn(move |sender| async move {
-            loop {
-                match requests.recv().await {
-                    Ok(request) => {
-                        if sender.send(request).is_err() {
-                            break;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        })
+        Feed::from_broadcast(self.verification_sender().subscribe())
     }
 
     /// Whether this device is verified (signed by the account's identity),
@@ -273,11 +271,9 @@ impl Verification {
                         return;
                     }
                     VerificationRequestState::Done => VerificationStep::Done,
-                    VerificationRequestState::Cancelled(info) => {
-                        VerificationStep::Cancelled { reason: info.reason().to_owned(), by_us: info.cancelled_by_us() }
-                    }
+                    VerificationRequestState::Cancelled(info) => VerificationStep::cancelled(&info),
                 };
-                let finished = matches!(step, VerificationStep::Done | VerificationStep::Cancelled { .. });
+                let finished = step.is_final();
                 if sender.send(step).is_err() || finished {
                     return;
                 }
@@ -371,13 +367,10 @@ async fn follow_qr(
                 QrVerificationState::Confirmed => Some(VerificationStep::Confirmed),
                 QrVerificationState::Reciprocated => Some(VerificationStep::Starting),
                 QrVerificationState::Done { .. } => Some(VerificationStep::Done),
-                QrVerificationState::Cancelled(info) => Some(VerificationStep::Cancelled {
-                    reason: info.reason().to_owned(),
-                    by_us: info.cancelled_by_us(),
-                }),
+                QrVerificationState::Cancelled(info) => Some(VerificationStep::cancelled(&info)),
             };
             if let Some(step) = step {
-                let finished = matches!(step, VerificationStep::Done | VerificationStep::Cancelled { .. });
+                let finished = step.is_final();
                 if sender.send(step).is_err() || finished {
                     return None;
                 }
@@ -428,12 +421,10 @@ async fn follow_sas(sas: SasVerification, sender: &tokio::sync::mpsc::UnboundedS
             },
             SasState::Confirmed => Some(VerificationStep::Confirmed),
             SasState::Done { .. } => Some(VerificationStep::Done),
-            SasState::Cancelled(info) => {
-                Some(VerificationStep::Cancelled { reason: info.reason().to_owned(), by_us: info.cancelled_by_us() })
-            }
+            SasState::Cancelled(info) => Some(VerificationStep::cancelled(&info)),
         };
         if let Some(step) = step {
-            let finished = matches!(step, VerificationStep::Done | VerificationStep::Cancelled { .. });
+            let finished = step.is_final();
             if sender.send(step).is_err() || finished {
                 return;
             }

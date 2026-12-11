@@ -113,7 +113,7 @@ impl ProfilePanel {
         } else {
             ("Ignore", Lucide::EyeOff, Moderation::Ignore)
         });
-        let name = user.name.clone().unwrap_or_else(|| user.id.localpart().to_owned());
+        let name = user.display_name().to_owned();
         let report_id = user.id.clone();
         v_flex()
             .gap_1()
@@ -174,7 +174,7 @@ impl ProfilePanel {
         let current = user.power_level.unwrap_or(0);
         let roles = user.roles.clone();
         let own = user.own_power_level;
-        let name = user.name.clone().unwrap_or_else(|| user.id.localpart().to_owned());
+        let name = user.display_name().to_owned();
         let user_id = user.id.clone();
         let button = Button::new("change-role").ghost().icon(Lucide::Shield).label("Change role\u{2026}");
         super::float::dropdown("change-role-menu", button, false, move |menu, _, _| {
@@ -297,26 +297,19 @@ impl ProfilePanel {
             ProfileTarget::Room(room_id) => {
                 let session = session.clone();
                 let room_id = room_id.clone();
-                let task = runtime::spawn(cx, async move { session.room_members(&room_id).await });
-                Some(cx.spawn(async move |this, cx| {
-                    let members = match task.await.flatten() {
-                        Ok(members) => members,
-                        Err(error) => {
-                            tracing::warn!("could not load members: {error:#}");
-                            Vec::new()
-                        }
-                    };
-                    this.update(cx, |this, cx| {
-                        this.members = Some(members);
-                        cx.notify();
-                    })
-                    .ok();
+                let members = async move { session.room_members(&room_id).await };
+                Some(runtime::run(cx, members, |this, result, cx| {
+                    this.members = Some(result.unwrap_or_else(|error| {
+                        tracing::warn!("could not load members: {error:#}");
+                        Vec::new()
+                    }));
+                    cx.notify();
                 }))
             }
             ProfileTarget::User { .. } => None,
         };
         let load_target = target.clone();
-        let task = runtime::spawn(cx, async move {
+        let load = async move {
             match load_target {
                 ProfileTarget::User { user_id, room_id } => {
                     let user = session.user_details(&user_id, room_id.as_deref()).await?;
@@ -337,18 +330,11 @@ impl ProfilePanel {
                     }
                 }
             }
-        });
-        let task = cx.spawn(async move |this, cx| {
-            let (loaded, direct_chat) = match task.await.flatten() {
-                Ok(loaded) => loaded,
-                Err(error) => (Loaded::Failed(format!("{error:#}").into()), None),
-            };
-            this.update(cx, |this, cx| {
-                this.loaded = loaded;
-                this.direct_chat = direct_chat;
-                cx.notify();
-            })
-            .ok();
+        };
+        let task = runtime::run(cx, load, |this, result, cx| {
+            (this.loaded, this.direct_chat) =
+                result.unwrap_or_else(|error| (Loaded::Failed(format!("{error:#}").into()), None));
+            cx.notify();
         });
         Self {
             session: session_for_actions,
@@ -491,15 +477,12 @@ impl Render for ProfilePanel {
             });
 
         let direct = self.direct_chat.is_some();
-        let chat_encryption = self
-            .direct_chat
-            .as_ref()
-            .map(|room| if room.is_encrypted { "End-to-end encrypted" } else { "Not encrypted" });
+        let chat_encryption = self.direct_chat.as_ref().map(|room| encryption(room.is_encrypted));
         let content = match &self.loaded {
             Loaded::Loading => div().p_8().flex().justify_center().child(Spinner::new()).into_any_element(),
             Loaded::Failed(error) => div().p_4().text_color(theme::danger()).child(error.clone()).into_any_element(),
             Loaded::User(user) => {
-                let name = user.name.clone().unwrap_or_else(|| user.id.localpart().to_owned());
+                let name = user.display_name().to_owned();
                 v_flex()
                     .gap_4()
                     .p_4()
@@ -577,7 +560,7 @@ impl Render for ProfilePanel {
                 )
                 .when_some(room.topic.clone(), |this, topic| this.child(field("Description", topic)))
                 .when_some(room.alias.clone(), |this, alias| this.child(field("Address", alias)))
-                .child(field("Encryption", if room.is_encrypted { "End-to-end encrypted" } else { "Not encrypted" }))
+                .child(field("Encryption", encryption(room.is_encrypted)))
                 .child(field("Room ID", room.id.to_string()))
                 .when(!room.is_direct, |this| {
                     let room_id = room.id.clone();
@@ -648,4 +631,9 @@ impl Render for ProfilePanel {
             // Filling the window, the content keeps to a readable width.
             .child(scroll.child(div().w_full().when(self.fills, |this| this.max_w(px(560.)).mx_auto()).child(content)))
     }
+}
+
+/// How a chat is protected, in words.
+fn encryption(is_encrypted: bool) -> &'static str {
+    if is_encrypted { "End-to-end encrypted" } else { "Not encrypted" }
 }

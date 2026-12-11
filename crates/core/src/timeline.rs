@@ -435,7 +435,6 @@ impl RoomTimeline {
         (initial, feed)
     }
 
-    /// Load older messages. Returns true once the start of the room is reached.
     /// The server's reply count for a thread. The SDK counts only replies it
     /// has stored, and decryption drops the count the server bundles with the
     /// root event, so read it from the raw event.
@@ -515,6 +514,7 @@ impl RoomTimeline {
             .context("sending the file")
     }
 
+    /// Load older messages. Returns true once the start of the room is reached.
     pub async fn paginate_backwards(&self, count: u16) -> Result<bool> {
         self.timeline.paginate_backwards(count).await.context("loading older messages")
     }
@@ -1232,9 +1232,6 @@ pub struct Mention {
     pub user_id: OwnedUserId,
 }
 
-/// The message for `text`: Markdown becomes HTML, and every `@Name` of a
-/// picked mention becomes a link to the person (shown as a pill by other
-/// clients) and notifies them.
 /// `||hidden||` spans of one line: (start, end) byte ranges including the bars.
 fn spoiler_spans(text: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
@@ -1267,6 +1264,9 @@ fn replace_spoilers(text: &str, with: impl Fn(&str) -> String) -> String {
     out
 }
 
+/// The message for `text`: Markdown becomes HTML, and every `@Name` of a
+/// picked mention becomes a link to the person (shown as a pill by other
+/// clients) and notifies them.
 fn message_content(text: &str, mentions: &[Mention]) -> RoomMessageEventContentWithoutRelation {
     let used: Vec<&Mention> = mentions.iter().filter(|m| text.contains(&format!("@{}", m.name))).collect();
     let spoilers = !spoiler_spans(text).is_empty();

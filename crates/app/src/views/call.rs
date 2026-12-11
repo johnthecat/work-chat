@@ -82,8 +82,9 @@ async fn prepare(
     room_id: OwnedRoomId,
     intent: CallIntent,
 ) -> anyhow::Result<(Arc<CallBundle>, CallWidget)> {
-    let bundle = CallBundle::load_cached().await?;
-    let widget = session.call_widget(&room_id, &app_url(), intent, true).await?;
+    let url = app_url();
+    let (bundle, widget) =
+        tokio::try_join!(CallBundle::load_cached(), session.call_widget(&room_id, &url, intent, true))?;
     Ok((Arc::new(bundle), widget))
 }
 

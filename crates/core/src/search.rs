@@ -71,11 +71,23 @@ impl Session {
         }
         found.truncate(limit);
 
+        // A result not in the local store comes from the server: load a few
+        // at a time, keeping their order.
+        let client = self.client();
+        let loaded: Vec<(OwnedRoomId, Room, FoundMessage)> = futures_util::stream::iter(found)
+            .map(|(room_id, event_id)| async move {
+                let room = client.get_room(&room_id)?;
+                let message = load_message(&room, &event_id).await?;
+                Some((room_id, room, message))
+            })
+            .buffered(8)
+            .filter_map(std::future::ready)
+            .collect()
+            .await;
+
         let mut rooms: HashMap<OwnedRoomId, RoomNames> = HashMap::new();
-        let mut hits = Vec::with_capacity(found.len());
-        for (room_id, event_id) in found {
-            let Some(room) = self.client().get_room(&room_id) else { continue };
-            let Some(message) = load_message(&room, &event_id).await else { continue };
+        let mut hits = Vec::with_capacity(loaded.len());
+        for (room_id, room, message) in loaded {
             let names = rooms.entry(room_id.clone()).or_insert_with(|| RoomNames::new(&room));
             let sender_name = names.member(&room, &message.sender).await;
             hits.push(MessageHit {
@@ -93,14 +105,14 @@ impl Session {
     }
 }
 
-/// Turn what the user typed into an index query: every word must match, the
-/// last one by prefix. Words are split and lowercased the way the index
-/// stores them, so no input can form query syntax.
 /// The words of a search, lowercased, as the index sees them.
 pub fn query_words(input: &str) -> Vec<String> {
     input.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_lowercase).collect()
 }
 
+/// Turn what the user typed into an index query: every word must match, the
+/// last one by prefix. Words are split and lowercased the way the index
+/// stores them, so no input can form query syntax.
 pub(crate) fn index_query(input: &str) -> Option<String> {
     let words = query_words(input);
     let (last, rest) = words.split_last()?;
@@ -178,9 +190,7 @@ struct RoomNames {
 
 impl RoomNames {
     fn new(room: &Room) -> Self {
-        let name =
-            room.cached_display_name().map(|name| name.to_string()).unwrap_or_else(|| room.room_id().to_string());
-        Self { room: name, members: HashMap::new() }
+        Self { room: crate::rooms::display_name(room), members: HashMap::new() }
     }
 
     async fn member(&mut self, room: &Room, user: &OwnedUserId) -> String {

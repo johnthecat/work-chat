@@ -9,7 +9,7 @@ use work_chat_core::status;
 /// text takes the rest of its look from where it sits.
 pub fn label(full: &str, status_color: Hsla) -> StyledText {
     let parts = status::split(full);
-    let mut text = short(full);
+    let mut text = short_of(&parts);
     let Some(state) = parts.status else { return StyledText::new(text) };
     text.push(' ');
     let start = text.len();
@@ -24,7 +24,10 @@ pub fn label(full: &str, status_color: Hsla) -> StyledText {
 /// reply, a line of a list, a notification. Keeps the user ID that tells
 /// apart two people of the same name.
 pub fn short(full: &str) -> String {
-    let parts = status::split(full);
+    short_of(&status::split(full))
+}
+
+fn short_of(parts: &status::Name<'_>) -> String {
     match parts.user_id {
         Some(user_id) => format!("{} {user_id}", parts.name),
         None => parts.name.to_owned(),

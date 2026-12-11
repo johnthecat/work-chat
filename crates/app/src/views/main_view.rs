@@ -124,8 +124,6 @@ pub struct MainView {
     /// Showing a code for a new device to sign in with, while it runs.
     link_device: Option<Entity<QrPanel<()>>>,
     room_settings: Option<Entity<super::room_settings::RoomSettingsDialog>>,
-    /// Opened on the next frame, which has the window.
-    room_settings_request: Option<OwnedRoomId>,
     /// Someone is calling, until answered, declined or it stops ringing.
     incoming_call: Option<(work_chat_core::call::IncomingCall, Task<()>)>,
     /// Setting up key backup, or resetting the identity.
@@ -135,13 +133,10 @@ pub struct MainView {
     leave_space: Option<Entity<LeaveSpaceDialog>>,
     /// Renaming a room or the user, and what is being edited.
     edit: Option<(Entity<EditDialog>, EditTarget)>,
-    /// An edit to open on the next frame, which has the window.
-    edit_request: Option<(EditTarget, Vec<Field>)>,
     /// The chat picker for forwarding, with the message: (event, thread).
     forward: Option<(Entity<ForwardDialog>, OwnedEventId, Option<OwnedEventId>)>,
     /// New message, new group, or invite.
     picker: Option<Entity<PeoplePicker>>,
-    picker_request: Option<PickerMode>,
     verify_busy: bool,
     last_alert: HashMap<OwnedRoomId, Instant>,
     /// Where each chat left was scrolled to, while this session lasts.
@@ -191,20 +186,14 @@ impl MainView {
         })
         .detach();
 
-        let mut recovery_feed = runtime::enter(cx, || session.recovery_status());
-        let recovery_task = cx.spawn(async move |this, cx| {
-            while let Some(status) = recovery_feed.next().await {
-                if this
-                    .update(cx, |this, cx| {
-                        this.recovery = status;
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
+        let recovery_task = runtime::follow(
+            cx,
+            || session.recovery_status(),
+            |this, status, cx| {
+                this.recovery = status;
+                cx.notify();
+            },
+        );
 
         let mut revoked = runtime::enter(cx, || session.revoked());
         let revoked_task = cx.spawn(async move |this, cx| {
@@ -230,17 +219,9 @@ impl MainView {
             },
         );
 
-        let mut requests = runtime::enter(cx, || session.verification_requests());
-        let requests_task = cx.spawn_in(window, async move |this, cx| {
-            while let Some(request) = requests.next().await {
-                let alive = this.update_in(cx, |this, window, cx| this.incoming_verification(request, window, cx));
-                if alive.is_err() {
-                    break;
-                }
-            }
-        });
+        let requests_task =
+            runtime::follow_in(window, cx, || session.verification_requests(), Self::incoming_verification);
 
-        let mut calls = runtime::enter(cx, || session.incoming_calls());
         // When the homeserver can't be asked, calls are offered anyway: a
         // call that fails says why, a missing button doesn't.
         let calls_available_task = runtime::run(
@@ -252,22 +233,8 @@ impl MainView {
             |_, available, cx| cx.set_global(CallsAvailable(available.ok().flatten().unwrap_or(true))),
         );
 
-        let calls_task = cx.spawn_in(window, async move |this, cx| {
-            while let Some(call) = calls.next().await {
-                if this.update_in(cx, |this, window, cx| this.ring(call, window, cx)).is_err() {
-                    break;
-                }
-            }
-        });
-
-        let mut alerts = runtime::enter(cx, || session.alerts());
-        let alerts_task = cx.spawn_in(window, async move |this, cx| {
-            while let Some(alert) = alerts.next().await {
-                if this.update_in(cx, |this, window, cx| this.alert(alert, window, cx)).is_err() {
-                    break;
-                }
-            }
-        });
+        let calls_task = runtime::follow_in(window, cx, || session.incoming_calls(), Self::ring);
+        let alerts_task = runtime::follow_in(window, cx, || session.alerts(), Self::alert);
 
         cx.subscribe_in(&notify::clicks(cx), window, |this, _, NotificationClicked(room_id), window, cx| {
             cx.activate(true);
@@ -295,15 +262,12 @@ impl MainView {
             link_device: None,
             incoming_call: None,
             room_settings: None,
-            room_settings_request: None,
             recovery_dialog: None,
             live_shares,
             leave_space: None,
             edit: None,
-            edit_request: None,
             forward: None,
             picker: None,
-            picker_request: None,
             verify_busy: false,
             last_alert: HashMap::new(),
             scroll_spots: HashMap::new(),
@@ -347,7 +311,7 @@ impl MainView {
                 if let Some(current) = &this.chat
                     && current.read(cx).room.id == room.id
                 {
-                    this.reveal_pending(window, cx);
+                    this.reveal_pending(cx);
                     return;
                 }
                 this.close_chat(cx);
@@ -373,7 +337,7 @@ impl MainView {
                 .detach();
                 this.chat = Some(chat);
                 this.profile = None;
-                this.reveal_pending(window, cx);
+                this.reveal_pending(cx);
                 cx.notify();
             }
             ChatListEvent::OpenPublicRoom(card) => {
@@ -437,14 +401,13 @@ impl MainView {
                 }
             }
             ChatListEvent::NewSpace => {
-                this.edit_request = Some((EditTarget::NewSpace, vec![Field::text("Name", String::new())]));
-                cx.notify();
+                this.open_edit(EditTarget::NewSpace, vec![Field::text("Name", String::new())], window, cx);
             }
             ChatListEvent::StartChat(mode) => {
                 this.open_picker(mode.clone(), window, cx);
             }
             ChatListEvent::OpenPerson(user_id) => {
-                this.open_person(user_id.clone(), cx);
+                this.open_person(user_id.clone(), window, cx);
             }
             ChatListEvent::OpenMessage(hit) => {
                 this.pending_reveal = Some((hit.room_id.clone(), hit.event_id.clone(), hit.thread_root.clone()));
@@ -453,7 +416,13 @@ impl MainView {
             }
             ChatListEvent::Settings(action) => Self::settings_action(this, *action, window, cx),
             ChatListEvent::ShowRoomInfo(room_id) => {
-                this.open_profile(ProfileTarget::Room(room_id.clone()), cx);
+                this.open_profile(ProfileTarget::Room(room_id.clone()), window, cx);
+            }
+            ChatListEvent::MeChanged => {
+                if let Some(settings) = &this.settings {
+                    let me = list.read(cx).me().cloned();
+                    settings.update(cx, |settings, cx| settings.set_profile(me, cx));
+                }
             }
             ChatListEvent::RoomsChanged => {
                 // The open chat shows the room as the list now has it.
@@ -482,7 +451,8 @@ impl MainView {
     fn settings_action(this: &mut Self, action: SettingsAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             SettingsAction::Open => {
-                let dialog = cx.new(|cx| SettingsDialog::new(this.session.clone(), window, cx));
+                let me = this.chat_list.read(cx).me().cloned();
+                let dialog = cx.new(|cx| SettingsDialog::new(this.session.clone(), me, window, cx));
                 cx.subscribe_in(&dialog, window, |this, _, event: &SettingsEvent, window, cx| match event {
                     SettingsEvent::Close => {
                         this.settings = None;
@@ -511,22 +481,19 @@ impl MainView {
             }
             SettingsAction::EditKeywords => {
                 let session = this.session.clone();
-                runtime::run(cx, async move { anyhow::Ok(session.alert_keywords().await) }, |this, result, cx| {
+                let keywords = async move { anyhow::Ok(session.alert_keywords().await) };
+                runtime::run_in(window, cx, keywords, |this, result, window, cx| {
                     let keywords = result.unwrap_or_default().join(", ");
-                    this.edit_request = Some((
-                        EditTarget::Keywords,
-                        vec![
-                            Field::text("Keywords, separated by commas", keywords)
-                                .placeholder("e.g. release, outage, my-team"),
-                        ],
-                    ));
-                    cx.notify();
+                    let field = Field::text("Keywords, separated by commas", keywords)
+                        .placeholder("e.g. release, outage, my-team");
+                    this.open_edit(EditTarget::Keywords, vec![field], window, cx);
                 })
                 .detach();
             }
             SettingsAction::ChangePassword => {
                 let session = this.session.clone();
-                runtime::run(cx, async move { session.password_page().await }, move |this, result, cx| match result {
+                let page = async move { session.password_page().await };
+                runtime::run_in(window, cx, page, |this, result, window, cx| match result {
                     // Accounts that sign in through the browser change it there.
                     Ok(Some(url)) => {
                         cx.open_url(url.as_str());
@@ -536,15 +503,12 @@ impl MainView {
                         );
                     }
                     Ok(None) => {
-                        this.edit_request = Some((
-                            EditTarget::Password,
-                            vec![
-                                Field::secret("Current password"),
-                                Field::secret("New password"),
-                                Field::secret("New password again"),
-                            ],
-                        ));
-                        cx.notify();
+                        let fields = vec![
+                            Field::secret("Current password"),
+                            Field::secret("New password"),
+                            Field::secret("New password again"),
+                        ];
+                        this.open_edit(EditTarget::Password, fields, window, cx);
                     }
                     Err(error) => this.show_notice(format!("{error:#}"), cx),
                 })
@@ -552,7 +516,8 @@ impl MainView {
             }
             SettingsAction::EditProfile => {
                 let session = this.session.clone();
-                runtime::run(cx, async move { session.own_display_name().await }, |this, result, cx| {
+                let name = async move { session.own_display_name().await };
+                runtime::run_in(window, cx, name, |this, result, window, cx| {
                     let full = result.ok().flatten().unwrap_or_default();
                     let name = work_chat_core::status::split(&full);
                     let fields = vec![
@@ -560,8 +525,7 @@ impl MainView {
                         Field::text("Status", name.status.unwrap_or_default())
                             .placeholder("OOO, on leave, back Monday…"),
                     ];
-                    this.edit_request = Some((EditTarget::Profile, fields));
-                    cx.notify();
+                    this.open_edit(EditTarget::Profile, fields, window, cx);
                 })
                 .detach();
             }
@@ -602,34 +566,39 @@ impl MainView {
                     let path = cx.prompt_for_new_path(&start, Some(&name));
                     cx.spawn(async move |_, _| path.await.ok().and_then(Result::ok).flatten())
                 } else {
-                    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-                        files: true,
-                        directories: false,
-                        multiple: false,
-                        prompt: Some("Import".into()),
-                    });
-                    cx.spawn(async move |_, _| {
-                        paths.await.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next())
-                    })
+                    let picked = pick_one_file(cx, "Import");
+                    cx.spawn(async move |_, _| picked.await)
                 };
-                cx.spawn(async move |this, cx| {
+                cx.spawn_in(window, async move |this, cx| {
                     let Some(path) = picked.await else { return };
-                    this.update(cx, |this, cx| {
-                        this.edit_request = Some(if export {
+                    this.update_in(cx, |this, window, cx| {
+                        let (target, fields) = if export {
                             (
                                 EditTarget::ExportKeys(path),
                                 vec![Field::secret("Passphrase"), Field::secret("Repeat passphrase")],
                             )
                         } else {
                             (EditTarget::ImportKeys(path), vec![Field::secret("Passphrase")])
-                        });
-                        cx.notify();
+                        };
+                        this.open_edit(target, fields, window, cx);
                     })
                     .ok();
                 })
                 .detach();
             }
         }
+    }
+
+    fn open_room_settings(&mut self, room_id: OwnedRoomId, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let dialog = cx.new(|cx| super::room_settings::RoomSettingsDialog::new(session, room_id, window, cx));
+        cx.subscribe(&dialog, |this, _, _: &super::room_settings::RoomSettingsClosed, cx| {
+            this.room_settings = None;
+            cx.notify();
+        })
+        .detach();
+        self.room_settings = Some(dialog);
+        cx.notify();
     }
 
     fn open_edit(&mut self, target: EditTarget, fields: Vec<Field>, window: &mut Window, cx: &mut Context<Self>) {
@@ -939,12 +908,12 @@ impl MainView {
             ChatEvent::Back => self.back_to_list(cx),
             ChatEvent::OpenUser(user_id) => {
                 let room_id = self.chat.as_ref().map(|chat| chat.read(cx).room.id.clone());
-                self.open_profile(ProfileTarget::User { user_id: user_id.clone(), room_id }, cx);
+                self.open_profile(ProfileTarget::User { user_id: user_id.clone(), room_id }, window, cx);
             }
             ChatEvent::OpenRoomInfo => {
                 if let Some(chat) = &self.chat {
                     let room_id = chat.read(cx).room.id.clone();
-                    self.open_profile(ProfileTarget::Room(room_id), cx);
+                    self.open_profile(ProfileTarget::Room(room_id), window, cx);
                 }
             }
             ChatEvent::OpenMedia { item, is_video } => {
@@ -982,11 +951,8 @@ impl MainView {
             ChatEvent::VerifyUser(user_id) => self.verify_user(user_id.clone(), cx),
             ChatEvent::Report(event_id) => {
                 let room_id = chat.read(cx).room.id.clone();
-                self.edit_request = Some((
-                    EditTarget::ReportMessage(room_id, event_id.clone()),
-                    vec![Field::text("Reason", String::new()).placeholder("Optional")],
-                ));
-                cx.notify();
+                let reason = Field::text("Reason", String::new()).placeholder("Optional");
+                self.open_edit(EditTarget::ReportMessage(room_id, event_id.clone()), vec![reason], window, cx);
             }
             ChatEvent::Call(intent) => {
                 let room = chat.read(cx).room.clone();
@@ -1079,7 +1045,7 @@ impl MainView {
     }
 
     /// Jump to the message asked for, if its room is the open one.
-    fn reveal_pending(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn reveal_pending(&mut self, cx: &mut Context<Self>) {
         let Some(chat) = self.chat.clone() else { return };
         let Some((room_id, event_id, thread_root)) = self.pending_reveal.clone() else {
             return;
@@ -1093,10 +1059,10 @@ impl MainView {
 
     /// A person picked in search: their direct chat if there is one,
     /// otherwise their profile (with "Send message").
-    fn open_person(&mut self, user_id: OwnedUserId, cx: &mut Context<Self>) {
+    fn open_person(&mut self, user_id: OwnedUserId, window: &mut Window, cx: &mut Context<Self>) {
         match self.session.existing_direct_chat(&user_id) {
             Some(room_id) => self.chat_list.update(cx, |list, cx| list.open_room(&room_id, cx)),
-            None => self.open_profile(ProfileTarget::User { user_id, room_id: None }, cx),
+            None => self.open_profile(ProfileTarget::User { user_id, room_id: None }, window, cx),
         }
     }
 
@@ -1123,11 +1089,11 @@ impl MainView {
 
     /// A Matrix link: people open their profile, rooms open (or offer to
     /// join), messages open their room and scroll to them.
-    fn open_link(&mut self, link: Permalink, _: &mut Window, cx: &mut Context<Self>) {
+    fn open_link(&mut self, link: Permalink, window: &mut Window, cx: &mut Context<Self>) {
         match link {
             Permalink::User(user_id) => {
                 let room_id = self.chat.as_ref().map(|chat| chat.read(cx).room.id.clone());
-                self.open_profile(ProfileTarget::User { user_id, room_id }, cx);
+                self.open_profile(ProfileTarget::User { user_id, room_id }, window, cx);
             }
             Permalink::Room { room, event, via } => {
                 let session = self.session.clone();
@@ -1154,31 +1120,23 @@ impl MainView {
 
     /// Ask for an image and make it the user's photo, or the room's.
     fn pick_photo(&mut self, room_id: Option<OwnedRoomId>, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Use as photo".into()),
-        });
-        let session = self.session.clone();
-        let room_id_is_none = room_id.is_none();
+        let picked = pick_one_file(cx, "Use as photo");
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let Ok(task) = this.update(cx, |_, cx| {
-                runtime::spawn(cx, async move { session.set_photo(room_id.as_deref(), &path).await })
-            }) else {
-                return;
-            };
-            let result = task.await.flatten();
-            this.update(cx, |this, cx| match result {
-                Ok(()) => {
-                    this.show_notice("Photo changed".to_owned(), cx);
-                    if room_id_is_none {
-                        this.own_profile_changed(cx);
+            let Some(path) = picked.await else { return };
+            this.update(cx, |this, cx| {
+                let session = this.session.clone();
+                let own = room_id.is_none();
+                let set = async move { session.set_photo(room_id.as_deref(), &path).await };
+                runtime::run(cx, set, move |this, result, cx| match result {
+                    Ok(()) => {
+                        this.show_notice("Photo changed".to_owned(), cx);
+                        if own {
+                            this.own_profile_changed(cx);
+                        }
                     }
-                }
-                Err(error) => this.show_notice(format!("Could not change the photo: {error:#}"), cx),
+                    Err(error) => this.show_notice(format!("Could not change the photo: {error:#}"), cx),
+                })
+                .detach();
             })
             .ok();
         })
@@ -1188,9 +1146,6 @@ impl MainView {
     /// The user's name or photo changed: show the new ones.
     fn own_profile_changed(&mut self, cx: &mut Context<Self>) {
         self.chat_list.update(cx, ChatList::reload_me);
-        if let Some(settings) = &self.settings {
-            settings.update(cx, SettingsDialog::reload);
-        }
     }
 
     /// Show a room the user is not in, in place of a chat.
@@ -1219,44 +1174,33 @@ impl MainView {
         }));
     }
 
-    fn open_profile(&mut self, target: ProfileTarget, cx: &mut Context<Self>) {
+    fn open_profile(&mut self, target: ProfileTarget, window: &mut Window, cx: &mut Context<Self>) {
         if self.profile.as_ref().is_some_and(|p| p.read(cx).target == target) {
             return;
         }
         let session = self.session.clone();
         let panel = cx.new(|cx| ProfilePanel::new(session, target, cx));
-        cx.subscribe(&panel, |this, _, event, cx| match event {
+        cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
             ProfileEvent::Close => {
                 this.profile = None;
                 cx.notify();
             }
-            ProfileEvent::Open(target) => this.open_profile(target.clone(), cx),
+            ProfileEvent::Open(target) => this.open_profile(target.clone(), window, cx),
             ProfileEvent::Verify(user_id) => this.verify_user(user_id.clone(), cx),
             ProfileEvent::Message(user_id) => this.message_person(user_id.clone(), cx),
             ProfileEvent::ChangePhoto(room_id) => this.pick_photo(room_id.clone(), cx),
             ProfileEvent::Report(user_id) => {
-                this.edit_request = Some((
-                    EditTarget::ReportUser(user_id.clone()),
-                    vec![Field::text("Reason", String::new()).placeholder("Optional")],
-                ));
-                cx.notify();
+                let reason = Field::text("Reason", String::new()).placeholder("Optional");
+                this.open_edit(EditTarget::ReportUser(user_id.clone()), vec![reason], window, cx);
             }
-            ProfileEvent::RoomSettings(room_id) => {
-                this.room_settings_request = Some(room_id.clone());
-                cx.notify();
-            }
+            ProfileEvent::RoomSettings(room_id) => this.open_room_settings(room_id.clone(), window, cx),
             ProfileEvent::EditRoom { room_id, name, topic } => {
-                this.edit_request = Some((
-                    EditTarget::Room(room_id.clone()),
-                    vec![Field::text("Name", name.clone()), Field::text("Description", topic.clone())],
-                ));
-                cx.notify();
+                let fields = vec![Field::text("Name", name.clone()), Field::text("Description", topic.clone())];
+                this.open_edit(EditTarget::Room(room_id.clone()), fields, window, cx);
             }
             ProfileEvent::Invite { room_id, room_name } => {
-                // Opened on the next frame, which has the window.
-                this.picker_request =
-                    Some(PickerMode::Invite { room_id: room_id.clone(), room_name: room_name.clone() });
-                cx.notify();
+                let mode = PickerMode::Invite { room_id: room_id.clone(), room_name: room_name.clone() };
+                this.open_picker(mode, window, cx);
             }
         })
         .detach();
@@ -1323,13 +1267,12 @@ impl MainView {
         self.viewer = None;
         cx.notify();
         let session = self.session.clone();
-        let task = runtime::spawn(cx, async move { session.logout().await });
-        cx.spawn(async move |this, cx| {
-            let notice = task.await.flatten().err().map(|error| {
+        runtime::run(cx, async move { session.logout().await }, |_, result, cx| {
+            let notice = result.err().map(|error| {
                 tracing::error!("sign-out did not finish cleanly: {error:#}");
                 format!("Signed out, but some local data could not be deleted: {error:#}")
             });
-            this.update(cx, |_, cx| cx.emit(SignedOut { notice })).ok();
+            cx.emit(SignedOut { notice });
         })
         .detach();
     }
@@ -1640,37 +1583,30 @@ impl MainView {
     }
 }
 
+/// Ask for one file; nothing when the user cancels.
+fn pick_one_file(cx: &gpui::App, prompt: &str) -> impl Future<Output = Option<std::path::PathBuf>> + use<> {
+    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some(prompt.to_owned().into()),
+    });
+    async move { paths.await.ok()?.ok()??.into_iter().next() }
+}
+
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(mode) = self.picker_request.take() {
-            self.open_picker(mode, window, cx);
-        }
-        if let Some((target, fields)) = self.edit_request.take() {
-            self.open_edit(target, fields, window, cx);
-        }
-        if let Some(room_id) = self.room_settings_request.take() {
-            let session = self.session.clone();
-            let dialog = cx.new(|cx| super::room_settings::RoomSettingsDialog::new(session, room_id, window, cx));
-            cx.subscribe(&dialog, |this, _, _: &super::room_settings::RoomSettingsClosed, cx| {
-                this.room_settings = None;
-                cx.notify();
-            })
-            .detach();
-            self.room_settings = Some(dialog);
-        }
         let home = self
             .space_home
             .clone()
             .filter(|home| *self.chat_list.read(cx).folder() == Folder::Space(home.read(cx).space.clone()));
         // What fills the right side; each new one fades in.
-        let pane = match (&self.chat, &self.preview, &home) {
-            (Some(chat), _, _) => Some(chat.entity_id()),
-            (None, Some(preview), _) => Some(preview.entity_id()),
-            (None, None, Some(home)) => Some(home.entity_id()),
-            (None, None, None) => None,
-        };
-        if self.pane_shown.0 != pane {
-            self.pane_shown = (pane, Instant::now());
+        let pane = (self.chat.clone().map(AnyView::from))
+            .or_else(|| self.preview.clone().map(AnyView::from))
+            .or_else(|| home.map(AnyView::from));
+        let pane_id = pane.as_ref().map(AnyView::entity_id);
+        if self.pane_shown.0 != pane_id {
+            self.pane_shown = (pane_id, Instant::now());
         }
         // A space's home stands in for the placeholder: it shows only
         // where that would.
@@ -1730,11 +1666,9 @@ impl Render for MainView {
                 layout::back_button("preview-back").on_click(cx.listener(|this, _, _, cx| this.back_to_list(cx))),
             )
         });
-        let chat = match (&self.chat, &self.preview, home) {
-            (Some(chat), _, _) => chat.clone().into_any_element(),
-            (None, Some(preview), _) => preview.clone().into_any_element(),
-            (None, None, Some(home)) => home.into_any_element(),
-            (None, None, None) => div()
+        let chat = match pane {
+            Some(view) => view.into_any_element(),
+            None => div()
                 .size_full()
                 .flex()
                 .items_center()

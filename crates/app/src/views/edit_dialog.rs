@@ -4,7 +4,7 @@
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    Window, div, px,
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
@@ -156,9 +156,7 @@ impl Render for EditDialog {
                     },
                 ))
             }))
-            .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_small().text_color(theme::danger()).child(error))
-            })
+            .error(self.error.clone())
             .footer(
                 h_flex()
                     .justify_end()

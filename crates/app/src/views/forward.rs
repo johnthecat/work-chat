@@ -42,7 +42,7 @@ impl ForwardDialog {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats"));
         cx.subscribe(&filter, |this, _, event: &InputEvent, cx| match event {
             InputEvent::Change => cx.notify(),
-            InputEvent::PressEnter { .. } if let Some(room) = this.matching(cx).into_iter().next() => {
+            InputEvent::PressEnter { .. } if let Some(room) = this.matching(cx).next().cloned() => {
                 cx.emit(ForwardEvent::Pick(Box::new(room)));
             }
             _ => {}
@@ -51,13 +51,10 @@ impl ForwardDialog {
         Self { rooms, encrypted_only, filter, focused: false }
     }
 
-    fn matching(&self, cx: &gpui::App) -> Vec<RoomEntry> {
+    /// The chats whose name has the search text in it.
+    fn matching<'a>(&'a self, cx: &gpui::App) -> impl Iterator<Item = &'a RoomEntry> + use<'a> {
         let query = self.filter.read(cx).value().trim().to_lowercase();
-        self.rooms
-            .iter()
-            .filter(|room| query.is_empty() || room.name.to_lowercase().contains(&query))
-            .cloned()
-            .collect()
+        self.rooms.iter().filter(move |room| query.is_empty() || room.name.to_lowercase().contains(&query))
     }
 }
 
@@ -67,7 +64,7 @@ impl Render for ForwardDialog {
             self.focused = true;
             self.filter.update(cx, |filter, cx| filter.focus(window, cx));
         }
-        let rooms = self.matching(cx);
+        let rooms: Vec<RoomEntry> = self.matching(cx).take(ROWS_SHOWN).cloned().collect();
         let empty = rooms.is_empty();
         Modal::new("forward", modal::emit(cx, || ForwardEvent::Close))
             .title("Forward to…")
@@ -84,7 +81,7 @@ impl Render for ForwardDialog {
             .child(Input::new(&self.filter))
             .list(
                 v_flex()
-                    .children(rooms.into_iter().take(ROWS_SHOWN).enumerate().map(|(ix, room)| {
+                    .children(rooms.into_iter().enumerate().map(|(ix, room)| {
                         let pick = room.clone();
                         h_flex()
                             .id(("forward-room", ix))

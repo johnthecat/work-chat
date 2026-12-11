@@ -10,7 +10,6 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
-    spinner::Spinner,
     v_flex,
 };
 use work_chat_core::{
@@ -18,7 +17,7 @@ use work_chat_core::{
     recovery::{IdentityReset, ResetApproval},
 };
 
-use super::modal::{self, Modal};
+use super::modal::{self, Modal, text, waiting};
 use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
@@ -77,8 +76,7 @@ impl RecoveryDialog {
         match self.mode {
             RecoveryMode::SetUp => {
                 self.stage = Stage::Working("Backing up your keys\u{2026}");
-                let task = runtime::spawn(cx, async move { session.enable_recovery().await });
-                self.await_key(task, cx);
+                self.await_key(async move { session.enable_recovery().await }, cx);
             }
             RecoveryMode::Reset => {
                 self.stage = Stage::Working("Resetting\u{2026}");
@@ -119,21 +117,20 @@ impl RecoveryDialog {
 
     fn finish(&mut self, reset: IdentityReset, password: Option<String>, cx: &mut Context<Self>) {
         self.error = None;
-        let task = runtime::spawn(cx, async move { reset.finish(password).await });
-        self.await_key(task, cx);
+        self.await_key(async move { reset.finish(password).await }, cx);
     }
 
-    fn await_key(&mut self, task: Task<anyhow::Result<anyhow::Result<String>>>, cx: &mut Context<Self>) {
-        self._task = Some(cx.spawn(async move |this, cx| {
-            let result = task.await.flatten();
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(key) => this.stage = Stage::Key(key.into()),
-                    Err(error) => this.failed(error, cx),
-                }
-                cx.notify();
-            })
-            .ok();
+    fn await_key(
+        &mut self,
+        key: impl Future<Output = anyhow::Result<String>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self._task = Some(runtime::run(cx, key, |this, result, cx| {
+            match result {
+                Ok(key) => this.stage = Stage::Key(key.into()),
+                Err(error) => this.failed(error, cx),
+            }
+            cx.notify();
         }));
     }
 
@@ -170,14 +167,6 @@ impl RecoveryDialog {
 
     /// `mono`: the theme’s monospace font, for the key.
     fn body(&self, mono: gpui::SharedString) -> gpui::AnyElement {
-        let waiting = |text: &'static str| {
-            h_flex()
-                .gap_3()
-                .py_2()
-                .child(Spinner::new())
-                .child(div().text_small().text_color(theme::text_muted()).child(text))
-                .into_any_element()
-        };
         match &self.stage {
             Stage::Intro => match self.mode {
                 RecoveryMode::SetUp => text(
@@ -199,13 +188,15 @@ impl RecoveryDialog {
                     ))
                     .into_any_element(),
             },
-            Stage::Working(label) => waiting(label),
+            Stage::Working(label) => waiting(*label).into_any_element(),
             Stage::Password(_) => v_flex()
                 .gap_2()
                 .child(text("Enter your account password to confirm."))
                 .child(Input::new(&self.password))
                 .into_any_element(),
-            Stage::Browser(_) => waiting("Approve the reset on the page that opened in your browser."),
+            Stage::Browser(_) => {
+                waiting("Approve the reset on the page that opened in your browser.").into_any_element()
+            }
             Stage::Key(key) => v_flex()
                 .gap_3()
                 .child(text(
@@ -275,10 +266,6 @@ impl RecoveryDialog {
     }
 }
 
-fn text(content: &'static str) -> impl IntoElement {
-    div().text_body().line_height(px(20.)).child(content)
-}
-
 impl Render for RecoveryDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         Modal::new("recovery", modal::call(cx, |this, _, cx| this.close(cx)))
@@ -287,9 +274,7 @@ impl Render for RecoveryDialog {
             .keep_on_backdrop_press()
             .gap_4()
             .child(self.body(gpui_component::ActiveTheme::theme(&**cx).mono_font_family.clone()))
-            .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_small().text_color(theme::danger()).child(error))
-            })
+            .error(self.error.clone())
             .footer(self.buttons(cx))
     }
 }

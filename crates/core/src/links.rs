@@ -49,16 +49,13 @@ pub enum RoomTarget {
 impl Session {
     /// Resolve an alias, and tell whether we are in the room.
     pub async fn resolve_room(&self, room: &OwnedRoomOrAliasId, via: Vec<OwnedServerName>) -> Result<RoomTarget> {
-        let room_id = match OwnedRoomId::try_from(room.as_str()) {
+        let room_id = match OwnedRoomId::try_from(room.clone()) {
             Ok(id) => id,
-            Err(_) => {
-                let alias =
-                    matrix_sdk::ruma::OwnedRoomAliasId::try_from(room.as_str()).context("not a room address")?;
+            Err(alias) => {
                 self.client().resolve_room_alias(&alias).await.context("this room address does not exist")?.room_id
             }
         };
-        let joined = self.client().get_room(&room_id).is_some_and(|room| room.state() == matrix_sdk::RoomState::Joined);
-        if joined {
+        if self.joined_room(&room_id).is_ok() {
             return Ok(RoomTarget::Joined(room_id));
         }
         let preview = self.client().get_room_preview(room, via).await.ok();

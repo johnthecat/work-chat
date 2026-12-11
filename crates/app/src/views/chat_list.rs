@@ -69,6 +69,8 @@ pub enum ChatListEvent {
     ShowList,
     /// "New space" was chosen.
     NewSpace,
+    /// The user's own name or photo loaded, after a start or a change.
+    MeChanged,
     /// Picked in the rail: the settings window, or one of its actions.
     Settings(super::settings::SettingsAction),
 }
@@ -161,6 +163,27 @@ pub struct ChatList {
 
 impl EventEmitter<ChatListEvent> for ChatList {}
 
+/// Where the user stands with a room.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    Outside,
+    Invited,
+    /// Asked to join, waiting to be let in.
+    Knocked,
+    Joined,
+}
+
+impl Standing {
+    fn of(room: Option<&RoomEntry>) -> Self {
+        match room {
+            Some(room) if room.is_invite => Self::Invited,
+            Some(room) if room.is_knocked => Self::Knocked,
+            Some(_) => Self::Joined,
+            None => Self::Outside,
+        }
+    }
+}
+
 /// A row as in Telegram: a name line and two lines of preview, tight.
 const ROW_HEIGHT: f32 = 68.;
 const ROW_AVATAR: f32 = 48.;
@@ -184,42 +207,32 @@ fn list_max(viewport: Pixels) -> Pixels {
 
 impl ChatList {
     pub fn new(session: &Session, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut rooms_feed = runtime::enter(cx, || session.room_list());
-        let mut spaces_feed = runtime::enter(cx, || session.spaces());
-        let rooms_task = cx.spawn(async move |this, cx| {
-            while let Some(diffs) = rooms_feed.next().await {
-                let alive = this.update(cx, |this, cx| {
-                    for diff in diffs {
-                        diff.apply(&mut this.rooms);
-                    }
-                    this.loaded = true;
-                    cx.emit(ChatListEvent::RoomsChanged);
-                    crate::notify::set_badge(this.unread_in(&Folder::All) as u64);
-                    match this.pending_open.clone() {
-                        Some((id, since)) if since.elapsed() < Duration::from_secs(30) => this.open_room(&id, cx),
-                        Some(_) => this.pending_open = None,
-                        None => {}
-                    }
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    break;
+        let rooms_task = runtime::follow(
+            cx,
+            || session.room_list(),
+            |this, diffs, cx| {
+                for diff in diffs {
+                    diff.apply(&mut this.rooms);
                 }
-            }
-        });
-        let spaces_task = cx.spawn(async move |this, cx| {
-            while let Some(spaces) = spaces_feed.next().await {
-                if this
-                    .update(cx, |this, cx| {
-                        this.spaces = spaces;
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    break;
+                this.loaded = true;
+                cx.emit(ChatListEvent::RoomsChanged);
+                crate::notify::set_badge(this.unread_in(&Folder::All) as u64);
+                match this.pending_open.clone() {
+                    Some((id, since)) if since.elapsed() < Duration::from_secs(30) => this.open_room(&id, cx),
+                    Some(_) => this.pending_open = None,
+                    None => {}
                 }
-            }
-        });
+                cx.notify();
+            },
+        );
+        let spaces_task = runtime::follow(
+            cx,
+            || session.spaces(),
+            |this, spaces, cx| {
+                this.spaces = spaces;
+                cx.notify();
+            },
+        );
 
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search chats, people, messages").clean_on_escape());
@@ -278,7 +291,10 @@ impl ChatList {
         let session = self.session.clone();
         self._me_task = Some(runtime::run(cx, async move { session.own_profile().await }, |this, result, cx| {
             match result {
-                Ok(me) => this.me = Some(me),
+                Ok(me) => {
+                    this.me = Some(me);
+                    cx.emit(ChatListEvent::MeChanged);
+                }
                 Err(error) => tracing::warn!("loading own profile failed: {error:#}"),
             }
             cx.notify();
@@ -361,6 +377,16 @@ impl ChatList {
         self.rooms.iter().find(|room| &room.id == id)
     }
 
+    /// Where the user stands with a room.
+    pub fn standing(&self, id: &OwnedRoomId) -> Standing {
+        Standing::of(self.known_room(id))
+    }
+
+    /// Where the user stands with each of their rooms, for checking many.
+    pub fn standings(&self) -> HashMap<&OwnedRoomId, Standing> {
+        self.rooms.iter().map(|room| (&room.id, Standing::of(Some(room)))).collect()
+    }
+
     pub fn folder(&self) -> &Folder {
         &self.folder
     }
@@ -371,30 +397,41 @@ impl ChatList {
 
     /// Unread, unmuted chats per folder, for the rail badges.
     pub fn unread_in(&self, folder: &Folder) -> usize {
+        let in_folder = self.folder_filter(folder);
         self.rooms
             .iter()
             .filter(|room| {
-                has_unread(room)
-                    && !room.is_muted
-                    && (!room.is_mentions_only || room.mentions > 0)
-                    && self.in_folder(room, folder)
+                has_unread(room) && !room.is_muted && (!room.is_mentions_only || room.mentions > 0) && in_folder(room)
             })
             .count()
     }
 
+    /// Whether a room shows in `folder`; the folder's space is looked up
+    /// once, for all the rooms asked about.
+    fn folder_filter<'a>(&'a self, folder: &'a Folder) -> impl Fn(&RoomEntry) -> bool + 'a {
+        let space = match folder {
+            Folder::Space(id) => self.spaces.iter().find(|space| &space.id == id),
+            _ => None,
+        };
+        let directory = space.and_then(|space| self.directories.get(&space.id));
+        move |room| {
+            if room.is_space {
+                return false;
+            }
+            match folder {
+                Folder::All => true,
+                Folder::People => room.is_direct,
+                Folder::Space(_) => space.is_some_and(|space| {
+                    space.rooms.contains(&room.id)
+                        || directory.is_some_and(|directory| directory.ids.contains(&room.id))
+                        || room.parent_spaces.iter().any(|parent| parent == &space.id || space.rooms.contains(parent))
+                }),
+            }
+        }
+    }
+
     fn in_folder(&self, room: &RoomEntry, folder: &Folder) -> bool {
-        if room.is_space {
-            return false;
-        }
-        match folder {
-            Folder::All => true,
-            Folder::People => room.is_direct,
-            Folder::Space(id) => self.spaces.iter().find(|s| &s.id == id).is_some_and(|space| {
-                space.rooms.contains(&room.id)
-                    || self.directories.get(&space.id).is_some_and(|directory| directory.ids.contains(&room.id))
-                    || room.parent_spaces.iter().any(|parent| parent == &space.id || space.rooms.contains(parent))
-            }),
-        }
+        self.folder_filter(folder)(room)
     }
 
     /// Search people and messages once the query settles; chats filter by
@@ -566,7 +603,7 @@ impl ChatList {
             })
             .when(!results.messages.is_empty(), |this| {
                 this.child(section("Messages")).children(results.messages.iter().enumerate().map(|(ix, hit)| {
-                    let room = self.rooms.iter().find(|room| room.id == hit.room_id);
+                    let room = self.known_room(&hit.room_id);
                     let open = hit.clone();
                     h_flex()
                         .id(("search-message", ix))
@@ -630,10 +667,11 @@ impl ChatList {
     /// looks through every folder.
     fn visible(&self, cx: &Context<Self>) -> Vec<RoomEntry> {
         let query = self.search.read(cx).value().to_lowercase();
+        let in_folder = self.folder_filter(&self.folder);
         let mut rooms: Vec<RoomEntry> = self
             .rooms
             .iter()
-            .filter(|room| !query.trim().is_empty() || self.in_folder(room, &self.folder))
+            .filter(|room| !query.trim().is_empty() || in_folder(room))
             .filter(|room| !room.is_space)
             .filter(|room| query.is_empty() || room.name.to_lowercase().contains(query.trim()))
             .cloned()
@@ -648,19 +686,17 @@ impl ChatList {
 
     /// The list's rows: in a space, the chats, then a foldable section
     /// with the space's rooms the user is not in.
-    fn rows(&self, rooms: &[RoomEntry]) -> Vec<Row> {
-        let mut rows: Vec<Row> = rooms.iter().cloned().map(Row::Chat).collect();
+    fn rows(&self, rooms: Vec<RoomEntry>) -> Vec<Row> {
+        let mut rows: Vec<Row> = rooms.into_iter().map(Row::Chat).collect();
         let Folder::Space(space_id) = &self.folder else {
             return rows;
         };
         let directory = self.directories.get(space_id);
         match directory.and_then(|d| d.data.as_ref()) {
             Some(data) => {
-                let others: Vec<&SpaceChild> = data
-                    .children
-                    .iter()
-                    .filter(|child| !child.is_space && self.known_room(&child.id).is_none())
-                    .collect();
+                let known: HashSet<&OwnedRoomId> = self.rooms.iter().map(|room| &room.id).collect();
+                let others: Vec<&SpaceChild> =
+                    data.children.iter().filter(|child| !child.is_space && !known.contains(&child.id)).collect();
                 if !others.is_empty() {
                     let collapsed = self.others_collapsed.contains(space_id);
                     rows.push(Row::Others { count: others.len(), collapsed });
@@ -711,7 +747,7 @@ impl ChatList {
         let before = self.apply_locally(action, &room.id, cx);
         let session = self.session.clone();
         let id = room.id.clone();
-        let task = runtime::spawn(cx, async move {
+        let act = async move {
             let id = &id;
             match action {
                 RoomAction::MarkRead => session.mark_room_read(id).await.map(|()| None),
@@ -729,49 +765,43 @@ impl ChatList {
                 RoomAction::CopyLink => session.room_link(id).await.map(Some),
                 RoomAction::Info => Ok(None),
             }
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await.flatten();
-            this.update_in(cx, |this, window, cx| match result {
-                Ok(Some(link)) => {
-                    cx.write_to_clipboard(ClipboardItem::new_string(link));
-                    window.push_notification(Notification::success("Link copied"), cx);
+        };
+        runtime::run_in(window, cx, act, move |this, result, window, cx| match result {
+            Ok(Some(link)) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(link));
+                window.push_notification(Notification::success("Link copied"), cx);
+            }
+            Ok(None) => {
+                if matches!(action, RoomAction::Leave | RoomAction::Decline) {
+                    this.drafts.remove(&room.id);
+                    cx.emit(ChatListEvent::LeftRoom(room.id));
                 }
-                Ok(None) => {
-                    if matches!(action, RoomAction::Leave | RoomAction::Decline) {
-                        this.drafts.remove(&room.id);
-                        cx.emit(ChatListEvent::LeftRoom(room.id));
-                    }
+            }
+            Err(error) => {
+                tracing::warn!(?action, "room action failed: {error:#}");
+                // Undo the optimistic change on the row as it is now
+                // (messages may have come in meanwhile); the next sync
+                // has the truth.
+                if let Some(before) = before
+                    && let Some(ix) = this.rooms.iter().position(|r| r.id == room.id)
+                {
+                    let mut current = this.rooms[ix].clone();
+                    current.unread = before.unread;
+                    current.mentions = before.mentions;
+                    current.is_marked_unread = before.is_marked_unread;
+                    current.is_pinned = before.is_pinned;
+                    current.is_low_priority = before.is_low_priority;
+                    current.is_muted = before.is_muted;
+                    current.is_mentions_only = before.is_mentions_only;
+                    this.rooms.set(ix, current);
+                    cx.notify();
                 }
-                Err(error) => {
-                    tracing::warn!(?action, "room action failed: {error:#}");
-                    // Undo the optimistic change on the row as it is now
-                    // (messages may have come in meanwhile); the next sync
-                    // has the truth.
-                    if let Some(before) = before
-                        && let Some(ix) = this.rooms.iter().position(|r| r.id == room.id)
-                    {
-                        let mut current = this.rooms[ix].clone();
-                        current.unread = before.unread;
-                        current.mentions = before.mentions;
-                        current.is_marked_unread = before.is_marked_unread;
-                        current.is_pinned = before.is_pinned;
-                        current.is_low_priority = before.is_low_priority;
-                        current.is_muted = before.is_muted;
-                        current.is_mentions_only = before.is_mentions_only;
-                        this.rooms.set(ix, current);
-                        cx.notify();
-                    }
-                    window
-                        .push_notification(Notification::error(format!("Could not {}: {error:#}", action.verb())), cx);
-                }
-            })
-            .ok();
+                window.push_notification(Notification::error(format!("Could not {}: {error:#}", action.verb())), cx);
+            }
         })
         .detach();
     }
 
-    /// Shows the expected result at once instead of after the server's echo.
     /// Show an action's effect at once. Returns the row as it was, when
     /// something changed.
     fn apply_locally(&mut self, action: RoomAction, id: &OwnedRoomId, cx: &mut Context<Self>) -> Option<RoomEntry> {
@@ -832,8 +862,10 @@ impl ChatList {
     }
 
     pub fn mark_folder_read(&mut self, folder: &Folder, window: &mut Window, cx: &mut Context<Self>) {
-        let rooms: Vec<RoomEntry> =
-            self.rooms.iter().filter(|room| has_unread(room) && self.in_folder(room, folder)).cloned().collect();
+        let rooms: Vec<RoomEntry> = {
+            let in_folder = self.folder_filter(folder);
+            self.rooms.iter().filter(|room| has_unread(room) && in_folder(room)).cloned().collect()
+        };
         for room in rooms {
             self.perform(RoomAction::MarkRead, room, window, cx);
         }
@@ -983,7 +1015,7 @@ impl Render for ChatList {
         if self.mode == ListMode::Hidden {
             return self.frame(div().into_any_element(), window, cx);
         }
-        let rooms = Rc::new(self.visible(cx));
+        let rooms = self.visible(cx);
         if !self.search.read(cx).value().trim().is_empty() {
             let search = self.search_view(&rooms, cx).into_any_element();
             return self.frame(search, window, cx);
@@ -991,9 +1023,8 @@ impl Render for ChatList {
         self.request_previews(&rooms, cx);
         let selected = self.selected.clone();
         let view = cx.entity().downgrade();
-        let rows = Rc::new(self.rows(&rooms));
+        let rows = Rc::new(self.rows(rooms));
         let count = rows.len();
-        let chat_count = rooms.len();
         let drafts = Rc::new(self.drafts.clone());
 
         let list = uniform_list("chat-list", count, move |range, _, cx| {
@@ -1065,7 +1096,7 @@ impl Render for ChatList {
 
         let empty = if !self.loaded {
             Some("Loading chats…")
-        } else if count == 0 && chat_count == 0 {
+        } else if count == 0 {
             Some("No chats here")
         } else {
             None
@@ -1424,7 +1455,7 @@ fn has_unread(room: &RoomEntry) -> bool {
 fn snippet(text: &str, query: &str) -> String {
     /// Characters kept before the match.
     const LEAD: usize = 12;
-    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = crate::format::one_line(text);
     let Some(word) = query.split_whitespace().next() else { return flat };
     // Lowercasing can change a character's length, so remember which
     // character of the text each byte of the lowercase copy came from.

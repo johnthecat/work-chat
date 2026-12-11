@@ -1,6 +1,6 @@
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Task, Window, div, px,
+    App, AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Task, Window, div, px,
 };
 use gpui_component::{
     Disableable as _,
@@ -109,8 +109,7 @@ impl LoginView {
             cx.notify();
             return;
         }
-        let task = runtime::spawn(cx, async move { login::login_password(&homeserver, &username, &password).await });
-        self.run(task, "Signing in…", cx);
+        self.run(async move { login::login_password(&homeserver, &username, &password).await }, "Signing in…", cx);
     }
 
     fn login_browser(&mut self, cx: &mut Context<Self>) {
@@ -119,16 +118,16 @@ impl LoginView {
         }
         let homeserver = self.homeserver(cx);
         let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
-        let task = runtime::spawn(cx, async move {
+        let login = async move {
             let open_url = |url: url::Url| crate::external::open_web(url.as_str());
             // Resolves on Cancel, or when the view (and so the sender) is dropped.
             let cancelled = async move {
                 let _ = cancelled.await;
             };
             login::login_browser(&homeserver, open_url, cancelled).await
-        });
+        };
         self.cancel_browser = Some(cancel);
-        self.run(task, "Finish signing in in your browser, or cancel.", cx);
+        self.run(login, "Finish signing in in your browser, or cancel.", cx);
     }
 
     fn cancel_browser(&mut self, cx: &mut Context<Self>) {
@@ -141,29 +140,23 @@ impl LoginView {
 
     fn run(
         &mut self,
-        task: Task<anyhow::Result<anyhow::Result<Session>>>,
+        login: impl Future<Output = anyhow::Result<Session>> + Send + 'static,
         label: &'static str,
         cx: &mut Context<Self>,
     ) {
         self.status = Status::Busy(label);
         self.notice = None;
         cx.notify();
-        self._task = Some(cx.spawn(async move |this, cx| {
-            let result = task.await.flatten();
-            this.update(cx, |this, cx| {
-                this.cancel_browser = None;
-                match result {
-                    Ok(session) => cx.emit(LoggedIn(session)),
-                    Err(error) => this.status = Status::Failed(format!("{error:#}").into()),
-                }
-                cx.notify();
-            })
-            .ok();
+        self._task = Some(runtime::run(cx, login, |this, result, cx| {
+            this.cancel_browser = None;
+            match result {
+                Ok(session) => cx.emit(LoggedIn(session)),
+                Err(error) => this.status = Status::Failed(format!("{error:#}").into()),
+            }
+            cx.notify();
         }));
     }
 }
-
-use gpui::App;
 
 impl Render for LoginView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

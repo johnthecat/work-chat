@@ -114,15 +114,16 @@ mod mac {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub use geoclue::Locator;
+#[cfg(any(target_os = "linux", windows))]
+pub use polled::Locator;
+
+// Also on macOS with the portable feature, for its tests.
+#[cfg(any(target_os = "linux", windows, all(target_os = "macos", feature = "portable")))]
+mod polled;
 
 // Linux; on macOS too with the portable feature, for its tests.
 #[cfg(any(target_os = "linux", all(target_os = "macos", feature = "portable")))]
 mod geoclue;
-
-#[cfg(windows)]
-pub use winrt::Locator;
 
 #[cfg(windows)]
 mod winrt;

@@ -122,13 +122,7 @@ pub struct CallWidget {
     /// The page to load in the web view.
     pub url: Url,
     pub handle: Arc<WidgetDriverHandle>,
-    _driver: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for CallWidget {
-    fn drop(&mut self) {
-        self._driver.abort();
-    }
+    _driver: crate::session::AbortOnDrop,
 }
 
 /// Element Call is our own pinned build, so it gets what it asks for.
@@ -213,7 +207,7 @@ impl Session {
                 tracing::warn!("the call widget stopped with an error");
             }
         });
-        Ok(CallWidget { url, handle: Arc::new(handle), _driver: driver })
+        Ok(CallWidget { url, handle: Arc::new(handle), _driver: crate::session::AbortOnDrop(driver) })
     }
 }
 
@@ -310,15 +304,7 @@ impl Session {
                 }
             });
             // Keep the handler for as long as the feed lives.
-            struct Remove(matrix_sdk::Client, Option<matrix_sdk::event_handler::EventHandlerHandle>);
-            impl Drop for Remove {
-                fn drop(&mut self) {
-                    if let Some(handle) = self.1.take() {
-                        self.0.remove_event_handler(handle);
-                    }
-                }
-            }
-            let _remove = Remove(client, Some(handle));
+            let _remove = client.event_handler_drop_guard(handle);
             std::future::pending::<()>().await;
         })
     }

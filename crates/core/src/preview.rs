@@ -44,11 +44,7 @@ impl Session {
             .map(|room| {
                 let alias = room.canonical_alias.as_ref().map(ToString::to_string);
                 SpaceChild {
-                    name: room
-                        .name
-                        .filter(|name| !name.trim().is_empty())
-                        .or_else(|| alias.clone())
-                        .unwrap_or_else(|| "Unnamed room".to_owned()),
+                    name: crate::spaces::child_name(room.name, alias.clone()),
                     id: room.room_id,
                     avatar: room.avatar_url.map(Media::from_mxc),
                     topic: room.topic.filter(|topic| !topic.trim().is_empty()),
@@ -76,12 +72,7 @@ impl Session {
             self.client().get_room_preview(room, via.clone()).await.context("this room could not be found")?;
         let alias = preview.canonical_alias.as_ref().map(ToString::to_string);
         Ok(SpaceChild {
-            name: preview
-                .name
-                .clone()
-                .filter(|name| !name.trim().is_empty())
-                .or_else(|| alias.clone())
-                .unwrap_or_else(|| "Unnamed room".to_owned()),
+            name: crate::spaces::child_name(preview.name.clone(), alias.clone()),
             id: preview.room_id.clone(),
             avatar: preview.avatar_url.clone().map(Media::from_mxc),
             topic: preview.topic.clone().filter(|topic| !topic.trim().is_empty()),
@@ -105,7 +96,7 @@ impl Session {
             .as_ref()
             .and_then(|invite| invite.inviter.as_ref())
             .and_then(|member| member.display_name().map(str::to_owned));
-        let name = room.cached_display_name().map(|name| name.to_string()).unwrap_or_else(|| room_id.to_string());
+        let name = crate::rooms::display_name(&room);
         Ok(Invitation {
             room: SpaceChild {
                 id: room_id.to_owned(),
@@ -167,13 +158,7 @@ impl Session {
                 }
             };
             // The SDK's helper task stops with the feed.
-            struct Abort(tokio::task::JoinHandle<()>);
-            impl Drop for Abort {
-                fn drop(&mut self) {
-                    self.0.abort();
-                }
-            }
-            let _helper = Abort(handle);
+            let _helper = crate::session::AbortOnDrop(handle);
             let mut stream = std::pin::pin!(stream);
             while let Some(requests) = stream.next().await {
                 let requests = requests

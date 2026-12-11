@@ -21,7 +21,10 @@ use work_chat_core::{
     spaces::{Access, SpaceChild, SpaceDirectory},
 };
 
-use super::{avatar::avatar, chat_list::ChatList};
+use super::{
+    avatar::avatar,
+    chat_list::{ChatList, Standing},
+};
 use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
@@ -123,14 +126,18 @@ impl SpaceHome {
     }
 
     fn membership(&self, id: &OwnedRoomId, cx: &gpui::App) -> Membership {
+        self.membership_with(id, self.chat_list.read(cx).standing(id))
+    }
+
+    fn membership_with(&self, id: &OwnedRoomId, standing: Standing) -> Membership {
         if self.joining.contains(id) {
             return Membership::Joining;
         }
-        match self.chat_list.read(cx).known_room(id) {
-            Some(room) if room.is_invite => Membership::Invited,
-            Some(room) if room.is_knocked => Membership::Knocked,
-            Some(_) => Membership::Joined,
-            None => Membership::None,
+        match standing {
+            Standing::Invited => Membership::Invited,
+            Standing::Knocked => Membership::Knocked,
+            Standing::Joined => Membership::Joined,
+            Standing::Outside => Membership::None,
         }
     }
 
@@ -185,11 +192,10 @@ impl SpaceHome {
         }
     }
 
-    fn header(&self, data: &SpaceDirectory, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `joined`: how many of its rooms the user is in.
+    fn header(&self, data: &SpaceDirectory, joined: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let space = &data.space;
         let rooms = data.children.iter().filter(|c| !c.is_space).count();
-        let joined =
-            data.children.iter().filter(|c| !c.is_space && self.membership(&c.id, cx) == Membership::Joined).count();
         v_flex()
             .items_center()
             .gap_2()
@@ -210,18 +216,19 @@ impl SpaceHome {
     /// Pick one of the user's chats to put into the space.
     fn add_room_button(&self, data: &SpaceDirectory, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         use gpui_component::menu::PopupMenuItem;
-        let inside: HashSet<OwnedRoomId> = data.children.iter().map(|c| c.id.clone()).collect();
-        let candidates: Vec<(OwnedRoomId, String)> = self
-            .chat_list
-            .read(cx)
-            .forward_targets(false)
-            .into_iter()
-            .filter(|room| !inside.contains(&room.id) && room.id != self.space && !room.is_direct)
-            .map(|room| (room.id, room.name))
-            .collect();
-        let home = cx.entity().downgrade();
+        let mut inside: HashSet<OwnedRoomId> = data.children.iter().map(|c| c.id.clone()).collect();
+        inside.insert(self.space.clone());
+        let (home, chat_list) = (cx.entity().downgrade(), self.chat_list.clone());
         let button = Button::new("space-add-room").outline().icon(Icon::new(Lucide::Plus)).label("Add a room");
-        super::float::dropdown("space-add-room-menu", button, false, move |menu, _, _| {
+        // The user's rooms are listed only once the menu opens.
+        super::float::dropdown("space-add-room-menu", button, false, move |menu, _, cx| {
+            let candidates: Vec<(OwnedRoomId, String)> = chat_list
+                .read(cx)
+                .forward_targets(false)
+                .into_iter()
+                .filter(|room| !inside.contains(&room.id) && !room.is_direct)
+                .map(|room| (room.id, room.name))
+                .collect();
             let menu = menu.scrollable(true).max_h(px(360.)).min_w(px(260.));
             if candidates.is_empty() {
                 return menu.label("No other rooms to add");
@@ -285,7 +292,13 @@ impl SpaceHome {
             .children(child.topic.clone().map(|topic| div().text_body().child(topic)))
     }
 
-    fn room_row(&self, child: &SpaceChild, can_manage: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn room_row(
+        &self,
+        child: &SpaceChild,
+        membership: Membership,
+        can_manage: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let indent = px(16. * child.depth.saturating_sub(1) as f32);
         if child.is_space {
             return h_flex()
@@ -297,7 +310,6 @@ impl SpaceHome {
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(child.name.clone()))
                 .into_any_element();
         }
-        let membership = self.membership(&child.id, cx);
         let focused = self.focus.as_ref() == Some(&child.id);
         let open_id = child.id.clone();
         h_flex()
@@ -396,10 +408,30 @@ impl Render for SpaceHome {
             .and_then(|id| data.children.iter().find(|c| &c.id == id))
             .filter(|child| self.membership(&child.id, cx) != Membership::Joined)
             .cloned();
-        let header = self.header(&data, cx).into_any_element();
+        let memberships: Vec<Membership> = {
+            let standings = self.chat_list.read(cx).standings();
+            data.children
+                .iter()
+                .map(|child| {
+                    let standing = standings.get(&child.id).copied().unwrap_or(Standing::Outside);
+                    self.membership_with(&child.id, standing)
+                })
+                .collect()
+        };
+        let joined = data
+            .children
+            .iter()
+            .zip(&memberships)
+            .filter(|(child, membership)| !child.is_space && **membership == Membership::Joined)
+            .count();
+        let header = self.header(&data, joined, cx).into_any_element();
         let focus_card = focus.map(|child| self.focus_card(&child, cx).into_any_element());
-        let rows: Vec<AnyElement> =
-            data.children.iter().map(|child| self.room_row(child, data.can_manage, cx)).collect();
+        let rows: Vec<AnyElement> = data
+            .children
+            .iter()
+            .zip(memberships)
+            .map(|(child, membership)| self.room_row(child, membership, data.can_manage, cx))
+            .collect();
         let empty = data.children.is_empty();
 
         div()
@@ -444,10 +476,7 @@ impl Render for SpaceHome {
 }
 
 fn about(child: &SpaceChild) -> String {
-    match child.members {
-        1 => "1 member".to_owned(),
-        n => format!("{n} members"),
-    }
+    crate::format::members(child.members)
 }
 
 /// A stable element id part for a room.

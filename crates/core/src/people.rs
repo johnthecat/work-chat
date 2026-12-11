@@ -5,7 +5,11 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Context as _, Result};
 use matrix_sdk::{
     Client, RoomMemberships, RoomState,
-    ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId, events::room::member::MembershipState},
+    room::RoomMember,
+    ruma::{
+        OwnedRoomId, OwnedUserId, RoomId, UserId,
+        events::room::{member::MembershipState, power_levels::UserPowerLevel},
+    },
 };
 
 use crate::{Feed, Session, media::Media};
@@ -23,6 +27,30 @@ pub struct Person {
 impl Person {
     pub fn display_name(&self) -> &str {
         self.name.as_deref().unwrap_or_else(|| self.user_id.localpart())
+    }
+
+    /// Someone known only by their ID.
+    fn bare(user_id: OwnedUserId) -> Self {
+        Self { user_id, name: None, avatar: None, power_level: None }
+    }
+
+    /// A member as their room knows them, without their power level.
+    fn from_member(member: &RoomMember) -> Self {
+        Self {
+            user_id: member.user_id().to_owned(),
+            name: member.display_name().map(ToOwned::to_owned),
+            avatar: member.avatar_url().map(|uri| Media::from_mxc(uri.to_owned())),
+            power_level: None,
+        }
+    }
+}
+
+/// A power level as a number; `None` for a room's creator, who is above
+/// any number.
+pub(crate) fn power_level(level: UserPowerLevel) -> Option<i64> {
+    match level {
+        UserPowerLevel::Int(level) => Some(level.into()),
+        _ => None,
     }
 }
 
@@ -89,13 +117,8 @@ impl Session {
         let mut people: Vec<Person> = members
             .iter()
             .map(|member| Person {
-                user_id: member.user_id().to_owned(),
-                name: member.display_name().map(ToOwned::to_owned),
-                avatar: member.avatar_url().map(|uri| Media::from_mxc(uri.to_owned())),
-                power_level: match member.normalized_power_level() {
-                    matrix_sdk::ruma::events::room::power_levels::UserPowerLevel::Int(level) => Some(level.into()),
-                    _ => None,
-                },
+                power_level: power_level(member.normalized_power_level()),
+                ..Person::from_member(member)
             })
             .collect();
         people.sort_by_cached_key(|person| (-person.power_level.unwrap_or(0), person.display_name().to_lowercase()));
@@ -110,15 +133,7 @@ impl Session {
         let mut people = Vec::with_capacity(user_ids.len());
         for user_id in user_ids {
             let member = room.get_member_no_sync(user_id).await.ok().flatten();
-            people.push(Person {
-                user_id: user_id.clone(),
-                name: member.as_ref().and_then(|member| member.display_name()).map(ToOwned::to_owned),
-                avatar: member
-                    .as_ref()
-                    .and_then(|member| member.avatar_url())
-                    .map(|uri| Media::from_mxc(uri.to_owned())),
-                power_level: None,
-            });
+            people.push(member.as_ref().map_or_else(|| Person::bare(user_id.clone()), Person::from_member));
         }
         Ok(people)
     }
@@ -145,17 +160,12 @@ impl Session {
                     continue;
                 }
                 let member = room.get_member_no_sync(&user_id).await.ok().flatten();
-                let name = member.as_ref().and_then(|m| m.display_name()).map(ToOwned::to_owned);
+                let person = member.as_ref().map_or_else(|| Person::bare(user_id.clone()), Person::from_member);
                 let matches = user_id.as_str().to_lowercase().contains(&needle)
-                    || name.as_ref().is_some_and(|n| n.to_lowercase().contains(&needle));
+                    || person.name.as_ref().is_some_and(|n| n.to_lowercase().contains(&needle));
                 if matches {
-                    seen.insert(user_id.clone());
-                    people.push(Person {
-                        avatar: member.as_ref().and_then(|m| m.avatar_url()).map(|uri| Media::from_mxc(uri.to_owned())),
-                        user_id,
-                        name,
-                        power_level: None,
-                    });
+                    seen.insert(user_id);
+                    people.push(person);
                 }
             }
         }
@@ -183,7 +193,7 @@ impl Session {
             && user_id != own
             && !seen.contains(&user_id)
         {
-            people.push(Person { user_id, name: None, avatar: None, power_level: None });
+            people.push(Person::bare(user_id));
         }
         people.truncate(limit);
         Ok(people)

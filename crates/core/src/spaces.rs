@@ -195,12 +195,7 @@ fn child_from(
 ) -> SpaceChild {
     let summary = &chunk.summary;
     let alias = summary.canonical_alias.as_ref().map(ToString::to_string);
-    let name = summary
-        .name
-        .clone()
-        .filter(|name| !name.trim().is_empty())
-        .or_else(|| alias.clone())
-        .unwrap_or_else(|| "Unnamed room".to_owned());
+    let name = child_name(summary.name.clone(), alias.clone());
     let access = Access::from_summary(Some(&summary.join_rule));
     SpaceChild {
         id: summary.room_id.clone(),
@@ -216,6 +211,11 @@ fn child_from(
         via,
         suggested,
     }
+}
+
+/// A room's name for a list: its name, else its address, else "Unnamed room".
+pub(crate) fn child_name(name: Option<String>, alias: Option<String>) -> String {
+    name.filter(|name| !name.trim().is_empty()).or(alias).unwrap_or_else(|| "Unnamed room".to_owned())
 }
 
 #[cfg(test)]

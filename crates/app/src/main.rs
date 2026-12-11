@@ -24,6 +24,7 @@ mod views;
 mod window_place;
 
 use gpui::{App, AppContext as _, Bounds, Styled as _, TaskExt as _, WindowBounds, WindowOptions, px, size};
+use gpui_component::{Root, TitleBar};
 
 /// The app’s name, for the system. A development (debug) build says so, to
 /// tell it from an installed copy running beside it.
@@ -34,7 +35,6 @@ pub const APP_NAME: &str = if cfg!(debug_assertions) { "Work Chat (dev)" } else 
 /// names in permission prompts. (macOS takes the bundle identifier from the
 /// bundle.)
 pub const APP_ID: &str = "dev.workchat.WorkChat";
-use gpui_component::{Root, TitleBar};
 
 fn main() {
     // Logs never include message content or tokens: the SDK logs those only
@@ -110,7 +110,7 @@ fn main() {
             app_id: Some(APP_ID.to_owned()),
             window_min_size: Some(size(px(minimum.0), px(minimum.1))),
             // On macOS the app moves the window from its top strip itself
-            // (views::window_strip); off macOS this does nothing.
+            // (views::window_drag); off macOS this does nothing.
             app_owns_titlebar_drag: true,
             ..Default::default()
         };

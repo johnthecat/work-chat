@@ -19,7 +19,11 @@ use work_chat_core::{
     spaces::{Access, SpaceChild},
 };
 
-use super::{avatar::avatar, chat_list::ChatList, room_menu::RoomAction};
+use super::{
+    avatar::avatar,
+    chat_list::{ChatList, Standing},
+    room_menu::RoomAction,
+};
 use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
@@ -36,15 +40,6 @@ pub enum PreviewSource {
     Room(OwnedRoomId),
     /// A link: the server is asked about it.
     Link { room: OwnedRoomOrAliasId, via: Vec<OwnedServerName> },
-}
-
-/// Where the user stands with the room.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Standing {
-    Outside,
-    Invited,
-    Knocked,
-    Joined,
 }
 
 pub struct RoomPreview {
@@ -131,12 +126,7 @@ impl RoomPreview {
 
     fn standing(&self, cx: &gpui::App) -> Standing {
         let Some(card) = &self.card else { return Standing::Outside };
-        match self.chat_list.read(cx).known_room(&card.id) {
-            Some(room) if room.is_invite => Standing::Invited,
-            Some(room) if room.is_knocked => Standing::Knocked,
-            Some(_) => Standing::Joined,
-            None => Standing::Outside,
-        }
+        self.chat_list.read(cx).standing(&card.id)
     }
 
     /// Join, ask to join, or accept: whichever the room allows.
@@ -243,7 +233,7 @@ impl RoomPreview {
 impl Render for RoomPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let centered = || v_flex().size_full().items_center().justify_center().gap_3().p_6();
-        let Some(card) = self.card.clone() else {
+        let Some(card) = &self.card else {
             return centered()
                 .text_small()
                 .text_color(theme::text_muted())
@@ -260,11 +250,7 @@ impl Render for RoomPreview {
             (false, Access::Knock) => "Room you can ask to join",
             (false, Access::InviteOnly) => "Private room",
         };
-        let members = match card.members {
-            0 => None,
-            1 => Some("1 member".to_owned()),
-            n => Some(format!("{n} members")),
-        };
+        let members = (card.members > 0).then(|| crate::format::members(card.members));
         let about = std::iter::once(kind.to_owned()).chain(members).collect::<Vec<_>>().join(" \u{b7} ");
         let inviter = self.inviter.clone().filter(|_| standing == Standing::Invited);
         let actions = self.actions(standing, cx);

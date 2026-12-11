@@ -99,11 +99,11 @@ impl DevicesDialog {
                     this.pending = Some(Pending::Password { device, session });
                 }
                 Ok(SignOut::NeedsBrowser { url, session }) => {
-                    open_in_browser(url.as_str());
+                    crate::external::open_web(url.as_str());
                     this.pending = Some(Pending::Browser { device, session });
                 }
                 Ok(SignOut::OnAccountPage(url)) => {
-                    open_in_browser(url.as_str());
+                    crate::external::open_web(url.as_str());
                     this.pending = Some(Pending::AccountPage);
                 }
                 Err(error) => this.error = Some(format!("{error:#}")),
@@ -143,7 +143,7 @@ impl DevicesDialog {
     }
 
     fn device_row(&self, ix: usize, device: &DeviceInfo, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = device.name.clone().unwrap_or_else(|| device.id.to_string());
+        let name = device.label().to_owned();
         let (shield, shield_color, trust) = match device.is_verified {
             Some(true) => (Lucide::ShieldCheck, theme::accent(), "Verified"),
             Some(false) => (Lucide::ShieldAlert, theme::danger(), "Not verified"),
@@ -205,14 +205,14 @@ impl DevicesDialog {
             Pending::Password { device, .. } => (
                 format!(
                     "Enter your password to sign out \u{201c}{}\u{201d}.",
-                    device.name.as_deref().unwrap_or(device.id.as_str())
+                    device.label()
                 ),
                 true,
             ),
             Pending::Browser { device, .. } => (
                 format!(
                     "Confirm in the browser window that opened, then press Continue to sign out \u{201c}{}\u{201d}.",
-                    device.name.as_deref().unwrap_or(device.id.as_str())
+                    device.label()
                 ),
                 false,
             ),
@@ -252,10 +252,6 @@ impl DevicesDialog {
     }
 }
 
-fn open_in_browser(url: &str) {
-    crate::external::open_web(url);
-}
-
 impl Render for DevicesDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The password is kept only while it is asked for: once that step
@@ -263,7 +259,7 @@ impl Render for DevicesDialog {
         if !matches!(self.pending, Some(Pending::Password { .. })) && !self.password.read(cx).value().is_empty() {
             self.password.update(cx, |input, cx| input.set_value("", window, cx));
         }
-        let devices = self.devices.clone().unwrap_or_default();
+        let devices = self.devices.as_deref().unwrap_or_default();
         let unverified = devices.iter().filter(|d| d.is_verified == Some(false)).count();
         let rows: Vec<_> =
             devices.iter().enumerate().map(|(ix, d)| self.device_row(ix, d, cx).into_any_element()).collect();
@@ -293,9 +289,7 @@ impl Render for DevicesDialog {
                 )
             })
             .children(step)
-            .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_small().text_color(theme::danger()).child(error))
-            })
+            .error(self.error.clone())
             .list(
                 v_flex()
                     .when(self.loading && self.devices.is_none(), |this| {

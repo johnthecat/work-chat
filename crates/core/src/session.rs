@@ -75,7 +75,8 @@ pub(crate) fn lock_ended(ended: &Ended) -> std::sync::MutexGuard<'_, bool> {
     ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+/// Stops its task when dropped.
+pub(crate) struct AbortOnDrop(pub(crate) tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {

@@ -159,6 +159,14 @@ impl Modal {
         self
     }
 
+    /// What went wrong, if anything, in red under the content so far.
+    pub fn error(self, error: Option<impl Into<SharedString>>) -> Self {
+        match error {
+            Some(error) => self.child(div().text_small().text_color(theme::danger()).child(error.into())),
+            None => self,
+        }
+    }
+
     /// What closes the dialog's content, such as its buttons: last, below
     /// the list.
     pub fn footer(mut self, footer: impl IntoElement) -> Self {
@@ -223,7 +231,7 @@ impl RenderOnce for Modal {
         let content = if self.bare {
             div().id(id.clone()).absolute().inset_0().occlude().children(self.children).into_any_element()
         } else {
-            self.card(window, cx)
+            self.card()
         };
         let mut layer = gpui_base::Dialog::new(cx)
             .focus_handle(host)
@@ -257,7 +265,7 @@ impl RenderOnce for Modal {
 }
 
 impl Modal {
-    fn card(self, _: &mut Window, _: &mut App) -> AnyElement {
+    fn card(self) -> AnyElement {
         let close = self.on_close.clone();
         let backdrop_close = self.backdrop_closes.then(|| self.on_close.clone());
         let close_button = Button::new(part(&self.id, "close"))
@@ -345,6 +353,20 @@ impl Modal {
 }
 
 /// The id of one of a modal’s parts.
+/// A paragraph of a dialog's body.
+pub fn text(content: impl Into<SharedString>) -> gpui::Div {
+    div().text_body().line_height(px(20.)).child(content.into())
+}
+
+/// A spinner beside what is being waited for.
+pub fn waiting(message: impl Into<SharedString>) -> gpui::Div {
+    h_flex()
+        .gap_3()
+        .py_2()
+        .child(gpui_component::spinner::Spinner::new())
+        .child(div().text_small().text_color(theme::text_muted()).child(message.into()))
+}
+
 fn part(id: &SharedString, name: &str) -> ElementId {
     ElementId::Name(format!("{id}-{name}").into())
 }

@@ -104,8 +104,6 @@ impl Session {
     }
 }
 
-/// Send an unthreaded read receipt (it covers every thread) on the newest
-/// event the client has for the room, unless ours is already there.
 /// The newest event of the room we have.
 async fn latest_event(room: &Room) -> Result<Option<matrix_sdk::ruma::OwnedEventId>> {
     let client = room.client();
@@ -123,6 +121,8 @@ pub(crate) async fn mark_fully_read(room: &Room) -> Result<()> {
     Ok(())
 }
 
+/// Send an unthreaded read receipt (it covers every thread) on the newest
+/// event the client has for the room, unless ours is already there.
 pub(crate) async fn mark_all_read(room: &Room) -> Result<()> {
     let client = room.client();
     let own_user = client.user_id().context("not signed in")?;

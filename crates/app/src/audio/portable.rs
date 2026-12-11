@@ -7,7 +7,7 @@
 #![cfg_attr(target_os = "macos", allow(dead_code))]
 
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 
@@ -19,7 +19,7 @@ use cpal::{
 use opus::{Application, Bitrate, Channels, Decoder, Encoder};
 use work_chat_core::voice::{OPUS_RATE, OggOpus};
 
-use super::MicAccess;
+use super::{Capture, MicAccess};
 
 const BITRATE: i32 = 32_000;
 /// 20 ms at 48 kHz.
@@ -136,10 +136,7 @@ fn build_input(
 /// throws the audio away.
 pub struct Recorder {
     stream: Option<Stream>,
-    samples: Arc<Mutex<Vec<f32>>>,
-    /// The latest loudness, as `f32` bits.
-    level: Arc<AtomicU32>,
-    rate: f64,
+    capture: Arc<Capture>,
 }
 
 impl Recorder {
@@ -152,54 +149,37 @@ impl Recorder {
         if rate <= 0.0 || channels == 0 {
             bail!("no microphone is available");
         }
-        let samples = Arc::new(Mutex::new(Vec::<f32>::new()));
-        let level = Arc::new(AtomicU32::new(0));
-        let max = (rate as u64 * super::MAX_SECONDS) as usize;
-        let (into, loudness) = (samples.clone(), level.clone());
+        let capture = Arc::new(Capture::new(rate));
+        let into = capture.clone();
         let stream = build_input(&device, supported.config(), supported.sample_format(), move |data| {
-            let frames = data.len() / channels;
-            if frames == 0 {
-                return;
-            }
             let mono: Vec<f32> =
                 data.chunks_exact(channels).map(|frame| frame.iter().sum::<f32>() / channels as f32).collect();
-            let rms = (mono.iter().map(|s| s * s).sum::<f32>() / frames as f32).sqrt();
-            loudness.store(rms.to_bits(), Ordering::Relaxed);
-            if let Ok(mut all) = into.lock()
-                && all.len() < max
-            {
-                let room = max - all.len();
-                all.extend_from_slice(&mono[..frames.min(room)]);
-            }
+            into.push(&mono);
         })?;
         stream.play().map_err(|error| anyhow!("the microphone didn\u{2019}t start: {error}. {}", super::TURN_ON))?;
-        Ok(Self { stream: Some(stream), samples, level, rate })
+        Ok(Self { stream: Some(stream), capture })
     }
 
     pub fn seconds(&self) -> f64 {
-        self.samples.lock().map_or(0, |s| s.len()) as f64 / self.rate
+        self.capture.seconds()
     }
 
     /// How loud it is now, from 0 to about 1.
     pub fn level(&self) -> f32 {
-        f32::from_bits(self.level.load(Ordering::Relaxed))
+        self.capture.level()
     }
 
     /// Stop and hand over what was recorded, and its sample rate.
     pub fn finish(mut self) -> (Vec<f32>, f64) {
         self.stream.take();
-        let samples = self.samples.lock().map_or_default(|mut s| std::mem::take(&mut *s));
-        (samples, self.rate)
+        self.capture.take()
     }
 }
 
 impl Drop for Recorder {
     fn drop(&mut self) {
         self.stream.take();
-        if let Ok(mut samples) = self.samples.lock() {
-            samples.fill(0.0);
-            samples.clear();
-        }
+        self.capture.wipe();
     }
 }
 

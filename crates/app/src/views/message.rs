@@ -102,11 +102,7 @@ fn row_kind(context: &RowContext, ix: usize) -> Option<RowKind> {
     let items = &context.items;
     match items.get(ix)? {
         TimelineEntry::DateDivider { .. } | TimelineEntry::TimelineStart => Some(RowKind::Date),
-        TimelineEntry::ReadMarker => items
-            .iter()
-            .skip(ix + 1)
-            .any(|item| item.as_event().is_some_and(|event| !event.is_service()))
-            .then_some(RowKind::Unread),
+        TimelineEntry::ReadMarker => context.unread_line.then_some(RowKind::Unread),
         TimelineEntry::Event(event) if event.is_service() => match context.notice_runs.get(ix).copied().flatten() {
             Some(run) if run.len > 1 && ix != run.start => {
                 let first = items.get(run.start).and_then(TimelineEntry::as_event)?;
@@ -376,8 +372,8 @@ fn bubble_row(
     // thread it keeps its own line.
     let meta_room = (reactions.is_none() && event.thread.is_none()).then(|| meta_width(event, seen, cx));
     // Pictures fill the bubble edge to edge, from its top when nothing is
-    // over them.
-    // A picture alone, nothing under it: the time goes on it, in a chip.
+    // over them. A picture alone, nothing under it, carries the time in a
+    // chip.
     let media_only = matches!(&event.body, EventBody::Image(item) | EventBody::Video(item) if item.caption.is_none())
         && meta_room.is_some();
     let flush = Flush { top: !(show_peer && first) && event.reply_to.is_none(), bottom: media_only };
@@ -882,7 +878,7 @@ fn interactions_item(target: &Target, view: &WeakEntity<ChatView>, interactions:
             let Some(chat) = view.upgrade() else { return div().into_any_element() };
             let (label, faces) = {
                 let chat = chat.read(cx);
-                let interactions = chat.interactions(&chat.live_target(&target));
+                let interactions = chat.interactions(&target);
                 let faces: Vec<_> = interactions.people().take(3).map(|user| known(chat, user)).collect();
                 (interactions.label(), faces)
             };
@@ -920,7 +916,7 @@ fn people_menu(
     let Some(chat) = view.upgrade() else { return menu };
     let (rows, more) = {
         let chat = chat.read(cx);
-        let interactions = chat.interactions(&chat.live_target(target));
+        let interactions = chat.interactions(target);
         let everyone = interactions
             .reacted
             .iter()
@@ -1003,16 +999,21 @@ fn thread_block(
         return div().into_any_element();
     };
     let link = if own { theme::text() } else { theme::link() };
-    // The summary's count can lag behind (or be 0 before the server's
-    // aggregation arrives); once expanded, count what is actually there.
-    let loaded = expanded.map_or(0, |(items, _)| {
+    // The replies loaded, when expanded.
+    let loaded: Option<Vec<&Arc<EventEntry>>> = expanded.map(|(items, _)| {
         items
             .iter()
-            .filter_map(TimelineEntry::as_event)
-            .filter(|event| event.event_id.as_ref() != Some(&root_id) && !event.is_service())
-            .count()
+            .filter_map(|item| match item {
+                TimelineEntry::Event(event) if event.event_id.as_ref() != Some(&root_id) && !event.is_service() => {
+                    Some(event)
+                }
+                _ => None,
+            })
+            .collect()
     });
-    let count = match summary.replies.max(loaded as u32) {
+    // The summary's count can lag behind (or be 0 before the server's
+    // aggregation arrives); once expanded, count what is actually there.
+    let count = match summary.replies.max(loaded.as_ref().map_or(0, Vec::len) as u32) {
         0 => "Thread".to_owned(),
         1 => "Thread \u{b7} 1 reply".to_owned(),
         n => format!("Thread \u{b7} {n} replies"),
@@ -1023,7 +1024,7 @@ fn thread_block(
     };
     let divider = div().h(px(1.)).w_full().bg(if own { theme::inset_out() } else { theme::hover() });
 
-    let Some((items, loading)) = expanded else {
+    let (Some(loaded), Some((_, loading))) = (loaded, expanded) else {
         let latest = summary
             .latest
             .as_ref()
@@ -1053,16 +1054,8 @@ fn thread_block(
             .into_any_element();
     };
 
-    let replies: Vec<AnyElement> = items
-        .iter()
-        .filter_map(|item| match item {
-            TimelineEntry::Event(event) if event.event_id.as_ref() != Some(&root_id) && !event.is_service() => {
-                Some(event.clone())
-            }
-            _ => None,
-        })
-        .map(|event| thread_reply(&event, &root_id, own, swipe, view, cx))
-        .collect();
+    let replies: Vec<AnyElement> =
+        loaded.into_iter().map(|event| thread_reply(event, &root_id, own, swipe, view, cx)).collect();
     let write = {
         let target = Target { thread: None, event: root.clone() };
         tap(view, move |chat, window, cx| chat.message_action(MessageAction::ReplyInThread, target.clone(), window, cx))
@@ -1194,14 +1187,9 @@ const META_SPACE: f32 = 8.;
 
 /// The time line: a trust warning, "edited", the time, and for one's own
 /// messages how far they got: a clock while sending, a tick once sent,
-/// two once seen, or "not sent".
-/// The time and send state; `on_media` for the chip over a picture.
+/// two once seen, or "not sent". `on_media` for the chip over a picture.
 fn meta(event: &EventEntry, seen: bool, on_media: bool) -> impl IntoElement {
-    let color = match (on_media, event.is_own) {
-        (true, _) => theme::text(),
-        (false, true) => theme::text_muted_out(),
-        (false, false) => theme::text_muted(),
-    };
+    let color = meta_color(event, on_media);
     let failed = event.is_own && event.send_state == SendState::Failed;
     h_flex()
         .justify_end()
@@ -1269,13 +1257,20 @@ fn shield_label(event: &EventEntry, on_media: bool) -> Option<impl IntoElement +
     Some(if shield.red {
         label.text_color(theme::danger()).child(shield_text(shield))
     } else {
-        let color = match (on_media, event.is_own) {
-            (true, _) => theme::text(),
-            (false, true) => theme::text_muted_out(),
-            (false, false) => theme::text_muted(),
-        };
-        label.flex().child(Icon::new(Lucide::ShieldQuestionMark).size(px(META_ICON)).text_color(color))
+        label
+            .flex()
+            .child(Icon::new(Lucide::ShieldQuestionMark).size(px(META_ICON)).text_color(meta_color(event, on_media)))
     })
+}
+
+/// The colour of a message's time line: in its bubble's muted colour, or
+/// in the text colour on the chip over a picture.
+fn meta_color(event: &EventEntry, on_media: bool) -> gpui::Hsla {
+    match (on_media, event.is_own) {
+        (true, _) => theme::text(),
+        (false, true) => theme::text_muted_out(),
+        (false, false) => theme::text_muted(),
+    }
 }
 
 /// Media set into a bubble without its padding.
@@ -2231,10 +2226,9 @@ fn voice(key: &str, item: &MediaItem, waveform: &[f32], cx: &mut App) -> AnyElem
         _ => resample_bars(waveform, BARS),
     };
     let (played, label) = match &state {
-        VoiceState::Playing { position, seconds, .. } => (
-            if *seconds > 0.0 { (position / seconds).clamp(0.0, 1.0) } else { 0.0 },
-            format::duration(position.round() as u64),
-        ),
+        VoiceState::Playing { position, seconds, .. } => {
+            (crate::playback::played(*position, *seconds), format::duration(position.round() as u64))
+        }
         VoiceState::Failed(message) => (0.0, message.clone()),
         _ => (0.0, item.duration_secs.map(format::duration).unwrap_or_else(|| "Voice message".to_owned())),
     };

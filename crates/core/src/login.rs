@@ -155,7 +155,7 @@ pub(crate) async fn new_client(homeserver: &str) -> Result<(Client, StoreLocatio
 }
 
 /// https, or plain http only to this computer (a local test server).
-fn is_secure(url: &Url) -> bool {
+pub(crate) fn is_secure(url: &Url) -> bool {
     url.scheme() == "https"
         || (url.scheme() == "http" && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
 }

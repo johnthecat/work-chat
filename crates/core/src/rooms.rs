@@ -141,6 +141,13 @@ pub struct UserDetails {
     pub is_ignored: bool,
 }
 
+impl UserDetails {
+    /// Their display name, or their user ID's local part.
+    pub fn display_name(&self) -> &str {
+        self.name.as_deref().unwrap_or_else(|| self.id.localpart())
+    }
+}
+
 /// How many rooms the list loads at first; more arrive as it syncs.
 const PAGE_SIZE: usize = 500;
 
@@ -354,10 +361,7 @@ impl Session {
         {
             details.name = member.display_name().map(ToOwned::to_owned);
             details.avatar = member.avatar_url().map(|uri| Media::from_mxc(uri.to_owned()));
-            details.power_level = match member.normalized_power_level() {
-                matrix_sdk::ruma::events::room::power_levels::UserPowerLevel::Int(level) => Some(level.into()),
-                _ => None,
-            };
+            details.power_level = crate::people::power_level(member.normalized_power_level());
             // Only over people with less power, and only those still there.
             let own_id = self.user_id();
             if own_id != user_id
@@ -378,10 +382,7 @@ impl Session {
                         .filter(|level| UserPowerLevel::Int(Int::from(*level as i32)) <= own.power_level())
                         .collect();
                 }
-                details.own_power_level = match own.power_level() {
-                    UserPowerLevel::Int(level) => Some(level.into()),
-                    _ => None,
-                };
+                details.own_power_level = crate::people::power_level(own.power_level());
             }
         }
         if (details.name.is_none() || details.avatar.is_none())
@@ -417,14 +418,17 @@ async fn convert_diff(
     client: &matrix_sdk::Client,
     listening: &mut HashSet<OwnedRoomId>,
 ) -> VectorDiff<RoomEntry> {
-    async fn one(item: RoomListItem, client: &matrix_sdk::Client, listening: &mut HashSet<OwnedRoomId>) -> RoomEntry {
-        let room = item.into_inner();
-        // The SDK computes a room's latest event only once asked to.
+    /// The SDK computes a room's latest event only once asked to.
+    async fn listen(room: &Room, client: &matrix_sdk::Client, listening: &mut HashSet<OwnedRoomId>) {
         if listening.insert(room.room_id().to_owned())
             && let Some(latest_events) = client.latest_events().await
         {
             let _ = latest_events.listen_to_room(room.room_id()).await;
         }
+    }
+    async fn one(item: RoomListItem, client: &matrix_sdk::Client, listening: &mut HashSet<OwnedRoomId>) -> RoomEntry {
+        let room = item.into_inner();
+        listen(&room, client, listening).await;
         room_entry(&room).await
     }
     async fn many(
@@ -432,11 +436,13 @@ async fn convert_diff(
         client: &matrix_sdk::Client,
         listening: &mut HashSet<OwnedRoomId>,
     ) -> imbl::Vector<RoomEntry> {
-        let mut out = imbl::Vector::new();
-        for item in items {
-            out.push_back(one(item, client, listening).await);
+        use futures_util::StreamExt as _;
+        let rooms: Vec<Room> = items.into_iter().map(RoomListItem::into_inner).collect();
+        for room in &rooms {
+            listen(room, client, listening).await;
         }
-        out
+        // Read from the local store a few rooms at a time, in order.
+        futures_util::stream::iter(&rooms).map(room_entry).buffered(8).collect().await
     }
     match diff {
         VectorDiff::Append { values } => VectorDiff::Append { values: many(values, client, listening).await },
@@ -569,7 +575,8 @@ async fn parent_spaces(room: &Room) -> Vec<OwnedRoomId> {
         .collect()
 }
 
-fn display_name(room: &Room) -> String {
+/// The room's name, or its ID when it has none yet.
+pub(crate) fn display_name(room: &Room) -> String {
     room.cached_display_name().map(|name| name.to_string()).unwrap_or_else(|| room.room_id().to_string())
 }
 

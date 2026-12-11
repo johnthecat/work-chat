@@ -53,6 +53,14 @@ pub fn duration(secs: u64) -> String {
 }
 
 /// Text on one line: line breaks and runs of spaces become single spaces.
+/// "1 member", "12 members".
+pub fn members(count: u64) -> String {
+    match count {
+        1 => "1 member".to_owned(),
+        n => format!("{n} members"),
+    }
+}
+
 pub fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }

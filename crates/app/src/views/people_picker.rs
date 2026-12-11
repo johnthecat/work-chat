@@ -200,30 +200,27 @@ impl PeoplePicker {
         cx.notify();
         let session = self.session.clone();
         let people: Vec<OwnedUserId> = self.selected.iter().map(|p| p.user_id.clone()).collect();
-        let task = match self.mode.clone() {
-            PickerMode::Message => runtime::spawn(cx, async move {
-                let user_id = people.first().cloned().ok_or_else(|| anyhow::anyhow!("pick someone"))?;
-                session.direct_chat_with(&user_id).await.map(PickerEvent::Open)
-            }),
-            PickerMode::Group => {
-                let name = self.name.as_ref().map_or_default(|name| name.read(cx).value().to_string());
-                runtime::spawn(cx, async move { session.create_group(&name, people).await.map(PickerEvent::Open) })
-            }
-            PickerMode::Invite { room_id, .. } => runtime::spawn(cx, async move {
-                session.invite(&room_id, people).await.map(|failed| PickerEvent::Invited { failed })
-            }),
-        };
-        cx.spawn(async move |this, cx| {
-            let result = task.await.flatten();
-            this.update(cx, |this, cx| {
-                this.busy = false;
-                match result {
-                    Ok(event) => cx.emit(event),
-                    Err(error) => this.error = Some(format!("{error:#}").into()),
+        let mode = self.mode.clone();
+        let name = self.name.as_ref().map_or_default(|name| name.read(cx).value().to_string());
+        let act = async move {
+            match mode {
+                PickerMode::Message => {
+                    let user_id = people.first().cloned().ok_or_else(|| anyhow::anyhow!("pick someone"))?;
+                    session.direct_chat_with(&user_id).await.map(PickerEvent::Open)
                 }
-                cx.notify();
-            })
-            .ok();
+                PickerMode::Group => session.create_group(&name, people).await.map(PickerEvent::Open),
+                PickerMode::Invite { room_id, .. } => {
+                    session.invite(&room_id, people).await.map(|failed| PickerEvent::Invited { failed })
+                }
+            }
+        };
+        runtime::run(cx, act, |this, result, cx| {
+            this.busy = false;
+            match result {
+                Ok(event) => cx.emit(event),
+                Err(error) => this.error = Some(format!("{error:#}").into()),
+            }
+            cx.notify();
         })
         .detach();
     }
@@ -336,9 +333,7 @@ impl Render for PeoplePicker {
                         this.child(div().p_4().text_small().text_color(theme::text_muted()).child("Nobody found"))
                     }),
             )
-            .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_caption().text_color(theme::danger()).child(error))
-            })
+            .error(self.error.clone())
             .when_some(confirm_label, |this, label| {
                 this.footer(
                     h_flex().justify_end().child(

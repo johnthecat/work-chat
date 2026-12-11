@@ -155,12 +155,50 @@ enum Compose {
 }
 
 /// An expanded thread: its replies, shown under the root message.
-pub struct ThreadState {
+struct ThreadState {
     timeline: Option<Arc<RoomTimeline>>,
-    pub items: Vector<TimelineEntry>,
-    pub loading: bool,
-    pub error: Option<SharedString>,
+    items: Vector<TimelineEntry>,
+    loading: bool,
     _task: Task<()>,
+}
+
+/// A thin bar filled to `fraction` (0 to 1), taking the width left.
+fn progress_bar(fraction: f32) -> gpui::Div {
+    div()
+        .flex_1()
+        .h(px(4.))
+        .rounded_full()
+        .bg(theme::divider())
+        .child(div().h_full().rounded_full().bg(theme::link()).w(gpui::relative(fraction)))
+}
+
+/// Where a message being sent goes, and its place in the chat's send order.
+struct SendRoute {
+    /// The send before this one, which goes first.
+    previous: Option<tokio::sync::oneshot::Receiver<()>>,
+    /// Lets the next send go once this one is dropped.
+    _done: tokio::sync::oneshot::Sender<()>,
+    main: Option<Arc<RoomTimeline>>,
+    thread_root: Option<OwnedEventId>,
+    /// The thread's timeline, when it is open.
+    thread: Option<Arc<RoomTimeline>>,
+    reply_to: Option<OwnedEventId>,
+}
+
+impl SendRoute {
+    /// Wait for the earlier sends, then the timeline to send to. Keep the
+    /// route until the message is sent: the next one waits for that.
+    async fn timeline(&mut self) -> anyhow::Result<Arc<RoomTimeline>> {
+        if let Some(previous) = self.previous.take() {
+            previous.await.ok();
+        }
+        let main = self.main.take().ok_or_else(|| anyhow::anyhow!("the room is not open"))?;
+        Ok(match (self.thread_root.take(), self.thread.take()) {
+            (None, _) => main,
+            (Some(_), Some(thread)) => thread,
+            (Some(root), None) => Arc::new(main.open_thread(root).await?),
+        })
+    }
 }
 
 /// The list of the room's threads, opened from the header.
@@ -213,6 +251,14 @@ pub fn swipe_id(target: &Target) -> String {
     }
 }
 
+/// What rendering the rows needs that depends on all of them.
+#[derive(Default)]
+struct RowFacts {
+    seen_upto: Option<usize>,
+    notice_runs: Rc<Vec<Option<message::NoticeRun>>>,
+    unread_line: bool,
+}
+
 /// What rendering a row needs besides the row itself.
 pub struct RowContext {
     pub items: Vector<TimelineEntry>,
@@ -224,7 +270,9 @@ pub struct RowContext {
     /// up to it show as read.
     pub seen_upto: Option<usize>,
     /// Per row, the run of room changes it folds into.
-    pub notice_runs: Vec<Option<message::NoticeRun>>,
+    pub notice_runs: Rc<Vec<Option<message::NoticeRun>>>,
+    /// The unread line shows: a message (not just room changes) is under it.
+    pub unread_line: bool,
     /// Runs of room changes opened up, by the key of their first event.
     pub expanded_notices: HashSet<String>,
     pub swipe: message::SwipeState,
@@ -333,7 +381,9 @@ pub struct ChatView {
     swipe_count: usize,
     /// Runs of room changes opened up, by the key of their first event.
     expanded_notices: HashSet<String>,
-    /// The menu of a message, open where it was right-clicked.
+    /// Facts about the rows for rendering them, worked out once each time
+    /// the rows change rather than on every frame.
+    rows: RowFacts,
     /// The header has a back button: the chat list doesn't fit beside it.
     back: bool,
     composer: Entity<TextareaState>,
@@ -481,29 +531,23 @@ impl ChatView {
             },
         );
 
-        let mut pins_feed = runtime::enter(cx, || session.pinned_messages(&room.id));
-        let pins_session = session.clone();
-        let pins_room = room.id.clone();
-        let can_pin = runtime::spawn(cx, async move { pins_session.can_pin(&pins_room).await });
-        let pins_task = cx.spawn(async move |this, cx| {
-            if let Ok(can_pin) = can_pin.await {
-                this.update(cx, |this, cx| {
+        let pins_task = runtime::follow(
+            cx,
+            || session.pinned_messages(&room.id),
+            |this, pinned, cx| {
+                this.pinned = pinned;
+                this.pinned_shown = 0;
+                cx.notify();
+            },
+        );
+        let (pins_session, pins_room) = (session.clone(), room.id.clone());
+        let can_pin_task =
+            runtime::run(cx, async move { anyhow::Ok(pins_session.can_pin(&pins_room).await) }, |this, can_pin, cx| {
+                if let Ok(can_pin) = can_pin {
                     this.can_pin = can_pin;
                     cx.notify();
-                })
-                .ok();
-            }
-            while let Some(pinned) = pins_feed.next().await {
-                let alive = this.update(cx, |this, cx| {
-                    this.pinned = pinned;
-                    this.pinned_shown = 0;
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    break;
                 }
-            }
-        });
+            });
 
         let requests_task = runtime::follow(
             cx,
@@ -540,6 +584,7 @@ impl ChatView {
                 this.scroller.update(cx, |s, cx| s.reset(items.len(), cx));
                 this.items = items;
                 this.timeline = Some(timeline);
+                this.items_changed(cx);
                 this.mark_read(cx);
                 this.try_reveal(cx);
                 cx.notify();
@@ -552,6 +597,7 @@ impl ChatView {
                     for diff in diffs {
                         this.apply(diff, cx);
                     }
+                    this.items_changed(cx);
                     this.mark_read(cx);
                     this.try_reveal(cx);
                     cx.notify();
@@ -610,6 +656,7 @@ impl ChatView {
             swipe_back: None,
             swipe_count: 0,
             expanded_notices: HashSet::new(),
+            rows: RowFacts::default(),
             back: false,
             composer,
             composer_empty: true,
@@ -622,7 +669,7 @@ impl ChatView {
             last_read_receipt: None,
             read_later: None,
             window_active: window.is_window_active(),
-            _tasks: vec![task, typing_task, identity_task, pins_task, requests_task],
+            _tasks: vec![task, typing_task, identity_task, pins_task, can_pin_task, requests_task],
         }
     }
 
@@ -653,6 +700,23 @@ impl ChatView {
         }
         let diff = diff.map(|entry| self.with_known_count(entry));
         diff.apply(&mut self.items);
+    }
+
+    /// The rows changed: work out what rendering them needs, and ask for
+    /// the reply counts of threads new among them.
+    fn items_changed(&mut self, cx: &mut Context<Self>) {
+        let items = &self.items;
+        self.rows = RowFacts {
+            seen_upto: items.iter().rposition(|item| item.as_event().is_some_and(|event| !event.seen_by.is_empty())),
+            notice_runs: Rc::new(message::notice_runs(items)),
+            unread_line: items
+                .iter()
+                .skip_while(|item| !matches!(item, TimelineEntry::ReadMarker))
+                .any(|item| item.as_event().is_some_and(|event| !event.is_service())),
+        };
+        if items.iter().any(|item| matches!(item, TimelineEntry::TimelineStart)) {
+            self.at_start = true;
+        }
         self.request_thread_counts(cx);
     }
 
@@ -697,16 +761,10 @@ impl ChatView {
                     None
                 });
                 this.thread_counts.insert(root.clone(), count);
-                let Some(ix) = this
-                    .items
-                    .iter()
-                    .position(|item| item.as_event().is_some_and(|e| e.event_id.as_ref() == Some(&root)))
-                else {
-                    return;
-                };
+                let Some(ix) = this.row_of(&root) else { return };
                 let patched = this.with_known_count(this.items[ix].clone());
                 this.items.set(ix, patched);
-                this.thread_changed(&root, cx);
+                this.remeasure_row(ix, cx);
             })
             .detach();
         }
@@ -819,11 +877,6 @@ impl ChatView {
             return;
         }
         let top = self.scroller.read(cx).logical_scroll_top().item_ix;
-        let has_start = self.items.iter().any(|item| matches!(item, TimelineEntry::TimelineStart));
-        if has_start {
-            self.at_start = true;
-            return;
-        }
         if top > PAGINATE_THRESHOLD && self.items.len() > PAGINATE_THRESHOLD {
             return;
         }
@@ -950,11 +1003,7 @@ impl ChatView {
             self.pending_restore = None;
             return;
         }
-        let row = self
-            .items
-            .iter()
-            .position(|item| item.as_event().is_some_and(|event| event.event_id.as_ref() == Some(&spot.anchor)));
-        if let Some(ix) = row {
+        if let Some(ix) = self.row_of(&spot.anchor) {
             self.pending_restore = None;
             // The rows over the anchor (a date, the unread line) may have
             // changed since; then the anchor goes to the top.
@@ -1066,9 +1115,7 @@ impl ChatView {
         };
         // A thread reply shows under its root.
         let row_event = thread_root.clone().unwrap_or_else(|| event_id.clone());
-        let row =
-            self.items.iter().position(|item| item.as_event().is_some_and(|e| e.event_id.as_ref() == Some(&row_event)));
-        if let Some(ix) = row {
+        if let Some(ix) = self.row_of(&row_event) {
             self.pending_reveal = None;
             self.opening_at_message = false;
             if let Some(root) = thread_root {
@@ -1077,12 +1124,13 @@ impl ChatView {
             self.show_row(ix, Some(row_event), cx);
             return;
         }
-        if self.paginating || self.at_start || pages >= REVEAL_PAGES {
-            if self.at_start || pages >= REVEAL_PAGES {
-                self.pending_reveal = None;
-                self.opening_at_message = false;
-                self.flash_error("That message is too far back to show here.", cx);
-            }
+        if self.at_start || pages >= REVEAL_PAGES {
+            self.pending_reveal = None;
+            self.opening_at_message = false;
+            self.flash_error("That message is too far back to show here.", cx);
+            return;
+        }
+        if self.paginating {
             return;
         }
         self.pending_reveal = Some((event_id, thread_root, pages + 1));
@@ -1309,9 +1357,9 @@ impl ChatView {
                 Ok(opened) => opened,
                 Err(error) => {
                     this.update(cx, |this, cx| {
+                        tracing::warn!("could not open a thread: {error:#}");
                         if let Some(state) = this.threads.get_mut(&key) {
                             state.loading = false;
-                            state.error = Some(format!("{error:#}").into());
                         }
                         this.thread_changed(&key, cx);
                     })
@@ -1348,10 +1396,8 @@ impl ChatView {
                 }
             }
         });
-        self.threads.insert(
-            root.clone(),
-            ThreadState { timeline: None, items: Vector::new(), loading: true, error: None, _task: task },
-        );
+        self.threads
+            .insert(root.clone(), ThreadState { timeline: None, items: Vector::new(), loading: true, _task: task });
         // The pagination diffs arrive in one batch; stop showing the spinner
         // even if the thread was already complete and none arrive.
         let key = root.clone();
@@ -1371,7 +1417,6 @@ impl ChatView {
         self.thread_changed(&root, cx);
     }
 
-    /// A thread's content changed height: re-measure its root's row.
     /// Opens or folds a run of room changes.
     pub fn toggle_notices(&mut self, first_key: String, rows: std::ops::Range<usize>, cx: &mut Context<Self>) {
         if !self.expanded_notices.remove(&first_key) {
@@ -1382,16 +1427,26 @@ impl ChatView {
         cx.notify();
     }
 
+    /// A thread's content changed height: re-measure its root's row.
     fn thread_changed(&mut self, root: &OwnedEventId, cx: &mut Context<Self>) {
-        let row = self
-            .items
-            .iter()
-            .position(|item| item.as_event().is_some_and(|event| event.event_id.as_ref() == Some(root)));
-        if let Some(ix) = row {
-            self.scroller.update(cx, |s, cx| {
-                s.remeasure_items(ix..ix + 1, cx);
-            });
+        match self.row_of(root) {
+            Some(ix) => self.remeasure_row(ix, cx),
+            None => cx.notify(),
         }
+    }
+
+    /// The row of a message in the main timeline.
+    fn row_of(&self, event_id: &OwnedEventId) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|item| item.as_event().is_some_and(|event| event.event_id.as_ref() == Some(event_id)))
+    }
+
+    /// A row changed height.
+    fn remeasure_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.scroller.update(cx, |s, cx| {
+            s.remeasure_items(ix..ix + 1, cx);
+        });
         cx.notify();
     }
 
@@ -1562,12 +1617,11 @@ impl ChatView {
 
     /// Open the search bar (focused), or close it.
     pub fn toggle_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find.take().is_some() {
-            self.focus_composer(window, cx);
-            cx.notify();
-            return;
+        if self.find.is_some() {
+            self.close_find(window, cx);
+        } else {
+            self.open_find(window, cx);
         }
-        self.open_find(window, cx);
     }
 
     /// Open the search bar, or focus it if it is open.
@@ -2140,10 +2194,7 @@ impl ChatView {
             }
             MessageAction::Edit => {
                 let text = event.text().unwrap_or_default().to_owned();
-                let draft = match &self.compose {
-                    Compose::Edit { draft, .. } => draft.clone(),
-                    _ => self.composer.read(cx).value().to_string(),
-                };
+                let draft = self.draft(cx);
                 self.compose = Compose::Edit {
                     thread: target.thread.clone(),
                     item: event.item_id.clone(),
@@ -2259,20 +2310,23 @@ impl ChatView {
     /// `target` as the timeline has it now, with reactions that came in
     /// since; as it was when it's no longer there.
     pub fn live_target(&self, target: &Target) -> Target {
-        let items = match &target.thread {
-            Some(root) => self.threads.get(root).map(|thread| &thread.items),
-            None => Some(&self.items),
-        };
-        let live = items.and_then(|items| {
-            items.iter().find_map(|entry| match entry {
-                TimelineEntry::Event(event) if event.key == target.event.key => Some(event.clone()),
-                _ => None,
-            })
-        });
-        match live {
-            Some(event) => Target { thread: target.thread.clone(), event },
+        match self.find_live(target) {
+            Some((_, _, event)) => Target { thread: target.thread.clone(), event: event.clone() },
             None => target.clone(),
         }
+    }
+
+    /// Where `target` is in its timeline now: the rows, its row, and the
+    /// message as it is there.
+    fn find_live(&self, target: &Target) -> Option<(&Vector<TimelineEntry>, usize, &Arc<EventEntry>)> {
+        let items = match &target.thread {
+            Some(root) => &self.threads.get(root)?.items,
+            None => &self.items,
+        };
+        items.iter().enumerate().find_map(|(at, entry)| match entry {
+            TimelineEntry::Event(event) if event.key == target.event.key => Some((items, at, event)),
+            _ => None,
+        })
     }
 
     pub fn toggle_reaction(&mut self, target: Target, key: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -2394,37 +2448,14 @@ impl ChatView {
             window.push_notification(Notification::info("Too short to send"), cx);
             return;
         }
-        let (thread_root, reply_to) = match std::mem::replace(&mut self.compose, Compose::Message) {
-            Compose::Reply { event_id, .. } => (None, Some(event_id)),
-            Compose::ThreadReply { root, reply_to, .. } => (Some(root), reply_to),
-            other => {
-                self.compose = other;
-                (None, None)
-            }
-        };
-        let main = self.timeline.clone();
-        let thread = thread_root.as_ref().and_then(|root| self.timeline_for(Some(root)));
-        match &thread_root {
-            Some(root) => self.expand_thread(root.clone(), cx),
-            None => self.scroller.update(cx, |s, cx| s.scroll_to_end(cx)),
-        }
-        let (previous, done) = self.take_send_turn();
+        let mut route = self.send_route(cx);
         let send = async move {
-            let _done = done;
             let voice = tokio::task::spawn_blocking(move || crate::audio::encode(&samples, rate)).await;
             // Wait for the earlier send even if encoding failed: giving up
             // the turn early would let the next message overtake it.
-            if let Some(previous) = previous {
-                previous.await.ok();
-            }
+            let timeline = route.timeline().await;
             let voice = voice??;
-            let main = main.ok_or_else(|| anyhow::anyhow!("the room is not open"))?;
-            let timeline = match (thread_root, thread) {
-                (None, _) => main,
-                (Some(_), Some(thread)) => thread,
-                (Some(root), None) => Arc::new(main.open_thread(root).await?),
-            };
-            timeline.send_voice(voice, reply_to).await
+            timeline?.send_voice(voice, route.reply_to.take()).await
         };
         self.report_failure(send, window, cx);
     }
@@ -2449,7 +2480,7 @@ impl ChatView {
             let seconds = recording.taken.as_ref().map_or(0.0, |(s, rate)| s.len() as f64 / rate);
             let (playing, position) =
                 recording.preview.as_ref().map_or((false, 0.0), |p| (p.is_playing(), p.position()));
-            let played = if seconds > 0.0 { (position / seconds).clamp(0.0, 1.0) } else { 0.0 };
+            let played = crate::playback::played(position, seconds);
             return Some(
                 h_flex()
                     .min_h(px(super::layout::HEADER_HEIGHT))
@@ -2463,14 +2494,7 @@ impl ChatView {
                             .on_hover(super::float::tip(if playing { "Pause" } else { "Listen" }))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .h(px(4.))
-                            .rounded_full()
-                            .bg(theme::divider())
-                            .child(div().h_full().rounded_full().bg(theme::link()).w(gpui::relative(played as f32))),
-                    )
+                    .child(progress_bar(played as f32))
                     .child(
                         div()
                             .w(px(48.))
@@ -2492,14 +2516,7 @@ impl ChatView {
                 .child(discard)
                 .child(motion::pulse("recording-dot", div().size(px(10.)).rounded_full().bg(theme::danger())))
                 .child(div().w(px(48.)).text_body().child(format::duration(seconds as u64)))
-                .child(
-                    div()
-                        .flex_1()
-                        .h(px(4.))
-                        .rounded_full()
-                        .bg(theme::divider())
-                        .child(div().h_full().rounded_full().bg(theme::link()).w(gpui::relative(level))),
-                )
+                .child(progress_bar(level))
                 .when(at_limit, |this| {
                     this.child(div().text_small().text_color(theme::text_muted()).child("Limit reached"))
                 })
@@ -2764,17 +2781,12 @@ impl ChatView {
 
     /// Who reacted to `target` and who else has read it: everyone whose read
     /// receipt is on it or on a later message.
+    /// Reactions are taken as they are now.
     pub fn interactions(&self, target: &Target) -> message::Interactions {
-        let items = match &target.thread {
-            Some(root) => self.threads.get(root).map(|thread| &thread.items),
-            None => Some(&self.items),
-        };
-        let event = &target.event;
+        let live = self.find_live(target);
+        let event = live.map_or(&target.event, |(_, _, event)| event);
         let mut seen: Vec<OwnedUserId> = Vec::new();
-        let at = items.and_then(|items| {
-            items.iter().position(|entry| matches!(entry, TimelineEntry::Event(item) if item.key == event.key))
-        });
-        if let (Some(items), Some(at)) = (items, at) {
+        if let Some((items, at, _)) = live {
             // The latest reader first.
             for later in items.iter().rev().take(items.len() - at).filter_map(TimelineEntry::as_event) {
                 for user in &later.seen_by {
@@ -2900,11 +2912,32 @@ impl ChatView {
         }
     }
 
-    /// Take the next place in this chat's send order: wait for the first
-    /// before queueing, and drop the second once queued.
-    fn take_send_turn(&mut self) -> (Option<tokio::sync::oneshot::Receiver<()>>, tokio::sync::oneshot::Sender<()>) {
+    /// Where the message being composed goes, taking the next place in
+    /// this chat's send order; shows that place (the thread, or the end).
+    fn send_route(&mut self, cx: &mut Context<Self>) -> SendRoute {
+        let (thread_root, reply_to) = match std::mem::replace(&mut self.compose, Compose::Message) {
+            Compose::Reply { event_id, .. } => (None, Some(event_id)),
+            Compose::ThreadReply { root, reply_to, .. } => (Some(root), reply_to),
+            // An edit stays open beside a voice message.
+            other => {
+                self.compose = other;
+                (None, None)
+            }
+        };
+        let thread = thread_root.as_ref().and_then(|root| self.timeline_for(Some(root)));
+        match &thread_root {
+            Some(root) => self.expand_thread(root.clone(), cx),
+            None => self.scroller.update(cx, |s, cx| s.scroll_to_end(cx)),
+        }
         let (done, turn) = tokio::sync::oneshot::channel();
-        (self.send_turn.replace(turn), done)
+        SendRoute {
+            previous: self.send_turn.replace(turn),
+            _done: done,
+            main: self.timeline.clone(),
+            thread_root,
+            thread,
+            reply_to,
+        }
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2931,32 +2964,12 @@ impl ChatView {
         if self.typing_sent.take().is_some() {
             self.send_typing(false, cx);
         }
-        let (thread_root, reply_to) = match std::mem::replace(&mut self.compose, Compose::Message) {
-            Compose::Reply { event_id, .. } => (None, Some(event_id)),
-            Compose::ThreadReply { root, reply_to, .. } => (Some(root), reply_to),
-            _ => (None, None),
-        };
-        let main = self.timeline.clone();
-        let thread = thread_root.as_ref().and_then(|root| self.timeline_for(Some(root)));
-        match &thread_root {
-            Some(root) => self.expand_thread(root.clone(), cx),
-            None => self.scroller.update(cx, |s, cx| s.scroll_to_end(cx)),
-        }
-        let (previous, _done) = self.take_send_turn();
+        let mut route = self.send_route(cx);
         self.composer.update(cx, |state, cx| state.clean(window, cx));
         self.report_failure(
             async move {
-                let _done = _done;
-                if let Some(previous) = previous {
-                    previous.await.ok();
-                }
-                let main = main.ok_or_else(|| anyhow::anyhow!("the room is not open"))?;
-                let timeline = match (thread_root, thread) {
-                    (None, _) => main,
-                    (Some(_), Some(thread)) => thread,
-                    (Some(root), None) => Arc::new(main.open_thread(root).await?),
-                };
-                let mut reply_to = reply_to;
+                let timeline = route.timeline().await?;
+                let mut reply_to = route.reply_to.take();
                 if uploads.is_empty() {
                     return timeline.send_text(&text, reply_to, &mentions).await;
                 }
@@ -3188,8 +3201,7 @@ impl ChatView {
             None => {
                 let members = match self.room.members {
                     0 => "group".to_owned(),
-                    1 => "1 member".to_owned(),
-                    n => format!("{n} members"),
+                    n => format::members(n),
                 };
                 if self.room.is_encrypted { members.into() } else { format!("{members} \u{b7} not encrypted").into() }
             }
@@ -3371,11 +3383,9 @@ impl Render for ChatView {
                 .collect(),
             is_direct: self.room.is_direct,
             highlight: self.highlight.clone(),
-            seen_upto: self
-                .items
-                .iter()
-                .rposition(|item| item.as_event().is_some_and(|event| !event.seen_by.is_empty())),
-            notice_runs: message::notice_runs(&self.items),
+            seen_upto: self.rows.seen_upto,
+            notice_runs: self.rows.notice_runs.clone(),
+            unread_line: self.rows.unread_line,
             expanded_notices: self.expanded_notices.clone(),
             swipe: message::SwipeState {
                 dragging: self.swipe.as_ref().and_then(|swipe| {
@@ -3405,6 +3415,8 @@ impl Render for ChatView {
         };
 
         let banner = self.compose_banner(cx);
+        let successor = self.session.successor(&self.room.id);
+        let replaced = successor.is_some();
         let strip = self.attachment_strip(cx);
         let editing = matches!(self.compose, Compose::Edit { .. });
         let has_content = !self.attachments.is_empty() || !self.composer.read(cx).value().trim().is_empty();
@@ -3462,7 +3474,7 @@ impl Render for ChatView {
                     .children(self.identity_banner(cx))
                     .children(banner.map(|banner| motion::rise_in("compose-banner", div().child(banner))))
                     .children(strip.map(|strip| motion::rise_in("attachment-strip", div().child(strip))))
-                    .when_some(self.session.successor(&self.room.id), |this, (link, reason)| {
+                    .when_some(successor, |this, (link, reason)| {
                         this.child(
                             h_flex()
                                 .px_4()
@@ -3483,7 +3495,7 @@ impl Render for ChatView {
                         )
                     })
                     .children(self.recording_bar(cx))
-                    .when(self.session.successor(&self.room.id).is_none() && self.recording.is_none(), |this| {
+                    .when(!replaced && self.recording.is_none(), |this| {
                         this.child(
                             h_flex()
                                 .min_h(px(super::layout::HEADER_HEIGHT))

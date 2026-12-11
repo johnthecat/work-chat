@@ -84,6 +84,10 @@ Ground rules for every item:
 - [x] Report a message or a person to the server admins.
 - [x] Presence: online / away / last seen in direct chats, if the server shares it
   (asked every minute while the chat is open; nothing shown when it doesn't).
+- [ ] Members list in big rooms: draw only the rows on screen. "Show all" in
+  the profile panel builds every member's row on each render, which gets slow
+  with thousands of members (gpui's `list()`; the panel's single scroll area
+  has to change to fit it).
 
 ## 6. Messages
 
@@ -97,6 +101,13 @@ Ground rules for every item:
 - [x] Avatars in the threads list.
 - [x] Export / import room keys to an encrypted file (passphrase of 12+
   characters, typed twice; the file is readable only by its owner).
+- [ ] One wording for a message's one-line summary. The chat list, reply
+  quotes and threads use `content_summary`; notifications (`alerts.rs`) and
+  pins (`pins.rs`) have copies of their own, which call a voice message
+  "🎵 Audio" instead of "🎤 Voice message".
+- [ ] Typing indicator: add the user ID when two members share a name, as
+  message senders already do (`member_name`), so nobody can pass as someone
+  else there.
 
 ## 7. Engineering
 
@@ -143,6 +154,16 @@ Ground rules for every item:
   feed. Still to do: make the update key (`update-keygen`), commit
   `packaging/update/minisign.pub`, add the two secrets; see it on Linux and
   Windows.
+- [ ] Save refreshed tokens without reloading the whole saved session. Each
+  refresh calls `SavedSession::load()` and `save()` (`session.rs`); only the
+  keychain secrets changed. Worse, `load()` deletes the store when the
+  keychain entry is missing, so that can happen to the running session. Add
+  `SavedSession::update_auth` that reads and writes only the keychain secrets
+  (and derive `Clone` on `SavedAuth`).
+- [ ] Videos off macOS are decrypted twice: the viewer decrypts one into the
+  private temp folder only to learn it can't play it, then opening it in the
+  system player decrypts another copy. Open the first copy instead, so only
+  one decrypted file exists (both are wiped at sign-out and quit).
 - [x] Put the project under git, with CI running `cargo test` and clippy
   (`.github/workflows/ci.yml`, macOS, actions pinned by commit; also
   `cargo fmt --check`). Runs once the repo is pushed to GitHub.

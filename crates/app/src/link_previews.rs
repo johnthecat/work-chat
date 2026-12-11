@@ -59,10 +59,10 @@ impl LinkPreviews {
         self.entries.insert(url.to_owned(), PreviewState::Loading);
         self.order.push(url.to_owned());
         let key = url.to_owned();
-        let task = runtime::spawn(cx, async move { session.link_preview(&key).await });
+        let fetch = async move { session.link_preview(&key).await };
         let key = url.to_owned();
-        cx.spawn(async move |this, cx| {
-            let state = match task.await.flatten() {
+        runtime::run(cx, fetch, |this, result, cx| {
+            let state = match result {
                 Ok(Some(preview)) => PreviewState::Ready(preview),
                 Ok(None) => PreviewState::None,
                 Err(error) => {
@@ -70,14 +70,11 @@ impl LinkPreviews {
                     PreviewState::None
                 }
             };
-            this.update(cx, |this, cx| {
-                // Cleared (signed out) meanwhile: drop it.
-                if let std::collections::hash_map::Entry::Occupied(mut e) = this.entries.entry(key) {
-                    e.insert(state);
-                    cx.notify();
-                }
-            })
-            .ok();
+            // Cleared (signed out) meanwhile: drop it.
+            if let std::collections::hash_map::Entry::Occupied(mut e) = this.entries.entry(key) {
+                e.insert(state);
+                cx.notify();
+            }
         })
         .detach();
         PreviewState::Loading

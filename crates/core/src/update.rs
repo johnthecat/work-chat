@@ -244,8 +244,7 @@ fn github_urls(repository: &str) -> Option<(String, String)> {
 
 /// HTTPS, or plain HTTP to this computer (tests).
 fn ensure_safe_url(url: &Url) -> Result<()> {
-    let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
-    ensure!(url.scheme() == "https" || (url.scheme() == "http" && local), "{url} is not an HTTPS address");
+    ensure!(crate::login::is_secure(url), "{url} is not an HTTPS address");
     Ok(())
 }
 

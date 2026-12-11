@@ -8,15 +8,13 @@ use gpui::{
 use gpui_component::{
     Disableable as _, Icon,
     button::{Button, ButtonVariants as _},
-    h_flex,
-    spinner::Spinner,
-    v_flex,
+    h_flex, v_flex,
 };
 use gpui_kit_assets::IconName as Lucide;
 use std::sync::Arc;
 use work_chat_core::verification::{Verification, VerificationStep};
 
-use super::modal::{self, Modal};
+use super::modal::{self, Modal, text, waiting};
 use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
@@ -67,7 +65,7 @@ impl VerificationDialog {
     }
 
     fn finished(&self) -> bool {
-        matches!(self.step, Some(VerificationStep::Done | VerificationStep::Cancelled { .. }))
+        self.step.as_ref().is_some_and(VerificationStep::is_final)
     }
 
     /// Close the dialog, cancelling the verification if it is still going.
@@ -276,18 +274,6 @@ impl VerificationDialog {
     }
 }
 
-fn text(content: String) -> impl IntoElement {
-    div().text_body().line_height(px(20.)).child(content)
-}
-
-fn waiting(message: impl Into<SharedString>) -> impl IntoElement {
-    h_flex()
-        .gap_3()
-        .py_2()
-        .child(Spinner::new())
-        .child(div().text_small().text_color(theme::text_muted()).child(message.into()))
-}
-
 impl Render for VerificationDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         Modal::new("verification", modal::call(cx, |this, _, cx| this.close(cx)))
@@ -296,9 +282,7 @@ impl Render for VerificationDialog {
             .width(px(460.))
             .gap_4()
             .child(self.body())
-            .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_caption().text_color(theme::danger()).child(error))
-            })
+            .error(self.error.clone())
             .footer(self.buttons(cx))
     }
 }

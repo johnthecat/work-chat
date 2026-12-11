@@ -98,7 +98,7 @@ impl LeaveSpaceDialog {
 
 impl Render for LeaveSpaceDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let others: Vec<LeaveChoice> = self.rooms.iter().filter(|room| room.id != self.space).cloned().collect();
+        let others: Vec<&LeaveChoice> = self.rooms.iter().filter(|room| room.id != self.space).collect();
         let space_last_admin = self.rooms.iter().any(|room| room.id == self.space && room.is_last_admin);
         let rows = others.iter().enumerate().map(|(ix, room)| {
             let id = room.id.clone();
@@ -171,9 +171,7 @@ impl Render for LeaveSpaceDialog {
             .when(!self.loading && others.is_empty() && self.error.is_none(), |this| {
                 this.child(div().text_small().text_color(theme::text_muted()).child("You are in none of its rooms."))
             })
-            .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_small().text_color(theme::danger()).child(error))
-            })
+            .error(self.error.clone())
             .footer(
                 h_flex()
                     .justify_end()

@@ -30,6 +30,11 @@ pub enum VoiceState {
     Failed(String),
 }
 
+/// How much of `seconds` playing has got through, from 0 to 1.
+pub fn played(position: f64, seconds: f64) -> f64 {
+    if seconds > 0.0 { (position / seconds).clamp(0.0, 1.0) } else { 0.0 }
+}
+
 struct Current {
     key: String,
     player: Player,

@@ -22,6 +22,28 @@ impl<T: Send + 'static> Feed<T> {
         Self { receiver, task }
     }
 
+    /// Everything sent on a broadcast channel from now on; what it drops
+    /// because this feed fell behind is skipped.
+    pub(crate) fn from_broadcast(mut source: tokio::sync::broadcast::Receiver<T>) -> Self
+    where
+        T: Clone,
+    {
+        use tokio::sync::broadcast::error::RecvError;
+        Self::spawn(move |sender| async move {
+            loop {
+                match source.recv().await {
+                    Ok(item) => {
+                        if sender.send(item).is_err() {
+                            break;
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                }
+            }
+        })
+    }
+
     /// The next update, or `None` once the producer has finished.
     pub async fn next(&mut self) -> Option<T> {
         self.receiver.recv().await

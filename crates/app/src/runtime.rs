@@ -7,13 +7,15 @@
 //!   entity that started it, if that entity still exists.
 //! - [`follow`] hands each value of a core `Feed` to an entity, for as
 //!   long as the entity exists.
+//! - [`run_in`] and [`follow_in`] are the same for handlers that need the
+//!   entity's window.
 //! - [`enter`] runs synchronous code inside the tokio context, for SDK calls
 //!   that start background tasks (e.g. creating a `Feed`).
 
 use std::future::Future;
 
 use anyhow::Result;
-use gpui::{App, Context, Global, Task};
+use gpui::{App, Context, Global, Task, Window};
 
 struct Tokio(tokio::runtime::Handle);
 
@@ -71,6 +73,37 @@ pub fn follow<T: 'static, U: Send + 'static>(
     cx.spawn(async move |this, cx| {
         while let Some(value) = feed.next().await {
             if this.update(cx, |this, cx| each(this, value, cx)).is_err() {
+                break;
+            }
+        }
+    })
+}
+
+/// [`run`], for a `then` that needs the window the entity is in.
+pub fn run_in<T: 'static, R: Send + 'static>(
+    window: &Window,
+    cx: &mut Context<T>,
+    future: impl Future<Output = Result<R>> + Send + 'static,
+    then: impl FnOnce(&mut T, Result<R>, &mut Window, &mut Context<T>) + 'static,
+) -> Task<()> {
+    let task = spawn(cx, future);
+    cx.spawn_in(window, async move |this, cx| {
+        let result = task.await.flatten();
+        this.update_in(cx, |this, window, cx| then(this, result, window, cx)).ok();
+    })
+}
+
+/// [`follow`], for an `each` that needs the window the entity is in.
+pub fn follow_in<T: 'static, U: Send + 'static>(
+    window: &Window,
+    cx: &mut Context<T>,
+    feed: impl FnOnce() -> work_chat_core::Feed<U>,
+    mut each: impl FnMut(&mut T, U, &mut Window, &mut Context<T>) + 'static,
+) -> Task<()> {
+    let mut feed = enter(cx, feed);
+    cx.spawn_in(window, async move |this, cx| {
+        while let Some(value) = feed.next().await {
+            if this.update_in(cx, |this, window, cx| each(this, value, window, cx)).is_err() {
                 break;
             }
         }

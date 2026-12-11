@@ -112,12 +112,18 @@ impl LiveShares {
         cx.notify();
     }
 
+    fn stop_all(&mut self, cx: &mut Context<Self>) {
+        let rooms: Vec<OwnedRoomId> = self.shares.keys().cloned().collect();
+        for room_id in &rooms {
+            self.stop(room_id, cx);
+        }
+    }
+
     fn end_on_server(&mut self, room_id: OwnedRoomId, cx: &mut Context<Self>) {
         let session = self.session.clone();
-        let task = runtime::spawn(cx, async move { session.stop_live_location(&room_id).await });
-        cx.spawn(async move |this, cx| {
-            if let Err(error) = task.await.flatten() {
-                this.update(cx, |_, cx| cx.emit(LiveShareFailed(format!("{error:#}")))).ok();
+        runtime::run(cx, async move { session.stop_live_location(&room_id).await }, |_, result, cx| {
+            if let Err(error) = result {
+                cx.emit(LiveShareFailed(format!("{error:#}")));
             }
         })
         .detach();
@@ -165,10 +171,7 @@ impl LiveShares {
         let Some(locator) = &self.locator else { return };
         match locator.access() {
             Access::Denied => {
-                let rooms: Vec<OwnedRoomId> = self.shares.keys().cloned().collect();
-                for room_id in &rooms {
-                    self.stop(room_id, cx);
-                }
+                self.stop_all(cx);
                 cx.emit(LiveShareFailed(format!(
                     "Location isn\u{2019}t available, so live location sharing stopped. {}",
                     crate::location::TURN_ON
@@ -177,10 +180,7 @@ impl LiveShares {
             }
             Access::Asking => {
                 if self.asking_since.is_some_and(|since| since.elapsed() > ACCESS_WAIT) {
-                    let rooms: Vec<OwnedRoomId> = self.shares.keys().cloned().collect();
-                    for room_id in &rooms {
-                        self.stop(room_id, cx);
-                    }
+                    self.stop_all(cx);
                     cx.emit(LiveShareFailed(
                         "No answer to the location permission question, so sharing stopped.".to_owned(),
                     ));
