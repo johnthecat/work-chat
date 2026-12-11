@@ -10,7 +10,7 @@ use gpui::{
     StyledImage as _, TouchPhase, WeakEntity, Window, canvas, div, img, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::{
-    Icon, IconName, ThemeStyled as _, h_flex,
+    ActiveTheme as _, Icon, IconName, ThemeStyled as _, h_flex,
     menu::{PopupMenu, PopupMenuItem},
     spinner::Spinner,
     text::{TextView, TextViewStyle},
@@ -18,19 +18,19 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName as Lucide;
 use work_chat_core::{
-    OwnedEventId, Vector,
+    OwnedEventId, OwnedUserId, Vector,
     links::Permalink,
-    media::MediaSize,
+    media::{Media, MediaSize},
     timeline::{
-        EventBody, EventEntry, MediaItem, ReplyPreview, SendState, Shield, TextKind, ThreadSummary, TimelineEntry,
-        Undecryptable,
+        EventBody, EventEntry, MediaItem, Reaction, ReplyPreview, SendState, Shield, TextKind, ThreadSummary,
+        TimelineEntry, Undecryptable,
     },
 };
 
 use super::{
     avatar::avatar,
     chat::{ChatEvent, ChatView, MessageAction, RowContext, Target},
-    float,
+    float, name,
 };
 use crate::theme::TextScale as _;
 use crate::{
@@ -639,7 +639,12 @@ fn show_menu(
             move |_, cx| {
                 let target = view.upgrade().map_or_else(|| target.clone(), |chat| chat.read(cx).live_target(&target));
                 let bar = reaction_bar(&target, &view, cx);
-                v_flex().items_start().gap(px(MENU_GAP)).children(bar).child(menu.clone()).into_any_element()
+                v_flex()
+                    .items_start()
+                    .gap(px(MENU_GAP))
+                    .children(bar)
+                    .child(float::menu_element(&menu))
+                    .into_any_element()
             }
         });
         let watch = view.upgrade().map(|chat| {
@@ -786,6 +791,12 @@ fn message_menu(
     if event.is_own && open_poll && event.event_id.is_some() {
         menu = menu.item(item("End poll", Lucide::CircleStop, MessageAction::EndPoll));
     }
+    let interactions = view.upgrade().map_or_default(|chat| chat.read(cx).interactions(target));
+    if !interactions.is_empty() {
+        // Their names and faces, for the row and its list.
+        view.update(cx, |chat, cx| chat.load_people(interactions.people().cloned(), cx)).ok();
+        menu = menu.separator().item(interactions_item(target, view, &interactions));
+    }
     let report = !event.is_own && event.event_id.is_some() && !event.is_service();
     if event.can_redact || report {
         menu = menu.separator();
@@ -795,6 +806,150 @@ fn message_menu(
     }
     if event.can_redact {
         menu = menu.item(item("Delete", Lucide::Trash, MessageAction::Delete).danger());
+    }
+    menu
+}
+
+/// Who reacted to a message, with what, and who else has read it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Interactions {
+    /// The latest reaction first, with each person's reactions.
+    pub reacted: Vec<(OwnedUserId, Vec<String>)>,
+    /// Read it without reacting, the latest reader first.
+    pub seen: Vec<OwnedUserId>,
+}
+
+impl Interactions {
+    pub fn new(reactions: &[Reaction], seen: Vec<OwnedUserId>) -> Self {
+        let mut all: Vec<(&OwnedUserId, &str, u64)> = reactions
+            .iter()
+            .flat_map(|reaction| reaction.senders.iter().map(|(user, at)| (user, reaction.key.as_str(), *at)))
+            .collect();
+        all.sort_by_key(|&(_, _, at)| std::cmp::Reverse(at));
+        let mut reacted: Vec<(OwnedUserId, Vec<String>)> = Vec::new();
+        for (user, key, _) in all {
+            match reacted.iter_mut().find(|(known, _)| known == user) {
+                Some((_, keys)) => keys.push(key.to_owned()),
+                None => reacted.push((user.clone(), vec![key.to_owned()])),
+            }
+        }
+        let seen = seen.into_iter().filter(|user| !reacted.iter().any(|(known, _)| known == user)).collect();
+        Self { reacted, seen }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.reacted.is_empty() && self.seen.is_empty()
+    }
+
+    /// Everyone, those who reacted first.
+    pub fn people(&self) -> impl Iterator<Item = &OwnedUserId> {
+        self.reacted.iter().map(|(user, _)| user).chain(&self.seen)
+    }
+
+    /// "2/6 reacted", "6 reacted" when everyone did, "6 seen" when no one did.
+    pub fn label(&self) -> String {
+        let (reacted, all) = (self.reacted.len(), self.reacted.len() + self.seen.len());
+        match reacted {
+            0 => format!("{all} seen"),
+            _ if reacted == all => format!("{all} reacted"),
+            _ => format!("{reacted}/{all} reacted"),
+        }
+    }
+}
+
+/// How many people a message's list shows; the rest are counted.
+const LISTED_PEOPLE: usize = 20;
+
+/// Someone as the chat knows them: id, full name, picture.
+fn known(chat: &ChatView, user: &OwnedUserId) -> (OwnedUserId, String, Option<Media>) {
+    let person = chat.person(user);
+    let name = person.map_or_else(|| user.localpart().to_owned(), |person| person.display_name().to_owned());
+    (user.clone(), name, person.and_then(|person| person.avatar.clone()))
+}
+
+/// The row of a message's menu saying how many reacted and read it, with
+/// the first faces; it opens the list of them.
+fn interactions_item(target: &Target, view: &WeakEntity<ChatView>, interactions: &Interactions) -> PopupMenuItem {
+    let icon = if interactions.reacted.is_empty() { Lucide::Eye } else { Lucide::Heart };
+    let label = {
+        let (target, view) = (target.clone(), view.clone());
+        move |_: &mut Window, cx: &mut App| {
+            let Some(chat) = view.upgrade() else { return div().into_any_element() };
+            let (label, faces) = {
+                let chat = chat.read(cx);
+                let interactions = chat.interactions(&chat.live_target(&target));
+                let faces: Vec<_> = interactions.people().take(3).map(|user| known(chat, user)).collect();
+                (interactions.label(), faces)
+            };
+            let ring = cx.theme().popover;
+            let faces = faces.into_iter().enumerate().map(|(at, (user, name, picture))| {
+                div().when(at > 0, |face| face.ml(px(-6.))).rounded_full().border_2().border_color(ring).child(avatar(
+                    user.as_str(),
+                    &name,
+                    picture.as_ref(),
+                    px(18.),
+                    cx,
+                ))
+            });
+            h_flex()
+                .flex_1()
+                .gap_3()
+                .child(label)
+                .child(div().flex_1())
+                .child(h_flex().children(faces.collect::<Vec<_>>()))
+                .into_any_element()
+        }
+    };
+    let (target, view) = (target.clone(), view.clone());
+    float::submenu(label, move |menu, _, cx| people_menu(menu, &target, &view, cx)).icon(icon)
+}
+
+/// Who reacted to the message, with their reactions, then who else read it;
+/// choosing someone opens their profile.
+fn people_menu(
+    menu: PopupMenu,
+    target: &Target,
+    view: &WeakEntity<ChatView>,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let Some(chat) = view.upgrade() else { return menu };
+    let (rows, more) = {
+        let chat = chat.read(cx);
+        let interactions = chat.interactions(&chat.live_target(target));
+        let everyone = interactions
+            .reacted
+            .iter()
+            .map(|(user, keys)| (user, keys.concat()))
+            .chain(interactions.seen.iter().map(|user| (user, String::new())));
+        let rows: Vec<_> = everyone.take(LISTED_PEOPLE).map(|(user, keys)| (known(chat, user), keys)).collect();
+        let more = interactions.reacted.len() + interactions.seen.len() - rows.len();
+        (rows, more)
+    };
+    let mut menu = menu.min_w(px(220.));
+    for ((user, full, picture), keys) in rows {
+        let open = {
+            let (view, user) = (view.clone(), user.clone());
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                let (view, user) = (view.clone(), user.clone());
+                float::in_parent(window, cx, move |_, cx| {
+                    view.update(cx, |_, cx| cx.emit(ChatEvent::OpenUser(user))).ok();
+                });
+            }
+        };
+        menu = menu.item(
+            PopupMenuItem::element(move |_, cx| {
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(avatar(user.as_str(), &full, picture.as_ref(), px(24.), cx))
+                    .child(div().flex_1().min_w_0().truncate().child(name::label(&full, theme::text_muted())))
+                    .child(div().flex_none().child(keys.clone()))
+            })
+            .on_click(open),
+        );
+    }
+    if more > 0 {
+        menu = menu.label(format!("and {more} more"));
     }
     menu
 }
@@ -2230,6 +2385,43 @@ fn undecryptable_text(reason: Undecryptable) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use work_chat_core::{OwnedUserId, timeline::Reaction};
+
+    use super::Interactions;
+
+    fn user(name: &str) -> OwnedUserId {
+        format!("@{name}:acme.test").try_into().unwrap()
+    }
+
+    fn reaction(key: &str, senders: &[(&str, u64)]) -> Reaction {
+        Reaction {
+            key: key.to_owned(),
+            count: senders.len(),
+            by_me: false,
+            senders: senders.iter().map(|(name, at)| (user(name), *at)).collect(),
+        }
+    }
+
+    #[test]
+    fn who_reacted_comes_first_latest_first_with_all_their_reactions() {
+        let reactions = [reaction("🔥", &[("anna", 10), ("bob", 30)]), reaction("👍", &[("anna", 20)])];
+        let seen = vec![user("carl"), user("bob"), user("dana")];
+        let interactions = Interactions::new(&reactions, seen);
+        assert_eq!(
+            interactions.reacted,
+            vec![(user("bob"), vec!["🔥".to_owned()]), (user("anna"), vec!["👍".to_owned(), "🔥".to_owned()])]
+        );
+        assert_eq!(interactions.seen, vec![user("carl"), user("dana")]);
+        assert_eq!(interactions.label(), "2/4 reacted");
+    }
+
+    #[test]
+    fn the_label_says_seen_when_no_one_reacted_and_reacted_when_all_did() {
+        assert_eq!(Interactions::new(&[], vec![user("anna"), user("bob")]).label(), "2 seen");
+        assert_eq!(Interactions::new(&[reaction("🔥", &[("anna", 1)])], vec![user("anna")]).label(), "1 reacted");
+        assert!(Interactions::new(&[], Vec::new()).is_empty());
+    }
+
     #[test]
     fn whatever_sits_between_two_rows_has_as_much_room_above_as_below() {
         use super::RowKind::{self, *};

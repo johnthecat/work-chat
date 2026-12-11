@@ -11,20 +11,25 @@
 //!
 //! Menus take the keyboard and close on a press anywhere else, on Escape,
 //! or when the app goes to the background. The press that closes one only
-//! closes it, as with the system's menus. Tooltips follow the pointer and
-//! take no input.
+//! closes it, as with the system's menus. A menu's row can open a submenu
+//! beside it (`submenu`), a floating menu of its own, to any depth; the
+//! keyboard stays with the first menu. Tooltips follow the pointer and take
+//! no input.
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{cell::Cell, collections::HashMap, rc::Rc, time::Duration};
 
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, DismissEvent, ElementId, Entity, FocusHandle,
-    Focusable as _, Global, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent,
-    ParentElement as _, Pixels, Point, Render, ScrollEvent, SharedString, Styled as _, Subscription, Task, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, anchored, canvas, deferred,
-    div, point, px, size,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, DismissEvent, ElementId, Entity, EntityId,
+    FocusHandle, Focusable as _, Global, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent, SharedString, Styled as _, Subscription,
+    Task, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, anchored,
+    canvas, deferred, div, point, px, size,
 };
 use gpui_base::POPUP_PRIORITY;
-use gpui_component::{ThemeStyled as _, menu::PopupMenu};
+use gpui_component::{
+    ActiveTheme as _, Icon, IconName, ThemeStyled as _, h_flex,
+    menu::{PopupMenu, PopupMenuItem},
+};
 
 use crate::theme::TextScale as _;
 
@@ -36,6 +41,13 @@ const GAP: f32 = 4.;
 const TIP_DELAY: Duration = Duration::from_millis(500);
 /// How wide a surface may lay out while it is measured.
 const MEASURE_WIDTH: f32 = 2000.;
+/// A menu's own padding: a submenu's first row lines up with the row that
+/// opened it.
+const MENU_PADDING: f32 = 4.;
+/// How long a menu's window may be inactive before the menus close, for
+/// the pointer to move to another menu (a submenu's window takes the press
+/// that clicks its row).
+const HANDOVER: Duration = Duration::from_millis(60);
 
 /// Where a surface goes, in its window's coordinates. Each falls back to
 /// the other side, and slides, when it would leave the screen.
@@ -48,12 +60,45 @@ pub enum Place {
     Below(Bounds<Pixels>),
     /// Over the rectangle, their left edges in line (a menu at the bottom).
     Above(Bounds<Pixels>),
+    /// Right of the rectangle, their tops in line (a submenu); left of it
+    /// when that side is short of room.
+    Beside(Bounds<Pixels>),
+}
+
+impl Place {
+    /// The same place with its coordinates moved by `shift`.
+    fn moved(self, shift: impl Fn(Point<Pixels>) -> Point<Pixels>) -> Self {
+        let rect = |anchor: Bounds<Pixels>| Bounds::new(shift(anchor.origin), anchor.size);
+        match self {
+            Self::At { point, lift } => Self::At { point: shift(point), lift },
+            Self::Below(anchor) => Self::Below(rect(anchor)),
+            Self::Above(anchor) => Self::Above(rect(anchor)),
+            Self::Beside(anchor) => Self::Beside(rect(anchor)),
+        }
+    }
+
+    /// A point of the place, to find the screen it is on.
+    fn probe(self) -> Point<Pixels> {
+        match self {
+            Self::At { point, .. } => point,
+            Self::Below(anchor) | Self::Above(anchor) | Self::Beside(anchor) => anchor.origin,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
+    /// Takes the keyboard; a press anywhere else closes it.
     Menu,
+    /// Opened from a menu's row; goes with that menu.
+    Submenu,
     Tip,
+}
+
+impl Kind {
+    fn is_menu(self) -> bool {
+        matches!(self, Self::Menu | Self::Submenu)
+    }
 }
 
 /// A surface's size, once laid out.
@@ -65,6 +110,8 @@ pub type Content = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 struct Pending {
     id: u64,
     kind: Kind,
+    /// The menu in it, if it is a menu.
+    menu: Option<EntityId>,
     parent: AnyWindowHandle,
     place: Place,
     content: Content,
@@ -82,6 +129,7 @@ pub type Watch = Rc<dyn Fn(&mut Window, &mut Context<FloatView>) -> Subscription
 struct Open {
     id: u64,
     kind: Kind,
+    menu: Option<EntityId>,
     parent: AnyWindowHandle,
     /// Once gpui has opened it.
     window: Option<AnyWindowHandle>,
@@ -105,6 +153,9 @@ struct Floats {
     /// A press closed a menu over this window: the press stays with the
     /// layer until it is released.
     pressed: Option<AnyWindowHandle>,
+    /// Where each menu was last drawn, in each window it was drawn in
+    /// (`menu_element`): a menu's window holds more than the menu.
+    menu_bounds: HashMap<(AnyWindowHandle, EntityId), Bounds<Pixels>>,
 }
 
 impl Global for Floats {}
@@ -113,7 +164,8 @@ fn floats(cx: &mut App) -> &mut Floats {
     cx.default_global::<Floats>()
 }
 
-/// Whether a menu is open (or opening) over `window`.
+/// Whether a menu (not a submenu: those open over menus) is open, or
+/// opening, over `window`.
 fn menu_over(window: AnyWindowHandle, cx: &App) -> bool {
     cx.try_global::<Floats>().is_some_and(|floats| {
         floats.pending.iter().any(|p| p.kind == Kind::Menu && p.parent == window)
@@ -134,7 +186,7 @@ pub fn menu(
     }
     let content = {
         let menu = menu.clone();
-        Rc::new(move |_: &mut Window, _: &mut App| menu.clone().into_any_element()) as Content
+        Rc::new(move |_: &mut Window, _: &mut App| menu_element(&menu).into_any_element()) as Content
     };
     open_menu(place, content, &menu, None, window, cx);
 }
@@ -158,6 +210,7 @@ pub fn open_menu(
     floats(cx).pending.push(Pending {
         id,
         kind: Kind::Menu,
+        menu: Some(menu.entity_id()),
         parent: window.window_handle(),
         place,
         content,
@@ -223,11 +276,157 @@ pub fn dropdown(
     })
 }
 
+/// A row of a floating menu showing `label`, that opens `build`'s menu
+/// beside it when the pointer comes to it, or on a press. The submenu
+/// closes when the pointer goes to another row, and with its menu; when an
+/// item of it is chosen, every menu closes.
+pub fn submenu(
+    label: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    build: impl MenuBuilder,
+) -> PopupMenuItem {
+    let row = Rc::new(Cell::new(Bounds::default()));
+    let open = Rc::new(Cell::new(None::<u64>));
+    let build = Rc::new(build);
+    PopupMenuItem::element(move |window, cx| {
+        let (row, open, build) = (row.clone(), open.clone(), build.clone());
+        let opener = {
+            let (row, open, build) = (row.clone(), open.clone(), build.clone());
+            move |window: &mut Window, cx: &mut App| open_submenu(row.get(), &open, build.clone(), window, cx)
+        };
+        let watcher = canvas(
+            {
+                let row = row.clone();
+                move |bounds, _, _| row.set(bounds)
+            },
+            move |_, _, window, _| {
+                let opener = opener.clone();
+                let row = row.clone();
+                // The whole row, padding and icon included, between the
+                // menu's edges.
+                let in_row = move |position: Point<Pixels>, window: &Window, cx: &App| {
+                    let menu = menu_box(window, cx);
+                    let row = row.get();
+                    position.x >= menu.left()
+                        && position.x < menu.right()
+                        && position.y >= row.top() - px(MENU_PADDING)
+                        && position.y < row.bottom() + px(MENU_PADDING)
+                };
+                let (in_row_press, opener_press) = (in_row.clone(), opener.clone());
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if !phase.bubble() {
+                        return;
+                    }
+                    if in_row(event.position, window, cx) {
+                        opener(window, cx);
+                    } else if menu_box(window, cx).contains(&event.position)
+                        && let Some(id) = open.take()
+                    {
+                        close(id, cx);
+                    }
+                });
+                // The press is the row's: the menu would take it as a
+                // choice, and close.
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase == gpui::DispatchPhase::Capture && in_row_press(event.position, window, cx) {
+                        cx.stop_propagation();
+                        opener_press(window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
+        h_flex()
+            .relative()
+            .w_full()
+            .gap_2()
+            .child(label(window, cx))
+            .child(Icon::new(IconName::ChevronRight).size_4().text_color(cx.theme().muted_foreground))
+            .child(watcher)
+            .into_any_element()
+    })
+}
+
+/// `menu` as a floating surface draws it, keeping where it is.
+pub fn menu_element(menu: &Entity<PopupMenu>) -> impl IntoElement + use<> {
+    let key = menu.entity_id();
+    div().relative().child(menu.clone()).child(
+        canvas(
+            move |bounds, window, cx| {
+                floats(cx).menu_bounds.insert((window.window_handle(), key), bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full(),
+    )
+}
+
+/// The menu in a menu's window, which may hold more (a message's
+/// reactions); the window inside the room for its shadow until it is drawn.
+fn menu_box(window: &Window, cx: &App) -> Bounds<Pixels> {
+    let handle = window.window_handle();
+    let drawn = cx.try_global::<Floats>().and_then(|floats| {
+        let menu = floats.open.iter().find(|open| open.window == Some(handle))?.menu?;
+        floats.menu_bounds.get(&(handle, menu)).copied()
+    });
+    drawn.unwrap_or_else(|| {
+        let viewport = window.viewport_size();
+        let margin = px(MARGIN);
+        Bounds::new(point(margin, margin), size(viewport.width - margin * 2., viewport.height - margin * 2.))
+    })
+}
+
+/// Opens a submenu beside `row`, unless it is open.
+fn open_submenu(
+    row: Bounds<Pixels>,
+    open: &Rc<Cell<Option<u64>>>,
+    build: Rc<dyn MenuBuilder>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let alive = |id: u64, cx: &App| {
+        cx.try_global::<Floats>()
+            .is_some_and(|floats| floats.pending.iter().any(|p| p.id == id) || floats.open.iter().any(|o| o.id == id))
+    };
+    if open.get().is_some_and(|id| alive(id, cx)) {
+        return;
+    }
+    let menu = PopupMenu::build(window, cx, move |menu, window, cx| build(menu, window, cx));
+    if menu.read(cx).is_empty() {
+        return;
+    }
+    let id = next_id(cx);
+    open.set(Some(id));
+    // An item chosen there closes every menu.
+    let dismissed = cx.subscribe(&menu, |_, _: &DismissEvent, cx| close_menus(cx));
+    let content = {
+        let menu = menu.clone();
+        Rc::new(move |_: &mut Window, _: &mut App| menu_element(&menu).into_any_element()) as Content
+    };
+    let menu_box = menu_box(window, cx);
+    let anchor =
+        Bounds::new(point(menu_box.left(), row.top() - px(MENU_PADDING)), size(menu_box.size.width, row.size.height));
+    floats(cx).pending.push(Pending {
+        id,
+        kind: Kind::Submenu,
+        menu: Some(menu.entity_id()),
+        parent: window.window_handle(),
+        place: Place::Beside(anchor),
+        content,
+        size: Rc::default(),
+        focus: None,
+        watch: None,
+        keep: vec![dismissed],
+    });
+    window.refresh();
+}
+
 /// Closes every open menu.
 pub fn close_menus(cx: &mut App) {
     let floats = floats(cx);
-    let pending = floats.pending.iter().filter(|p| p.kind == Kind::Menu).map(|p| p.id);
-    let open = floats.open.iter().filter(|o| o.kind == Kind::Menu).map(|o| o.id);
+    let pending = floats.pending.iter().filter(|p| p.kind.is_menu()).map(|p| p.id);
+    let open = floats.open.iter().filter(|o| o.kind.is_menu()).map(|o| o.id);
     let ids: Vec<u64> = pending.chain(open).collect();
     for id in ids {
         close(id, cx);
@@ -243,11 +442,13 @@ fn close(id: u64, cx: &mut App) {
     }
     let Some(at) = floats.open.iter().position(|o| o.id == id) else { return };
     let open = floats.open.remove(at);
+    if let Some(menu) = open.menu {
+        floats.menu_bounds.retain(|(_, drawn), _| *drawn != menu);
+    }
     if floats.tip.as_ref().is_some_and(|tip| tip.shown == Some(id)) {
         floats.tip = None;
     }
     open.parent.update(cx, |_, window, _| window.refresh()).ok();
-    // Not while the window may be the one being updated.
     // Not while the window may be the one being updated. A window still
     // opening is removed once it is there (`attach`).
     cx.defer(move |cx| {
@@ -262,11 +463,18 @@ fn close(id: u64, cx: &mut App) {
 /// one (as in a menu's item handlers), or else in `window`: what an item
 /// does belongs to the app window, not to the menu that is closing.
 pub fn in_parent(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static) {
-    let handle = window.window_handle();
-    let parent = cx
-        .try_global::<Floats>()
-        .and_then(|floats| floats.open.iter().find(|open| open.window == Some(handle)).map(|open| open.parent));
-    match parent {
+    let parent_of = |handle: AnyWindowHandle, cx: &App| {
+        cx.try_global::<Floats>()
+            .and_then(|floats| floats.open.iter().find(|open| open.window == Some(handle)).map(|open| open.parent))
+    };
+    // A submenu's menu is a surface too: up to the app window.
+    let mut app_window = None;
+    let mut handle = window.window_handle();
+    while let Some(parent) = parent_of(handle, cx) {
+        app_window = Some(parent);
+        handle = parent;
+    }
+    match app_window {
         Some(parent) => cx.defer(move |cx| {
             parent.update(cx, |_, window, cx| f(window, cx)).ok();
         }),
@@ -323,6 +531,7 @@ fn show_tip(text: SharedString, window: &mut Window, cx: &mut App) {
     floats.pending.push(Pending {
         id,
         kind: Kind::Tip,
+        menu: None,
         parent: handle,
         place,
         content,
@@ -467,7 +676,7 @@ fn realize(id: u64, window: &mut Window, cx: &mut App) {
             if let Some(focus) = &focus {
                 focus.focus(window, cx);
             }
-            let view = cx.new(|cx| FloatView::new(id, kind, content, margin, watch, window, cx));
+            let view = cx.new(|cx| FloatView::new(kind, content, margin, watch, window, cx));
             // The library paints the theme's background over the whole window;
             // here only the surface itself is drawn, on the desktop.
             cx.new(|cx| {
@@ -503,7 +712,7 @@ fn realize(id: u64, window: &mut Window, cx: &mut App) {
             Err(_) => cx.update(|cx| cx.open_window(fallback, second)).await,
         })
     };
-    floats(cx).open.push(Open { id, kind, parent, window: None, _keep: pending.keep });
+    floats(cx).open.push(Open { id, kind, menu: pending.menu, parent, window: None, _keep: pending.keep });
     cx.spawn(async move |cx| {
         let opened = opening.await;
         cx.update(|cx| attach(id, opened.map(Into::into), cx));
@@ -546,7 +755,9 @@ pub fn is_float(window: AnyWindowHandle, cx: &App) -> bool {
 pub fn init(cx: &mut App) {
     cx.on_window_closed(|cx, closed| {
         let ids: Vec<u64> = cx.try_global::<Floats>().map_or_default(|floats| {
-            floats.open.iter().filter(|open| open.parent.window_id() == closed).map(|open| open.id).collect()
+            let pending = floats.pending.iter().filter(|p| p.parent.window_id() == closed).map(|p| p.id);
+            let open = floats.open.iter().filter(|open| open.parent.window_id() == closed).map(|open| open.id);
+            pending.chain(open).collect()
         });
         for id in ids {
             close(id, cx);
@@ -559,15 +770,14 @@ pub fn init(cx: &mut App) {
 pub struct FloatView {
     content: Content,
     margin: Pixels,
-    /// Menus close when their window stops being the active one, once it
-    /// has been.
+    /// Menus close when the app's menus stop having the active window, once
+    /// this one has had it.
     was_active: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl FloatView {
     fn new(
-        id: u64,
         kind: Kind,
         content: Content,
         margin: Pixels,
@@ -576,12 +786,22 @@ impl FloatView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut subscriptions = Vec::new();
-        if kind == Kind::Menu {
+        if kind.is_menu() {
             subscriptions.push(cx.observe_window_activation(window, move |this: &mut Self, window, cx| {
                 if window.is_window_active() {
                     this.was_active = true;
                 } else if this.was_active {
-                    close(id, cx);
+                    // Unless another of the menus takes over: a press in a
+                    // submenu makes its window the active one.
+                    cx.spawn(async move |_, cx| {
+                        cx.background_executor().timer(HANDOVER).await;
+                        cx.update(|cx| {
+                            if !cx.active_window().is_some_and(|window| is_float(window, cx)) {
+                                close_menus(cx);
+                            }
+                        });
+                    })
+                    .detach();
                 }
             }));
         }
@@ -594,7 +814,8 @@ impl FloatView {
 
 impl Render for FloatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().id("float").size_full().p(self.margin).child((self.content)(window, cx))
+        // A menu's submenus are laid out here before they open.
+        div().id("float").size_full().p(self.margin).child((self.content)(window, cx)).child(layer(window, cx))
     }
 }
 
@@ -610,6 +831,14 @@ fn place(size: gpui::Size<Pixels>, place: Place, area: Bounds<Pixels>) -> Point<
             let x = if point.x + w <= right { point.x } else { point.x - w };
             let y = if point.y - lift + h <= bottom { point.y - lift } else { point.y - h };
             (x, y)
+        }
+        Place::Beside(anchor) => {
+            let x = if anchor.right() + px(GAP) + w <= right || anchor.left() - px(GAP) - w < left {
+                anchor.right() + px(GAP)
+            } else {
+                anchor.left() - px(GAP) - w
+            };
+            (x, anchor.top())
         }
         Place::Below(anchor) | Place::Above(anchor) => {
             let below = anchor.bottom() + px(GAP);
@@ -642,15 +871,8 @@ fn desktop_bounds(
 ) -> (Bounds<Pixels>, Option<gpui::DisplayId>) {
     let origin = window.bounds().origin;
     let shift = |p: Point<Pixels>| point(p.x + origin.x, p.y + origin.y);
-    let at = match place_at {
-        Place::At { point, lift } => Place::At { point: shift(point), lift },
-        Place::Below(anchor) => Place::Below(Bounds::new(shift(anchor.origin), anchor.size)),
-        Place::Above(anchor) => Place::Above(Bounds::new(shift(anchor.origin), anchor.size)),
-    };
-    let probe = match at {
-        Place::At { point, .. } => point,
-        Place::Below(anchor) | Place::Above(anchor) => anchor.origin,
-    };
+    let at = place_at.moved(shift);
+    let probe = at.probe();
     let display =
         cx.displays().into_iter().find(|display| display.bounds().contains(&probe)).or_else(|| window.display(cx));
     let area = display.as_ref().map_or_else(|| window.bounds(), |display| display.visible_bounds());
@@ -678,6 +900,9 @@ fn popup_options(parent: AnyWindowHandle, place_at: Place, margin: Pixels) -> gp
             (rect, PopupAnchor::BottomLeft, PopupGravity::BottomRight, point(-margin, px(GAP) - margin))
         }
         Place::Above(rect) => (rect, PopupAnchor::TopLeft, PopupGravity::TopRight, point(-margin, margin - px(GAP))),
+        Place::Beside(rect) => {
+            (rect, PopupAnchor::TopRight, PopupGravity::BottomRight, point(px(GAP) - margin, -margin))
+        }
     };
     gpui::popup::PopupOptions {
         parent,
@@ -730,15 +955,8 @@ mod mac {
         let view_top = on_screen.origin.y + on_screen.size.height;
         // Window coordinates to turned screen coordinates.
         let shift = |p: gpui::Point<Pixels>| point(px(on_screen.origin.x as f32) + p.x, p.y - px(view_top as f32));
-        let at = match place {
-            Place::At { point, lift } => Place::At { point: shift(point), lift },
-            Place::Below(anchor) => Place::Below(Bounds::new(shift(anchor.origin), anchor.size)),
-            Place::Above(anchor) => Place::Above(Bounds::new(shift(anchor.origin), anchor.size)),
-        };
-        let probe = match at {
-            Place::At { point, .. } => point,
-            Place::Below(anchor) | Place::Above(anchor) => anchor.origin,
-        };
+        let at = place.moved(shift);
+        let probe = at.probe();
         let probe = NSPoint::new(probe.x.as_f32() as f64, -(probe.y.as_f32() as f64));
         let screen = NSScreen::screens(mtm)
             .iter()
@@ -807,6 +1025,15 @@ mod tests {
         assert_eq!(place(menu, Place::Below(low), area()), point(px(50.), px(650.) - px(GAP)));
         assert_eq!(place(menu, Place::Above(low), area()), point(px(50.), px(650.) - px(GAP)));
         assert_eq!(place(menu, Place::Above(button), area()), point(px(50.), px(130.) + px(GAP)));
+    }
+
+    #[test]
+    fn a_submenu_goes_beside_its_menu_or_on_the_other_side() {
+        let menu = Bounds::new(point(px(100.), px(100.)), size(px(200.), px(30.)));
+        let sub = size(px(250.), px(200.));
+        assert_eq!(place(sub, Place::Beside(menu), area()), point(px(300.) + px(GAP), px(100.)));
+        let right = Bounds::new(point(px(700.), px(700.)), size(px(200.), px(30.)));
+        assert_eq!(place(sub, Place::Beside(right), area()), point(px(450.) - px(GAP), px(600.)));
     }
 
     #[test]

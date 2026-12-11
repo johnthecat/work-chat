@@ -102,6 +102,27 @@ impl Session {
         Ok(people)
     }
 
+    /// Some people of a room, as the room knows them (from the local store,
+    /// no request), in the order given; someone it doesn't know has only an
+    /// id.
+    pub async fn room_people(&self, room_id: &RoomId, user_ids: &[OwnedUserId]) -> Result<Vec<Person>> {
+        let room = self.room(room_id)?;
+        let mut people = Vec::with_capacity(user_ids.len());
+        for user_id in user_ids {
+            let member = room.get_member_no_sync(user_id).await.ok().flatten();
+            people.push(Person {
+                user_id: user_id.clone(),
+                name: member.as_ref().and_then(|member| member.display_name()).map(ToOwned::to_owned),
+                avatar: member
+                    .as_ref()
+                    .and_then(|member| member.avatar_url())
+                    .map(|uri| Media::from_mxc(uri.to_owned())),
+                power_level: None,
+            });
+        }
+        Ok(people)
+    }
+
     /// People matching `query`: the people of direct chats first, then the
     /// server's user directory (people sharing a room, or public).
     pub async fn search_people(&self, query: &str, limit: usize) -> Result<Vec<Person>> {

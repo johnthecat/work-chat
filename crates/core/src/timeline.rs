@@ -328,6 +328,8 @@ pub struct Reaction {
     pub key: String,
     pub count: usize,
     pub by_me: bool,
+    /// Who reacted with it, and when (milliseconds since the Unix epoch).
+    pub senders: Vec<(OwnedUserId, u64)>,
 }
 
 /// An open room timeline, or one thread of it. Dropping it stops live updates.
@@ -769,6 +771,7 @@ fn convert_event(key: String, event: &EventTimelineItem, context: &ConvertContex
             key: key.clone(),
             count: senders.len(),
             by_me: senders.contains_key(own_user_id),
+            senders: senders.iter().map(|(user, info)| (user.clone(), info.timestamp.0.into())).collect(),
         })
         .collect();
     let thread = msglike.and_then(|m| m.thread_summary.as_ref()).map(|summary| ThreadSummary {

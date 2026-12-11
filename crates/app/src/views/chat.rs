@@ -293,6 +293,10 @@ pub struct ChatView {
     highlight: Option<OwnedEventId>,
     /// The room's members, loaded the first time someone types `@`.
     members: Option<Rc<Vec<Person>>>,
+    /// People shown by id (who read or reacted to a message), as the room
+    /// knows them; loaded as needed.
+    people: HashMap<OwnedUserId, Person>,
+    people_loading: HashSet<OwnedUserId>,
     members_loading: bool,
     mention_query: Option<MentionQuery>,
     /// The highlighted choice in the mention list.
@@ -566,6 +570,8 @@ impl ChatView {
             reveal_lookup: None,
             highlight: None,
             members: None,
+            people: HashMap::new(),
+            people_loading: HashSet::new(),
             members_loading: false,
             mention_query: None,
             mention_ix: 0,
@@ -2620,6 +2626,65 @@ impl ChatView {
             cx.notify();
         })
         .detach();
+    }
+
+    /// Looks up the people of `user_ids` the view doesn't know yet.
+    pub fn load_people(&mut self, user_ids: impl IntoIterator<Item = OwnedUserId>, cx: &mut Context<Self>) {
+        let missing: Vec<OwnedUserId> = user_ids
+            .into_iter()
+            .filter(|user| !self.people.contains_key(user) && !self.people_loading.contains(user))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        self.people_loading.extend(missing.iter().cloned());
+        let (session, room_id) = (self.session.clone(), self.room.id.clone());
+        runtime::run(cx, async move { session.room_people(&room_id, &missing).await }, move |this, people, cx| {
+            match people {
+                Ok(people) => {
+                    for person in people {
+                        this.people_loading.remove(&person.user_id);
+                        this.people.insert(person.user_id.clone(), person);
+                    }
+                }
+                Err(error) => {
+                    this.people_loading.clear();
+                    tracing::warn!("could not look up people: {error:#}");
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+    }
+
+    /// Someone loaded by `load_people`.
+    pub fn person(&self, user_id: &OwnedUserId) -> Option<&Person> {
+        self.people.get(user_id)
+    }
+
+    /// Who reacted to `target` and who else has read it: everyone whose read
+    /// receipt is on it or on a later message.
+    pub fn interactions(&self, target: &Target) -> message::Interactions {
+        let items = match &target.thread {
+            Some(root) => self.threads.get(root).map(|thread| &thread.items),
+            None => Some(&self.items),
+        };
+        let event = &target.event;
+        let mut seen: Vec<OwnedUserId> = Vec::new();
+        let at = items.and_then(|items| {
+            items.iter().position(|entry| matches!(entry, TimelineEntry::Event(item) if item.key == event.key))
+        });
+        if let (Some(items), Some(at)) = (items, at) {
+            // The latest reader first.
+            for later in items.iter().rev().take(items.len() - at).filter_map(TimelineEntry::as_event) {
+                for user in &later.seen_by {
+                    if *user != event.sender && !seen.contains(user) {
+                        seen.push(user.clone());
+                    }
+                }
+            }
+        }
+        message::Interactions::new(&event.reactions, seen)
     }
 
     /// The people matching the `@name` being typed, best first.
