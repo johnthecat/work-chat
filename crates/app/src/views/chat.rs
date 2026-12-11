@@ -10,11 +10,11 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, AppContext as _, ClickEvent, ClipboardEntry, ClipboardItem, Context,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClickEvent, ClipboardEntry, ClipboardItem, Context,
     DispatchPhase, ElementId, Entity, EventEmitter, ExternalPaths, FontWeight, Image, ImageSource,
-    InteractiveElement as _, IntoElement, MouseButton, ObjectFit, ParentElement as _, PathPromptOptions, Pixels, Point,
-    Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
-    StyledImage as _, Task, TouchPhase, Window, canvas, div, img, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, ListOffset, MouseButton, ObjectFit, ParentElement as _, PathPromptOptions,
+    Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+    Styled as _, StyledImage as _, Task, TouchPhase, Window, canvas, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
@@ -285,6 +285,13 @@ pub struct ChatView {
     typing_sent: Option<Instant>,
     /// A draft put back into the composer: seeing it is not typing.
     restored_draft: Option<String>,
+    /// Where to scroll back to once that part is loaded, and how many
+    /// pages were loaded looking for it. Only a chat being opened has one,
+    /// and its timeline stays hidden meanwhile, so it never flashes its end.
+    pending_restore: Option<(ScrollSpot, usize)>,
+    /// The chat was opened to show a message: the timeline stays hidden
+    /// until it is shown there (or can't be), so it never flashes its end.
+    opening_at_message: bool,
     /// A message to scroll to once it is loaded: (event, thread root).
     pending_reveal: Option<(OwnedEventId, Option<OwnedEventId>, usize)>,
     /// Finding out which thread a message to jump to is in; replaced (and
@@ -389,6 +396,19 @@ const DATE_PAGES: usize = 50;
 const PAGINATE_THRESHOLD: usize = 8;
 /// At most this many pages of a thread are loaded when it is expanded.
 const THREAD_PAGES: usize = 10;
+
+/// Where a chat was scrolled to when it was left.
+#[derive(Clone, Debug)]
+pub struct ScrollSpot {
+    /// The message at the top of the view, or the first one under it.
+    anchor: OwnedEventId,
+    /// Rows over the anchor in the top of the view (a date, the unread line).
+    rows_above: usize,
+    /// How far the top row is scrolled out of view.
+    offset: Pixels,
+    /// The newest message then: a newer one means the chat opens at its end.
+    newest: Option<OwnedEventId>,
+}
 
 impl ChatView {
     pub fn new(
@@ -566,6 +586,8 @@ impl ChatView {
             answering: HashSet::new(),
             typing_sent: None,
             restored_draft: None,
+            pending_restore: None,
+            opening_at_message: false,
             pending_reveal: None,
             reveal_lookup: None,
             highlight: None,
@@ -834,7 +856,7 @@ impl ChatView {
                         false
                     }
                 };
-                if this.pending_reveal.is_some() || this.pending_date.is_some() {
+                if this.pending_reveal.is_some() || this.pending_date.is_some() || this.pending_restore.is_some() {
                     this.continue_reveal(ok, cx);
                 }
                 cx.notify();
@@ -844,14 +866,16 @@ impl ChatView {
         .detach();
     }
 
-    /// After a page loaded for a jump (to a message or a date): keep going,
-    /// or give up on the jump if loading failed.
+    /// After a page loaded for a jump (to a message, a date, or where the
+    /// chat was left): keep going, or give up on the jump if loading failed.
     fn continue_reveal(&mut self, loaded: bool, cx: &mut Context<Self>) {
         if loaded {
             self.try_reveal(cx);
         } else {
             self.pending_date = None;
             self.pending_reveal = None;
+            self.pending_restore = None;
+            self.opening_at_message = false;
             self.flash_error("Couldn\u{2019}t load older messages. Check the connection and try again.", cx);
         }
     }
@@ -886,12 +910,84 @@ impl ChatView {
         runtime::spawn(cx, async move { timeline.mark_as_read().await }).detach();
     }
 
+    // Coming back to where the chat was left -------------------------------
+
+    /// Where the chat is scrolled to, or nothing when it shows its end.
+    pub fn scroll_spot(&self, cx: &App) -> Option<ScrollSpot> {
+        self.timeline.as_ref()?;
+        let scroller = self.scroller.read(cx);
+        if !scroller.is_scrolled_up() {
+            return None;
+        }
+        let top = scroller.logical_scroll_top();
+        let (rows_above, anchor) = self
+            .items
+            .iter()
+            .skip(top.item_ix)
+            .enumerate()
+            .find_map(|(rows, item)| Some((rows, item.as_event()?.event_id.clone()?)))?;
+        Some(ScrollSpot { anchor, rows_above, offset: top.offset_in_item, newest: self.newest_message() })
+    }
+
+    /// Scroll back to `spot` once its part is loaded, unless a message came
+    /// in since: then the chat stays at its end.
+    pub fn restore(&mut self, spot: ScrollSpot, cx: &mut Context<Self>) {
+        self.pending_restore = Some((spot, 0));
+        self.try_restore(cx);
+    }
+
+    /// The newest message, leaving out room changes.
+    fn newest_message(&self) -> Option<OwnedEventId> {
+        self.items.iter().rev().find_map(|item| item.as_event().filter(|event| !event.is_service())?.event_id.clone())
+    }
+
+    fn try_restore(&mut self, cx: &mut Context<Self>) {
+        let Some((spot, pages)) = self.pending_restore.clone() else { return };
+        if self.timeline.is_none() {
+            return;
+        }
+        if self.newest_message() != spot.newest {
+            self.pending_restore = None;
+            return;
+        }
+        let row = self
+            .items
+            .iter()
+            .position(|item| item.as_event().is_some_and(|event| event.event_id.as_ref() == Some(&spot.anchor)));
+        if let Some(ix) = row {
+            self.pending_restore = None;
+            // The rows over the anchor (a date, the unread line) may have
+            // changed since; then the anchor goes to the top.
+            let top = ix.saturating_sub(spot.rows_above);
+            let same_rows = self.items.iter().skip(top).take(ix - top).all(|item| item.as_event().is_none());
+            let offset = if same_rows {
+                ListOffset { item_ix: top, offset_in_item: spot.offset }
+            } else {
+                ListOffset { item_ix: ix, offset_in_item: px(0.) }
+            };
+            self.scroller.update(cx, |s, cx| s.scroll_to_offset(offset, cx));
+            return;
+        }
+        if self.paginating {
+            return;
+        }
+        if self.at_start || pages >= REVEAL_PAGES {
+            self.pending_restore = None;
+            return;
+        }
+        self.pending_restore = Some((spot, pages + 1));
+        self.paginate(cx);
+    }
+
     // Jumping to a message -------------------------------------------------
 
     /// Scroll to a message (expanding its thread), loading older history
     /// until it shows up.
     pub fn reveal(&mut self, event_id: OwnedEventId, thread_root: Option<OwnedEventId>, cx: &mut Context<Self>) {
         self.pending_reveal = None;
+        self.pending_restore = None;
+        // Before its first rows arrive, a chat is opening at this message.
+        self.opening_at_message = self.timeline.is_none();
         if thread_root.is_some() {
             self.reveal_lookup = None;
             self.start_reveal(event_id, thread_root, cx);
@@ -963,6 +1059,7 @@ impl ChatView {
     }
 
     fn try_reveal(&mut self, cx: &mut Context<Self>) {
+        self.try_restore(cx);
         self.try_reveal_date(cx);
         let Some((event_id, thread_root, pages)) = self.pending_reveal.clone() else {
             return;
@@ -973,6 +1070,7 @@ impl ChatView {
             self.items.iter().position(|item| item.as_event().is_some_and(|e| e.event_id.as_ref() == Some(&row_event)));
         if let Some(ix) = row {
             self.pending_reveal = None;
+            self.opening_at_message = false;
             if let Some(root) = thread_root {
                 self.expand_thread(root, cx);
             }
@@ -982,6 +1080,7 @@ impl ChatView {
         if self.paginating || self.at_start || pages >= REVEAL_PAGES {
             if self.at_start || pages >= REVEAL_PAGES {
                 self.pending_reveal = None;
+                self.opening_at_message = false;
                 self.flash_error("That message is too far back to show here.", cx);
             }
             return;
@@ -1647,6 +1746,7 @@ impl ChatView {
             };
             let timestamp = u64::try_from(midnight.timestamp_millis()).unwrap_or_default();
             this.pending_date = Some((timestamp, 0));
+            this.pending_restore = None;
             this.try_reveal(cx);
             cx.notify();
         })
@@ -3298,7 +3398,7 @@ impl Render for ChatView {
 
         let body = if let Some(error) = &self.error.clone().filter(|_| self.timeline.is_none()) {
             div().p_6().text_color(theme::danger()).child(error.clone()).into_any_element()
-        } else if self.timeline.is_none() {
+        } else if self.timeline.is_none() || self.opening_at_message || self.pending_restore.is_some() {
             div().size_full().flex().items_center().justify_center().child(Spinner::new()).into_any_element()
         } else {
             timeline.into_any_element()

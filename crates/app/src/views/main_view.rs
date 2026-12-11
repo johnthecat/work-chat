@@ -28,7 +28,7 @@ use work_chat_core::{
 
 use super::swipe::{Moved, Swipe, Toward};
 use super::{
-    chat::{CallsAvailable, ChatEvent, ChatView},
+    chat::{CallsAvailable, ChatEvent, ChatView, ScrollSpot},
     chat_list::{ChatList, ChatListEvent, Folder},
     devices::{DevicesDialog, DevicesEvent},
     edit_dialog::{EditDialog, EditEvent, Field},
@@ -144,6 +144,8 @@ pub struct MainView {
     picker_request: Option<PickerMode>,
     verify_busy: bool,
     last_alert: HashMap<OwnedRoomId, Instant>,
+    /// Where each chat left was scrolled to, while this session lasts.
+    scroll_spots: HashMap<OwnedRoomId, ScrollSpot>,
     /// A message to jump to once its room opens: (room, event, thread root).
     pending_reveal: Option<(OwnedRoomId, OwnedEventId, Option<OwnedEventId>)>,
     /// A short-lived message at the bottom (errors of background actions).
@@ -304,6 +306,7 @@ impl MainView {
             picker_request: None,
             verify_busy: false,
             last_alert: HashMap::new(),
+            scroll_spots: HashMap::new(),
             pending_reveal: None,
             notice: None,
             notice_timer: None,
@@ -356,6 +359,13 @@ impl MainView {
                 let chat = cx.new(|cx| ChatView::new(session, room, shares, window, cx));
                 if let Some(draft) = draft {
                     chat.update(cx, |chat, cx| chat.set_draft(draft, window, cx));
+                }
+                // A link to a message goes to it; otherwise back to where
+                // the chat was left.
+                let room_id = chat.read(cx).room.id.clone();
+                let linked = this.pending_reveal.as_ref().is_some_and(|(id, ..)| id == &room_id);
+                if let Some(spot) = this.scroll_spots.remove(&room_id).filter(|_| !linked) {
+                    chat.update(cx, |chat, cx| chat.restore(spot, cx));
                 }
                 cx.subscribe_in(&chat, window, |this, chat, event, window, cx| {
                     this.on_chat_event(chat, event, window, cx)
@@ -906,9 +916,13 @@ impl MainView {
     /// Closes the open chat, keeping its unsent text.
     fn close_chat(&mut self, cx: &mut Context<Self>) {
         let Some(chat) = self.chat.take() else { return };
-        let (id, draft) = {
+        let (id, draft, spot) = {
             let chat = chat.read(cx);
-            (chat.room.id.clone(), chat.draft(cx))
+            (chat.room.id.clone(), chat.draft(cx), chat.scroll_spot(cx))
+        };
+        match spot {
+            Some(spot) => self.scroll_spots.insert(id.clone(), spot),
+            None => self.scroll_spots.remove(&id),
         };
         chat.update(cx, |chat, cx| chat.leave(cx));
         self.chat_list.update(cx, |list, cx| list.set_draft(id, draft, cx));
