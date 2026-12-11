@@ -135,15 +135,17 @@ impl Render for LeaveSpaceDialog {
             .when(space_last_admin, |this| {
                 this.child(
                     div()
+                        .flex_none()
                         .text_small()
                         .text_color(theme::danger())
                         .child("You are the space's only admin: nobody will be able to manage it."),
                 )
             })
-            .when(self.loading, |this| this.child(h_flex().justify_center().py_3().child(Spinner::new())))
+            .when(self.loading, |this| this.child(h_flex().flex_none().justify_center().py_3().child(Spinner::new())))
             .when(!self.loading && !others.is_empty(), |this| {
                 this.child(
                     h_flex()
+                        .flex_none()
                         .child(
                             div()
                                 .flex_1()
@@ -165,16 +167,23 @@ impl Render for LeaveSpaceDialog {
                                 })),
                         ),
                 )
-                .child(v_flex().id("leave-space-rooms").flex_1().min_h_0().overflow_y_scroll().children(rows))
+                .child(v_flex().id("leave-space-rooms").flex_auto().min_h_0().overflow_y_scroll().children(rows))
             })
             .when(!self.loading && others.is_empty() && self.error.is_none(), |this| {
-                this.child(div().text_small().text_color(theme::text_muted()).child("You are in none of its rooms."))
+                this.child(
+                    div()
+                        .flex_none()
+                        .text_small()
+                        .text_color(theme::text_muted())
+                        .child("You are in none of its rooms."),
+                )
             })
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_small().text_color(theme::danger()).child(error))
+                this.child(div().flex_none().text_small().text_color(theme::danger()).child(error))
             })
             .child(
                 h_flex()
+                    .flex_none()
                     .justify_end()
                     .gap_2()
                     .child(

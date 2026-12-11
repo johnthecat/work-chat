@@ -31,6 +31,7 @@ use work_chat_core::{
     spaces::{SpaceChild, SpaceDirectory},
 };
 
+use super::layout::ListMode;
 use super::resizable::ResizablePanel;
 use super::{
     avatar::avatar,
@@ -56,6 +57,8 @@ pub enum ChatListEvent {
     ShowRoomInfo(OwnedRoomId),
     /// The user left the room (or declined the invitation); close it if open.
     LeftRoom(OwnedRoomId),
+    /// Rooms changed: their names, photos, members or latest messages.
+    RoomsChanged,
     /// Show a space's home page, with `focus` (a room not joined yet) on top.
     OpenSpaceHome { space: OwnedRoomId, focus: Option<OwnedRoomId> },
     /// "Leave space…" was picked in a space's menu.
@@ -140,6 +143,11 @@ pub struct ChatList {
     /// The list's width, as dragged; saved once the drag pauses, or when
     /// the app quits or the list goes before then.
     list_width: Pixels,
+    /// How it shows beside the chat, as the main view lays it out.
+    mode: ListMode,
+    /// Filling the window, the header shows the search box only once asked
+    /// to; until then, a title and a search button.
+    search_open: bool,
     width_saved: bool,
     _save_width: Option<Task<()>>,
     _save_width_on_exit: [gpui::Subscription; 2],
@@ -149,7 +157,15 @@ pub struct ChatList {
 
 impl EventEmitter<ChatListEvent> for ChatList {}
 
+/// A row as in Telegram: a name line and two lines of preview, tight.
 const ROW_HEIGHT: f32 = 68.;
+const ROW_AVATAR: f32 = 48.;
+/// Between the list's edge and the avatar, and the avatar and the text.
+const ROW_INSET: f32 = 10.;
+/// The name's line and the preview's lines: a little tighter than text
+/// elsewhere, so three fit in a row.
+const NAME_LINE: f32 = 18.;
+const PREVIEW_LINE: f32 = 17.;
 /// The list's width (the rail aside) unless the user drags it, and how far
 /// they may: at most half the window, so the chat keeps the rest.
 const LIST_WIDTH: Pixels = px(340.);
@@ -167,6 +183,7 @@ impl ChatList {
                         diff.apply(&mut this.rooms);
                     }
                     this.loaded = true;
+                    cx.emit(ChatListEvent::RoomsChanged);
                     crate::notify::set_badge(this.unread_in(&Folder::All) as u64);
                     match this.pending_open.clone() {
                         Some((id, since)) if since.elapsed() < Duration::from_secs(30) => this.open_room(&id, cx),
@@ -202,6 +219,11 @@ impl ChatList {
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => this.open_first_result(window, cx),
+            // Left empty, the search box gives way to the title again.
+            InputEvent::Blur if this.search.read(cx).value().is_empty() => {
+                this.search_open = false;
+                cx.notify();
+            }
             _ => {}
         })
         .detach();
@@ -223,6 +245,8 @@ impl ChatList {
             results: SearchResults::default(),
             me: None,
             list_width: crate::settings::get(cx).chat_list_width.map_or(LIST_WIDTH, |width| px(width as f32)),
+            mode: ListMode::Column,
+            search_open: false,
             width_saved: true,
             _save_width: None,
             _save_width_on_exit: [
@@ -462,7 +486,6 @@ impl ChatList {
             .id("search-results")
             .flex_1()
             .overflow_y_scroll()
-            .px_1p5()
             .pb_2()
             .when(!rooms.is_empty(), |this| {
                 this.child(section("Chats")).children(rooms.iter().take(SEARCH_CHATS_SHOWN).enumerate().map(
@@ -839,6 +862,36 @@ impl ChatList {
     }
 
     /// Chats a message can be forwarded to, most recent first.
+    /// The people of the direct chats, the latest conversation first: the
+    /// suggestions before a search for someone to message.
+    pub fn recent_people(&self, limit: usize) -> Vec<Person> {
+        let mut chats: Vec<&RoomEntry> = self
+            .rooms
+            .iter()
+            .filter(|room| room.is_direct && !room.is_invite && !room.is_knocked && room.direct_target.is_some())
+            .collect();
+        chats.sort_by_key(|room| std::cmp::Reverse(room.last_message.as_ref().map_or(0, |m| m.timestamp)));
+        let mut seen = std::collections::HashSet::new();
+        chats
+            .into_iter()
+            .filter_map(|room| {
+                let user_id = room.direct_target.clone()?;
+                seen.insert(user_id.clone()).then(|| Person {
+                    user_id,
+                    name: Some(room.name.clone()),
+                    avatar: room.avatar.clone(),
+                    power_level: None,
+                })
+            })
+            .take(limit)
+            .collect()
+    }
+
+    /// A room's row, when it is in the list.
+    pub fn room(&self, id: &OwnedRoomId) -> Option<&RoomEntry> {
+        self.rooms.iter().find(|room| &room.id == id)
+    }
+
     pub fn forward_targets(&self, encrypted_only: bool) -> Vec<RoomEntry> {
         self.rooms
             .iter()
@@ -849,6 +902,8 @@ impl ChatList {
     }
 
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = true;
+        cx.notify();
         self.search.update(cx, |search, cx| {
             search.focus(window, cx);
             search.select_all(window, cx);
@@ -994,7 +1049,6 @@ impl Render for ChatList {
         })
         .track_scroll(&self.scroll)
         .w_full()
-        .px_1p5()
         .flex_1();
 
         let empty = if !self.loaded {
@@ -1017,6 +1071,25 @@ impl Render for ChatList {
 }
 
 impl ChatList {
+    /// The list's width as a column in a window `viewport` wide.
+    pub fn column_width(&self, viewport: Pixels) -> Pixels {
+        self.list_width.clamp(LIST_MIN, LIST_MAX.min(viewport / 2.).max(LIST_MIN))
+    }
+
+    pub fn set_mode(&mut self, mode: ListMode, cx: &mut Context<Self>) {
+        if self.mode != mode {
+            self.mode = mode;
+            cx.notify();
+        }
+    }
+
+    /// No chat is picked any more: the user went back from it.
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selected.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn set_list_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
         self.list_width = width;
         self.width_saved = false;
@@ -1039,47 +1112,119 @@ impl ChatList {
     }
 
     /// The rail, the search box, and the list (or search results) below.
+    /// In a narrow window, the rail alone, or the list filling the window.
     fn frame(&mut self, content: gpui::AnyElement, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let max = LIST_MAX.min(window.viewport_size().width / 2.);
-        let list = cx.entity().downgrade();
-        h_flex().h_full().flex_none().child(rail::render(self, window, cx)).child(
-            ResizablePanel::new("chat-list-edge", self.list_width, LIST_MIN, max, LIST_WIDTH)
-                .on_resize(move |width, _, cx| {
-                    list.update(cx, |list, cx| list.set_list_width(width, cx)).ok();
-                })
-                .flex()
-                .flex_col()
-                .bg(theme::list_bg())
-                .child(
-                    h_flex()
-                        .p_2()
-                        .pt(px(10.))
-                        .gap_1()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Input::new(&self.search).prefix(IconName::Search).cleanable(true)),
-                        )
-                        .child(self.new_chat_button(cx)),
+        let rail = rail::render(self, window, cx);
+        let frame = h_flex().h_full().child(rail);
+        let panel = match self.mode {
+            ListMode::Hidden => return frame.flex_none(),
+            ListMode::Fill => {
+                return frame.flex_1().min_w_0().child(self.panel(content, div().flex_1().min_w_0().h_full(), cx));
+            }
+            ListMode::Column => {
+                let list = cx.entity().downgrade();
+                let max = LIST_MAX.min(window.viewport_size().width / 2.).max(LIST_MIN);
+                ResizablePanel::new("chat-list-edge", self.list_width, LIST_MIN, max, LIST_WIDTH).on_resize(
+                    move |width, _, cx| {
+                        list.update(cx, |list, cx| list.set_list_width(width, cx)).ok();
+                    },
                 )
-                .child(content)
-                .children(super::update::banner(cx)),
-        )
+            }
+        };
+        frame.flex_none().child(self.panel(content, panel, cx))
+    }
+
+    /// The search box and the new chat button, as tall as the chat's header
+    /// beside it. Filling the window, as on a phone: the title in the middle,
+    /// and a button that opens the search box.
+    fn header(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let header = h_flex()
+            .h(px(super::layout::HEADER_HEIGHT))
+            .flex_none()
+            .px_2()
+            .gap_1()
+            .border_b_1()
+            .border_color(theme::divider());
+        let searching = self.search_open || !self.search.read(cx).value().is_empty();
+        if self.mode != ListMode::Fill || searching {
+            return header
+                // Filling the window, Escape also puts the title back.
+                .when(self.mode == ListMode::Fill, |this| {
+                    this.capture_action(cx.listener(|this, _: &gpui_component::input::Escape, window, cx| {
+                        cx.stop_propagation();
+                        this.search_open = false;
+                        this.search.update(cx, |search, cx| search.clean(window, cx));
+                        window.blur(cx);
+                        cx.notify();
+                    }))
+                })
+                .child(
+                    div().flex_1().min_w_0().child(Input::new(&self.search).prefix(IconName::Search).cleanable(true)),
+                )
+                .child(self.new_chat_button(cx));
+        }
+        header
+            .relative()
+            .justify_end()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_title()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Chats"),
+            )
+            .child(
+                Button::new("open-search")
+                    .ghost()
+                    .icon(Icon::new(IconName::Search))
+                    .tooltip("Search")
+                    .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx))),
+            )
+            .child(self.new_chat_button(cx))
+    }
+
+    /// The header, `content` (the list or search results) and the update
+    /// banner, in `panel`.
+    fn panel<P: gpui::ParentElement + gpui::Styled>(
+        &mut self,
+        content: gpui::AnyElement,
+        panel: P,
+        cx: &mut Context<Self>,
+    ) -> P {
+        panel
+            .flex()
+            .flex_col()
+            .bg(theme::list_bg())
+            .child(self.header(cx))
+            .child(content)
+            .children(super::update::banner(cx))
     }
 }
 
 fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui::App) -> gpui::Div {
     let muted = if selected { theme::on_selected() } else { theme::text_muted() };
-    let preview: SharedString = match &room.last_message {
-        Some(last) => match &last.sender_name {
-            Some(sender) if !room.is_direct => format!("{sender}: {}", last.text).into(),
-            None => format!("You: {}", last.text).into(),
-            _ => last.text.clone().into(),
-        },
-        None if room.is_invite => "Invitation".into(),
-        _ if room.is_knocked => "Request to join sent".into(),
-        None => "".into(),
+    let strong = if selected { theme::on_selected() } else { theme::text() };
+    // In a group the sender has a line of their own over one line of the
+    // message; elsewhere the message gets both lines.
+    let (sender, text): (Option<SharedString>, SharedString) = match &room.last_message {
+        Some(last) => {
+            let text = crate::format::one_line(&last.text);
+            match (&last.sender_name, room.is_direct) {
+                // A room event names whoever did it.
+                _ if last.is_notice => (None, text.into()),
+                (Some(sender), false) => (Some(sender.clone().into()), text.into()),
+                (None, false) => (Some("You".into()), text.into()),
+                (None, true) => (None, format!("You: {text}").into()),
+                (Some(_), true) => (None, text.into()),
+            }
+        }
+        None if room.is_invite => (None, "Invitation".into()),
+        _ if room.is_knocked => (None, "Request to join sent".into()),
+        None => (None, "".into()),
     };
     let time = room.last_message.as_ref().map(|last| format::list_time(last.timestamp));
     let badge = has_unread(room).then(|| {
@@ -1091,6 +1236,7 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
             (theme::accent(), theme::on_accent())
         };
         div()
+            .flex_none()
             .min_w(px(22.))
             .h(px(22.))
             .px_1p5()
@@ -1111,89 +1257,92 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
                 String::new()
             })
     });
-    let pin = (room.is_pinned && badge.is_none()).then(|| Icon::new(Lucide::Pin).size(px(16.)).text_color(muted));
-    let mute = room.is_muted.then(|| Icon::new(Lucide::BellOff).size(px(14.)).text_color(muted));
+    let pin =
+        (room.is_pinned && badge.is_none()).then(|| Icon::new(Lucide::Pin).flex_none().size(px(16.)).text_color(muted));
+    let mute = room.is_muted.then(|| Icon::new(Lucide::BellOff).flex_none().size(px(14.)).text_color(muted));
 
-    list_row(selected).child(avatar(room.id.as_str(), &room.name, room.avatar.as_ref(), px(54.), cx)).child(
+    let preview = v_flex().flex_1().min_w_0().self_start().text_small().line_height(px(PREVIEW_LINE));
+    let preview = match (draft, sender) {
+        (Some(draft), _) => preview.child(div().line_clamp(2).text_ellipsis().text_color(muted).child(
+            gpui::StyledText::new(format!("Draft: {}", crate::format::one_line(draft))).with_highlights([(
+                0.."Draft:".len(),
+                gpui::HighlightStyle {
+                    color: Some(if selected { theme::on_selected() } else { theme::danger() }),
+                    ..Default::default()
+                },
+            )]),
+        )),
+        (None, Some(sender)) => preview
+            .child(div().truncate().text_color(strong).child(sender))
+            .child(div().truncate().text_color(muted).child(text)),
+        (None, None) => preview.child(div().line_clamp(2).text_ellipsis().text_color(muted).child(text)),
+    };
+
+    list_row(
+        selected,
+        avatar(room.id.as_str(), &room.name, room.avatar.as_ref(), px(ROW_AVATAR), cx),
         v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap_0p5()
+            .size_full()
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap_1p5()
+                    .line_height(px(NAME_LINE))
                     .child(
                         div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(room.name.clone()),
                     )
                     .children(mute)
-                    .children(time.map(|t| div().text_caption().text_color(muted).child(t))),
+                    .children(time.map(|t| div().flex_none().text_caption().text_color(muted).child(t))),
             )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(match draft {
-                        Some(draft) => h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .text_small()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_color(if selected { theme::on_selected() } else { theme::danger() })
-                                    .child("Draft:"),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(muted)
-                                    .child(crate::format::one_line(draft)),
-                            ),
-                        None => h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().flex_1().min_w_0().truncate().text_small().text_color(muted).child(preview)),
-                    })
-                    .children(badge)
-                    .children(pin),
-            ),
+            // The badge, or the pin, sits at the bottom right.
+            .child(h_flex().flex_1().min_h_0().items_end().gap_2().child(preview).children(badge).children(pin)),
     )
 }
 
 /// Heads the space's rooms the user is not in, like an archive row.
 fn others_row(count: usize, collapsed: bool) -> gpui::Div {
-    list_row(false)
-        .child(
-            div()
-                .size(px(54.))
-                .flex_none()
-                .rounded_full()
-                .bg(theme::pill_bg())
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(theme::text_muted())
-                .child(Icon::new(Lucide::LayoutGrid).size(px(24.))),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_0p5()
-                .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child("Other rooms in this space"))
-                .child(div().truncate().text_small().text_color(theme::text_muted()).child(if count == 1 {
-                    "1 room you haven\u{2019}t joined".to_owned()
-                } else {
-                    format!("{count} rooms you haven\u{2019}t joined")
-                })),
-        )
-        .child(
-            Icon::new(if collapsed { Lucide::ChevronDown } else { Lucide::ChevronUp })
-                .size(px(18.))
-                .text_color(theme::text_muted()),
-        )
+    list_row(
+        false,
+        div()
+            .size(px(ROW_AVATAR))
+            .rounded_full()
+            .bg(theme::pill_bg())
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(theme::text_muted())
+            .child(Icon::new(Lucide::LayoutGrid).size(px(22.))),
+        h_flex()
+            .gap_2()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .line_height(px(NAME_LINE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Other rooms in this space"),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_small()
+                            .line_height(px(PREVIEW_LINE))
+                            .text_color(theme::text_muted())
+                            .child(if count == 1 {
+                                "1 room you haven\u{2019}t joined".to_owned()
+                            } else {
+                                format!("{count} rooms you haven\u{2019}t joined")
+                            }),
+                    ),
+            )
+            .child(
+                Icon::new(if collapsed { Lucide::ChevronDown } else { Lucide::ChevronUp })
+                    .size(px(18.))
+                    .text_color(theme::text_muted()),
+            ),
+    )
 }
 
 /// A room of the space the user is not in yet.
@@ -1203,27 +1352,42 @@ fn unjoined_row(child: &SpaceChild, selected: bool, cx: &mut gpui::App) -> gpui:
         Some(topic) => crate::format::one_line(topic),
         None => format!("{} members", child.members),
     };
-    list_row(selected).child(avatar(child.id.as_str(), &child.name, child.avatar.as_ref(), px(54.), cx)).child(
+    list_row(
+        selected,
+        avatar(child.id.as_str(), &child.name, child.avatar.as_ref(), px(ROW_AVATAR), cx),
         v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap_0p5()
-            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(child.name.clone()))
-            .child(div().truncate().text_small().text_color(muted).child(about)),
+            .child(
+                div().truncate().line_height(px(NAME_LINE)).font_weight(FontWeight::SEMIBOLD).child(child.name.clone()),
+            )
+            .child(div().truncate().text_small().line_height(px(PREVIEW_LINE)).text_color(muted).child(about)),
     )
 }
 
-fn list_row(selected: bool) -> gpui::Div {
+/// A row of the list: the avatar, then `text`, with a hairline under the
+/// text (not the avatar) parting it from the next row, as in Telegram.
+fn list_row(selected: bool, avatar: impl IntoElement, text: impl IntoElement) -> gpui::Div {
     h_flex()
         .w_full()
         .h(px(ROW_HEIGHT))
         .overflow_hidden()
-        .px_2()
-        .gap_3()
-        .rounded_lg()
+        .pl(px(ROW_INSET))
+        .gap(px(ROW_INSET))
         .cursor_pointer()
         .when(selected, |this| this.bg(theme::selected()).text_color(theme::on_selected()))
         .when(!selected, |this| this.hover(|this| this.bg(theme::hover())))
+        .child(div().flex_none().child(avatar))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .justify_center()
+                .py_2()
+                .pr(px(ROW_INSET))
+                .border_b_1()
+                .border_color(if selected { gpui::transparent_black() } else { theme::divider() })
+                .child(text),
+        )
 }
 
 /// Whether the row shows an unread badge.

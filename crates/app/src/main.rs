@@ -21,6 +21,7 @@ mod theme;
 mod update;
 mod video;
 mod views;
+mod window_place;
 
 use gpui::{App, AppContext as _, Bounds, Styled as _, TaskExt as _, WindowBounds, WindowOptions, px, size};
 
@@ -95,13 +96,15 @@ fn main() {
         })
         .detach();
 
-        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        // Narrow enough for one column beside the rail: the chat list, a
+        // chat or its info (views::layout).
+        let minimum = (480., 480.);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(window_place::initial(minimum, cx)),
             // Off macOS, AppView draws the title bar and the window buttons.
             titlebar: Some(gpui::TitlebarOptions { title: Some(APP_NAME.into()), ..TitleBar::title_bar_options() }),
             app_id: Some(APP_ID.to_owned()),
-            window_min_size: Some(size(px(720.), px(480.))),
+            window_min_size: Some(size(px(minimum.0), px(minimum.1))),
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {

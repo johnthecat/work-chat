@@ -5,12 +5,16 @@
 
 use std::time::Duration;
 
-use gpui::{Animation, AnimationElement, AnimationExt as _, ElementId, IntoElement, Styled, ease_out_quint, px};
+use gpui::{
+    Animation, AnimationElement, AnimationExt as _, ElementId, IntoElement, Pixels, Styled, ease_out_quint, px,
+};
 
 /// Appearing: menus, banners, messages, toasts.
 pub const QUICK: Duration = Duration::from_millis(160);
 /// Dialogs and side panels, a touch slower as they cover more.
 pub const SOFT: Duration = Duration::from_millis(200);
+/// A column pushed on or taken off a narrow window, as on a phone.
+pub const PUSH: Duration = Duration::from_millis(280);
 /// How far something rising travels.
 const RISE: f32 = 6.;
 /// How far a side panel slides.
@@ -47,6 +51,25 @@ pub fn rise_in<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, elem
 pub fn slide_in<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, element: E) -> AnimationElement<E> {
     element.with_animation(id, eased(SOFT), |element, delta| {
         element.relative().left(px(SLIDE * (1. - delta))).opacity(delta)
+    })
+}
+
+/// Slide across `width`, in to `left`, or (`out`) out past the right
+/// edge: a column pushed on or taken off, over the one under it. It starts
+/// `from` that share of the width away from `left`: 1 is the right edge, 0
+/// its place. Only for absolutely placed elements.
+pub fn slide_across<E: IntoElement + Styled + 'static>(
+    id: impl Into<ElementId>,
+    element: E,
+    left: Pixels,
+    width: Pixels,
+    from: f32,
+    out: bool,
+) -> AnimationElement<E> {
+    let to = if out { 1. } else { 0. };
+    element.with_animation(id, eased(PUSH), move |element, delta| {
+        let away = from + (to - from) * delta;
+        element.left(left + width * away)
     })
 }
 

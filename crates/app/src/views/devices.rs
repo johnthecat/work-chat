@@ -273,9 +273,10 @@ impl Render for DevicesDialog {
         Modal::new("devices", modal::emit(cx, || DevicesEvent::Close))
             .title("Devices")
             .width(px(520.))
-            .max_height(px(620.))
+            .height(px(620.))
             .child(
                 div()
+                    .flex_none()
                     .text_small()
                     .text_color(theme::text_muted())
                     .child("Everywhere your account is signed in. Sign out any session you don\u{2019}t recognise."),
@@ -283,6 +284,7 @@ impl Render for DevicesDialog {
             .when(unverified > 0, |this| {
                 this.child(
                     h_flex()
+                        .flex_none()
                         .gap_2()
                         .text_small()
                         .text_color(theme::danger())
@@ -294,14 +296,14 @@ impl Render for DevicesDialog {
                         }),
                 )
             })
-            .children(step)
+            .children(step.map(|step| div().flex_none().child(step)))
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_small().text_color(theme::danger()).child(error))
+                this.child(div().flex_none().text_small().text_color(theme::danger()).child(error))
             })
             .child(
                 v_flex()
                     .id("devices-list")
-                    .flex_1()
+                    .flex_auto()
                     .min_h(px(120.))
                     .overflow_y_scroll()
                     .when(self.loading && self.devices.is_none(), |this| {
@@ -310,7 +312,7 @@ impl Render for DevicesDialog {
                     .children(rows),
             )
             .child(
-                h_flex().justify_end().child(
+                h_flex().flex_none().justify_end().child(
                     Button::new("devices-close")
                         .ghost()
                         .label("Close")

@@ -46,14 +46,18 @@ const GROUP_GAP_MS: u64 = 5 * 60 * 1000;
 /// Reactions offered in the message menu.
 const QUICK_REACTIONS: [&str; 8] = ["👍", "❤️", "😂", "😮", "😢", "🎉", "🙏", "👀"];
 
-// Rows space themselves with padding on top: a little within one sender's
-// group, more between groups, most around dates.
-/// Above the first message of a group.
+// Rows carry no space of their own: [`gap_above`] puts it between them,
+// from what is on either side, so that whatever sits between two rows has
+// as much room above as below. A little within one sender's group, more
+// between groups, most around dates.
+/// Between groups, and around room changes and the unread line.
 const GROUP_GAP: f32 = 10.;
-/// Above each further message of a group.
+/// Between the messages of one group.
 const IN_GROUP_GAP: f32 = 2.;
-/// Above and below a room change, so that several in a row sit close.
-const NOTICE_GAP: f32 = 2.;
+/// Between room changes in a row, so that several sit close.
+const NOTICE_GAP: f32 = 4.;
+/// Around a date or the start of the conversation.
+const DATE_GAP: f32 = 14.;
 /// Messages younger than this rise into place when shown.
 const JUST_ARRIVED_MS: u64 = 2000;
 /// Under the newest row, above the composer.
@@ -66,17 +70,69 @@ pub fn render_row(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let mut content = row_content(context, ix, view, window, cx);
-    // Room changes sit close to each other, but not to the message above.
-    let is_notice = |i: usize| context.items.get(i).and_then(TimelineEntry::as_event).is_some_and(|e| e.is_service());
-    let is_message = |i: usize| context.items.get(i).and_then(TimelineEntry::as_event).is_some_and(|e| !e.is_service());
-    if is_notice(ix) && ix.checked_sub(1).is_some_and(is_message) {
-        content = div().pt(px(GROUP_GAP - NOTICE_GAP)).child(content).into_any_element();
+    let content = row_content(context, ix, view, window, cx);
+    let gap = row_kind(context, ix).map_or(0., |kind| {
+        let above = (0..ix).rev().find_map(|i| row_kind(context, i));
+        gap_between(above, kind)
+    });
+    div()
+        .pt(px(gap))
+        .when(ix + 1 == context.items.len(), |this| this.pb(px(BOTTOM_GAP)))
+        .child(content)
+        .into_any_element()
+}
+
+/// What a row is, for the space around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowKind {
+    /// A message; `first` of its sender's group.
+    Message { first: bool },
+    /// A room change, or a folded run of them.
+    Notice,
+    /// A date, or the start of the conversation.
+    Date,
+    /// The line over the unread messages.
+    Unread,
+}
+
+/// What row `ix` shows as, or nothing when it takes no space: a room
+/// change folded into the run above it, or the unread line with nothing
+/// but room changes below it.
+fn row_kind(context: &RowContext, ix: usize) -> Option<RowKind> {
+    let items = &context.items;
+    match items.get(ix)? {
+        TimelineEntry::DateDivider { .. } | TimelineEntry::TimelineStart => Some(RowKind::Date),
+        TimelineEntry::ReadMarker => items
+            .iter()
+            .skip(ix + 1)
+            .any(|item| item.as_event().is_some_and(|event| !event.is_service()))
+            .then_some(RowKind::Unread),
+        TimelineEntry::Event(event) if event.is_service() => match context.notice_runs.get(ix).copied().flatten() {
+            Some(run) if run.len > 1 && ix != run.start => {
+                let first = items.get(run.start).and_then(TimelineEntry::as_event)?;
+                context.expanded_notices.contains(&first.key).then_some(RowKind::Notice)
+            }
+            _ => Some(RowKind::Notice),
+        },
+        TimelineEntry::Event(event) => {
+            let prev = ix.checked_sub(1).and_then(|i| items.get(i)).and_then(TimelineEntry::as_event);
+            Some(RowKind::Message { first: !same_group(prev, event) })
+        }
     }
-    if ix + 1 == context.items.len() {
-        return div().pb(px(BOTTOM_GAP)).child(content).into_any_element();
+}
+
+/// The space above a row of `kind` with `above` the row shown over it. A
+/// space depends on both of its sides alike, so anything between two rows
+/// has as much room above it as below.
+fn gap_between(above: Option<RowKind>, kind: RowKind) -> f32 {
+    use RowKind::*;
+    match (above, kind) {
+        (Some(Date), _) | (_, Date) => DATE_GAP,
+        (Some(Unread), _) | (_, Unread) => GROUP_GAP,
+        (Some(Notice), Notice) => NOTICE_GAP,
+        (_, Message { first: false }) => IN_GROUP_GAP,
+        _ => GROUP_GAP,
     }
-    content
 }
 
 fn row_content(
@@ -100,7 +156,6 @@ fn row_content(
             div().into_any_element()
         }
         TimelineEntry::ReadMarker => h_flex()
-            .my_2()
             .py_1()
             .justify_center()
             .bg(theme::pill_bg())
@@ -212,7 +267,7 @@ fn notice_in_run(
     if expanded {
         return v_flex()
             .child(
-                h_flex().w_full().justify_center().py(px(NOTICE_GAP)).child(
+                h_flex().w_full().justify_center().pb(px(NOTICE_GAP)).child(
                     h_flex()
                         .id(id)
                         .gap_1()
@@ -233,20 +288,18 @@ fn notice_in_run(
     h_flex()
         .w_full()
         .justify_center()
-        .py(px(NOTICE_GAP))
         .child(
             h_flex()
                 .id(id)
                 .max_w(relative(0.8))
                 .gap_2()
                 .px_3()
-                .py(px(3.))
+                .py(px(2.))
                 .rounded_xl()
-                .bg(theme::pill_bg())
                 .cursor_pointer()
                 .hover(|this| this.bg(theme::hover()))
                 .text_small()
-                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme::text_muted())
                 .on_click(toggle)
                 .child(div().min_w_0().truncate().child(text.to_owned()))
                 .child(div().flex_none().text_color(theme::link()).child(format!("+{} more", run.len - 1)))
@@ -255,23 +308,30 @@ fn notice_in_run(
         .into_any_element()
 }
 
-/// A room change, e.g. "Alice changed the topic": a compact centred line,
-/// so that several in a row stay readable.
+/// A room change, e.g. "Alice changed the topic": a quiet centred line in
+/// the secondary colour, without a pill, so it stays out of the way of the
+/// conversation.
 fn notice(text: String) -> impl IntoElement {
-    centred_pill(text, false)
-}
-
-/// A date or the start of the conversation: like a notice, with more air.
-fn pill(text: String) -> impl IntoElement {
-    centred_pill(text, true)
-}
-
-fn centred_pill(text: String, roomy: bool) -> impl IntoElement {
-    h_flex().w_full().justify_center().py(if roomy { px(GROUP_GAP) } else { px(NOTICE_GAP) }).child(
+    h_flex().w_full().justify_center().child(
         div()
             .max_w(relative(0.8))
             .px_3()
-            .py(if roomy { px(4.) } else { px(2.) })
+            .py(px(2.))
+            .text_small()
+            .text_center()
+            .text_color(theme::text_muted())
+            .child(text),
+    )
+}
+
+/// A date or the start of the conversation: a pill, which a sticky date
+/// also is, so it reads over the messages scrolling under it.
+fn pill(text: String) -> impl IntoElement {
+    h_flex().w_full().justify_center().child(
+        div()
+            .max_w(relative(0.8))
+            .px_3()
+            .py(px(4.))
             .rounded_xl()
             .bg(theme::pill_bg())
             .text_small()
@@ -395,10 +455,12 @@ fn bubble_row(
     let row = h_flex()
         .w_full()
         .px_4()
-        .pt(if first { px(GROUP_GAP) } else { px(IN_GROUP_GAP) })
         .items_end()
         .gap_2()
         .when(own, |this| this.justify_end())
+        // One's own messages keep clear of the others' avatars, so all
+        // bubbles start no further left than the others' do.
+        .when(own && !is_direct, |this| this.pl(px(16. + AVATAR + 8.)))
         .children(avatar_slot)
         .child(bubble);
     let row = if highlighted {
@@ -924,7 +986,7 @@ fn thread_reply(
                                 .child(event.sender_name.clone()),
                         )
                         .child(div().text_caption().text_color(muted).child(format::time(event.timestamp)))
-                        .children(shield_label(event).map(|label| div().text_caption().child(label)))
+                        .children(shield_label(event).map(|label| div().text_caption().flex().child(label)))
                         .when(event.edited, |this| this.child(div().text_caption().text_color(muted).child("edited")))
                         .when(event.is_own && event.send_state != SendState::Sent, |this| {
                             this.child(div().text_caption().text_color(muted).child(match event.send_state {
@@ -1023,6 +1085,10 @@ fn meta_width(event: &EventEntry, seen: bool, cx: &App) -> Pixels {
         parts += 1;
         width += text_width(text);
     }
+    if event.shield.is_some_and(|shield| !shield.red) {
+        parts += 1;
+        width += px(META_ICON);
+    }
     if send_icon(event, seen).is_some() {
         parts += 1;
         width += px(META_ICON);
@@ -1030,21 +1096,26 @@ fn meta_width(event: &EventEntry, seen: bool, cx: &App) -> Pixels {
     width + px(META_GAP) * (parts - 1) as f32 + px(META_SPACE)
 }
 
+/// The words of a red trust warning; a grey one is only an icon.
 fn shield_text(event: &EventEntry) -> Option<String> {
-    event.shield.map(|shield| format!("\u{26a0} {}", shield.reason))
+    event.shield.filter(|shield| shield.red).map(|shield| format!("\u{26a0} {}", shield.reason))
 }
 
-/// "⚠ Not encrypted" and the like, for messages that can't be fully trusted.
+/// Why a message can't be fully trusted: a real problem in red words
+/// ("⚠ Not encrypted"), a mild one, common and mostly harmless, as a grey
+/// shield. Either explains itself on hover.
 fn shield_label(event: &EventEntry) -> Option<impl IntoElement + use<>> {
     let shield = event.shield?;
-    let color = if shield.red {
-        theme::danger()
-    } else if event.is_own {
-        theme::text_muted_out()
+    let tooltip = format!("{}. {}", shield.reason, shield.detail);
+    let label = div()
+        .id(SharedString::from(format!("shield-{}", event.key)))
+        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx));
+    Some(if shield.red {
+        label.text_color(theme::danger()).child(shield_text(event)?)
     } else {
-        theme::text_muted()
-    };
-    Some(div().text_color(color).child(shield_text(event)?))
+        let color = if event.is_own { theme::text_muted_out() } else { theme::text_muted() };
+        label.flex().child(Icon::new(Lucide::ShieldQuestionMark).size(px(META_ICON)).text_color(color))
+    })
 }
 
 /// What the message holds. Given `meta_room`, text ends with that much
@@ -1068,7 +1139,8 @@ fn body(target: &Target, view: WeakEntity<ChatView>, meta_room: Option<Pixels>, 
             .flatten()
             .and_then(|url| link_preview_card(&event.key, url, view.clone(), cx));
             let room = meta_room.filter(|_| card.is_none());
-            let text = text(target, kind, body, html.as_deref(), marks.as_deref(), revealed, room, view);
+            let spaces = room.map(|width| meta_room_spaces(width, cx));
+            let text = text(target, kind, body, html.as_deref(), marks.as_deref(), revealed, spaces, view);
             return match card {
                 Some(card) => (v_flex().gap_1p5().child(text).child(card).into_any_element(), false),
                 None => (text, room.is_some()),
@@ -1344,7 +1416,7 @@ fn text(
     html: Option<&str>,
     marks: Option<&[String]>,
     revealed: bool,
-    meta_room: Option<Pixels>,
+    meta_room: Option<usize>,
     chat: WeakEntity<ChatView>,
 ) -> AnyElement {
     let key = target.event.key.as_str();
@@ -1362,7 +1434,7 @@ fn text(
         None => html,
     };
     let html = match meta_room {
-        Some(width) => with_meta_room(&html, width),
+        Some(spaces) => with_meta_room(&html, spaces),
         None => html,
     };
     let view = TextView::html(id, html);
@@ -1371,13 +1443,7 @@ fn text(
         .selectable(true)
         // Never fetch images embedded in message HTML: they can be remote
         // URLs used to track who read a message.
-        .image_source(|uri| {
-            if uri.as_ref() == META_ROOM_SRC {
-                ImageSource::Image(META_ROOM_IMAGE.clone())
-            } else {
-                ImageSource::Image(Arc::new(Image::empty()))
-            }
-        })
+        .image_source(|_| ImageSource::Image(Arc::new(Image::empty())))
         .on_link_click(move |url, click, window, cx| {
             // A right click or a long press opens the message's menu, with
             // the link's items; a spoiler's cover is no link to offer.
@@ -1406,30 +1472,35 @@ fn text(
     }
 }
 
-/// The room a message's text leaves at its end for the time: a clear image
-/// as wide as the time, so the time fits in the last line when that has
-/// room, and the text wraps to give it a line of its own when not.
-const META_ROOM_SRC: &str = "work-chat-meta:";
-/// One transparent pixel, as PNG. Message HTML may name it too, which only
-/// draws a clear box: no image a message names is fetched.
-static META_ROOM_IMAGE: std::sync::LazyLock<Arc<Image>> = std::sync::LazyLock::new(|| {
-    const PNG: [u8; 68] = [
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
-        0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
-        0x0b, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x00, 0x02, 0x00, 0x00, 0x05, 0x00, 0x01, 0x7a, 0x5e,
-        0xab, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-    ];
-    Arc::new(Image::from_bytes(gpui::ImageFormat::Png, PNG.to_vec()))
-});
+/// How many no-break spaces a message's text ends with to leave room for
+/// the time, `width` wide: the time fits in the last line when that has
+/// room, and the room wraps to a line of its own, under the time, when not.
+///
+/// Spaces rather than a clear image: gpui-base draws an inline image far
+/// larger than it lays it out, smearing whatever its texture sits beside
+/// across the bubble.
+fn meta_room_spaces(width: Pixels, cx: &App) -> usize {
+    use gpui_component::ActiveTheme as _;
+    let text_system = cx.text_system();
+    let font = text_system.resolve_font(&gpui::font(cx.theme().font_family.clone()));
+    let space = text_system
+        .advance(font, theme::font::BODY, NO_BREAK_SPACE)
+        .map(|advance| advance.width)
+        .ok()
+        .filter(|space| *space > px(0.))
+        .unwrap_or(px(4.));
+    (width / space).ceil() as usize
+}
 
-/// The text with [`META_ROOM_SRC`] at the end of its last line: inside the
-/// blocks it closes (the last paragraph or list item), after the inline
-/// elements. A code block or table holds no images, so after one the room
-/// takes a line below it.
-fn with_meta_room(html: &str, width: Pixels) -> String {
-    // In a span: an image straight in the document is a block of its own.
-    let room =
-        format!(r#"<span><img src="{META_ROOM_SRC}" width="{}" height="1" alt=""></span>"#, f32::from(width).ceil());
+const NO_BREAK_SPACE: char = '\u{a0}';
+
+/// The text with `spaces` no-break spaces at the end of its last line:
+/// inside the blocks it closes (the last paragraph or list item), after the
+/// inline elements, behind a plain space that lets them wrap as one. After
+/// a code block or table they take a line of their own below it.
+fn with_meta_room(html: &str, spaces: usize) -> String {
+    let spaces = NO_BREAK_SPACE.to_string().repeat(spaces);
+    let room = format!(" {spaces}");
     let html = html.trim_end();
     // The closing tags the text ends with, last first.
     let mut closings = Vec::new();
@@ -1444,7 +1515,7 @@ fn with_meta_room(html: &str, width: Pixels) -> String {
     }
     const BLOCKS: [&str; 13] = ["p", "li", "ul", "ol", "blockquote", "div", "h1", "h2", "h3", "h4", "h5", "h6", "body"];
     if closings.iter().any(|(_, name)| name == "pre" || name == "table") {
-        return format!("{html}{room}");
+        return format!("{html}<p>{spaces}</p>");
     }
     // Before the first block closing: inside the innermost block, after
     // the inline elements that end there.
@@ -2133,10 +2204,24 @@ fn undecryptable_text(reason: Undecryptable) -> &'static str {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn whatever_sits_between_two_rows_has_as_much_room_above_as_below() {
+        use super::RowKind::{self, *};
+        let gap = super::gap_between;
+        let message = Message { first: true };
+        let between = |middle: RowKind| (gap(Some(message), middle), gap(Some(middle), message));
+        for middle in [Date, Unread, Notice] {
+            let (above, below) = between(middle);
+            assert_eq!(above, below, "{middle:?}");
+        }
+        assert!(gap(Some(Date), message) > gap(Some(Notice), message));
+        assert!(gap(Some(Notice), Notice) < gap(Some(message), Notice));
+        assert!(gap(Some(message), Message { first: false }) < gap(Some(message), message));
+    }
+
+    #[test]
     fn the_time_room_ends_the_last_line() {
         let room = |html: &str| {
-            super::with_meta_room(html, gpui::px(40.3))
-                .replace(r#"<span><img src="work-chat-meta:" width="41" height="1" alt=""></span>"#, "[]")
+            super::with_meta_room(html, 3).replace(" \u{a0}\u{a0}\u{a0}", "[]").replace("\u{a0}\u{a0}\u{a0}", "{}")
         };
         assert_eq!(room("hello <a href=\"x\">there</a>"), "hello <a href=\"x\">there</a>[]");
         assert_eq!(room("one<br>two "), "one<br>two[]");
@@ -2144,8 +2229,8 @@ mod tests {
         assert_eq!(room("<p>use <code>x</code></p>"), "<p>use <code>x</code>[]</p>");
         assert_eq!(room("<ul><li>a</li><li>b</li></ul>\n"), "<ul><li>a</li><li>b[]</li></ul>");
         assert_eq!(room("<blockquote><p>q</p></blockquote>"), "<blockquote><p>q[]</p></blockquote>");
-        // Code blocks and tables hold no images: the time gets a line below.
-        assert_eq!(room("<pre><code>x</code></pre>"), "<pre><code>x</code></pre>[]");
+        // After a code block or table, the time gets a line below.
+        assert_eq!(room("<pre><code>x</code></pre>"), "<pre><code>x</code></pre><p>{}</p>");
     }
 
     #[test]

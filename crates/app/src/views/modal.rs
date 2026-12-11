@@ -68,6 +68,7 @@ pub struct Modal {
     header: Vec<AnyElement>,
     focus: Option<FocusHandle>,
     width: Pixels,
+    height: Option<DefiniteLength>,
     max_height: Option<DefiniteLength>,
     scroll: bool,
     bare: bool,
@@ -91,6 +92,7 @@ impl Modal {
             header: Vec::new(),
             focus: None,
             width: px(440.),
+            height: None,
             max_height: None,
             scroll: false,
             bare: false,
@@ -129,6 +131,21 @@ impl Modal {
 
     pub fn width(mut self, width: Pixels) -> Self {
         self.width = width;
+        self
+    }
+
+    /// A fixed height (never more than the window allows), for a dialog
+    /// around a scrolling list: the list takes what the rest leaves, and
+    /// the dialog keeps its size while the list fills or empties. Its
+    /// other children should be `flex_none`, so that a long list never
+    /// squeezes them.
+    ///
+    /// A card sized by its content cannot hold such a list: the layout
+    /// engine measures an empty scrolling list as nothing, ignoring its
+    /// least height, so the card comes out too short and what follows
+    /// the list is drawn below it.
+    pub fn height(mut self, height: impl Into<DefiniteLength>) -> Self {
+        self.height = Some(height.into());
         self
     }
 
@@ -256,7 +273,10 @@ impl Modal {
             )
             .children(self.header)
             .child(close_button);
-        let mut body = v_flex().id(part(&self.id, "body")).flex_1().min_h_0();
+        // As tall as what it holds, shrinking (and scrolling, if it may)
+        // only when the card reaches its greatest height. `flex_1` would
+        // size it from nothing, and its content would spill out of the card.
+        let mut body = v_flex().id(part(&self.id, "body")).flex_auto().min_h_0();
         if self.scroll {
             body = body.overflow_y_scroll();
         }
@@ -265,6 +285,7 @@ impl Modal {
             .id(part(&self.id, "card"))
             .w(self.width)
             .max_w(gpui::relative(0.9))
+            .when_some(self.height, |card, height| card.h(height))
             .max_h(self.max_height.unwrap_or(gpui::relative(0.9)))
             .map(theme::card)
             // Presses on the card stay on it, away from the dimmed area.

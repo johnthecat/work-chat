@@ -11,7 +11,7 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 
 use anyhow::{Context as _, Result, bail};
 use matrix_sdk::{
-    ruma::RoomId,
+    ruma::{RoomId, api::client::rtc::RtcTransport},
     widget::{
         Capabilities, CapabilitiesProvider, ClientProperties, EncryptionSystem, Intent, VirtualElementCallWidgetConfig,
         VirtualElementCallWidgetProperties, WidgetDriver, WidgetDriverHandle, WidgetSettings,
@@ -140,7 +140,31 @@ impl CapabilitiesProvider for TrustedCallApp {
     }
 }
 
+/// Whether Element Call can use `transport`: a LiveKit server, of either
+/// type, with somewhere to connect to. It takes nothing else.
+#[allow(deprecated)] // `LegacyLiveKit`: older homeservers still send it.
+fn is_call_server(transport: &RtcTransport) -> bool {
+    match transport {
+        RtcTransport::LiveKit(_) => true,
+        RtcTransport::LegacyLiveKit(legacy) => legacy.url.is_some() || legacy.service_url.is_some(),
+        _ => false,
+    }
+}
+
 impl Session {
+    /// Whether calls can work: Element Call needs a call server, and gets
+    /// it only from the homeserver, asked the same way (its `rtc/transports`,
+    /// else its well-known). `None` when the homeserver couldn't be asked.
+    pub async fn calls_available(&self) -> Option<bool> {
+        match self.client().discover_rtc_transports().await {
+            Ok(transports) => Some(transports.unwrap_or_default().iter().any(is_call_server)),
+            Err(error) => {
+                tracing::warn!("couldn\u{2019}t ask the homeserver for a call server: {error}");
+                None
+            }
+        }
+    }
+
     /// Connect Element Call (served at `app_url`) to a room's call.
     pub async fn call_widget(
         &self,
@@ -206,6 +230,21 @@ mod tests {
     #[test]
     fn checks_the_pinned_hash() {
         assert!(!verify(b"not the call app"));
+    }
+
+    #[test]
+    fn only_a_livekit_server_makes_calls_work() {
+        let parse = |json: serde_json::Value| serde_json::from_value::<RtcTransport>(json).unwrap();
+        assert!(is_call_server(&parse(serde_json::json!({
+            "type": "m.livekit",
+            "url": "wss://calls.example.org",
+        }))));
+        assert!(is_call_server(&parse(serde_json::json!({
+            "type": "livekit",
+            "livekit_service_url": "https://calls.example.org",
+        }))));
+        assert!(!is_call_server(&parse(serde_json::json!({ "type": "livekit" }))));
+        assert!(!is_call_server(&parse(serde_json::json!({ "type": "some.other.sfu", "url": "wss://x" }))));
     }
 }
 

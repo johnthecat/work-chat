@@ -84,6 +84,8 @@ pub enum ChatEvent {
     Call(work_chat_core::call::CallIntent),
     /// Report this message to the server's admins.
     Report(OwnedEventId),
+    /// Back to the chat list, which the window has no room for beside the chat.
+    Back,
 }
 
 /// The open menu of a message (`ChatView::show_message_menu`).
@@ -220,7 +222,7 @@ pub fn swipe_id(target: &Target) -> String {
 }
 
 /// A light tap from the trackpad as a swipe crosses the reply distance.
-fn swipe_tick() {
+pub fn swipe_tick() {
     #[cfg(target_os = "macos")]
     {
         use objc2_app_kit::{
@@ -345,6 +347,11 @@ pub struct ChatView {
     expanded_notices: HashSet<String>,
     /// The menu of a message, open where it was right-clicked.
     message_menu: Option<MessageMenu>,
+    /// The header has a back button: the chat list doesn't fit beside it.
+    back: bool,
+    /// Whether the homeserver offers a call server; without one the call
+    /// button would only lead to a call that can't connect.
+    calls: bool,
     /// A press closed the message menu: until its release the timeline
     /// takes no clicks, so the release doesn't open a link under the menu.
     menu_press: bool,
@@ -418,43 +425,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&live_shares, |_, _, cx| cx.notify()).detach();
-        let presence_task = room.is_direct.then(|| {
-            let (session, room_id) = (session.clone(), room.id.clone());
-            cx.spawn(async move |this, cx| {
-                // Asked now and then while the chat is open; dropped with it.
-                let mut partner = None;
-                loop {
-                    let (session, room_id, known) = (session.clone(), room_id.clone(), partner.clone());
-                    let lookup = cx.update(|cx| {
-                        runtime::spawn(cx, async move {
-                            let partner = match known {
-                                Some(user) => Some(user),
-                                None => session.direct_partner(&room_id).await,
-                            };
-                            let presence = match &partner {
-                                Some(user) => session.presence(user).await,
-                                None => None,
-                            };
-                            (partner, presence)
-                        })
-                    });
-                    let Ok((found, presence)) = lookup.await else { break };
-                    partner = found;
-                    if this
-                        .update(cx, |this, cx| {
-                            if this.presence != presence {
-                                this.presence = presence;
-                                cx.notify();
-                            }
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                    cx.background_executor().timer(Duration::from_secs(60)).await;
-                }
-            })
-        });
+        let presence_task = room.is_direct.then(|| Self::watch_presence(session.clone(), room.id.clone(), cx));
         cx.observe(&crate::playback::Playback::global(cx), |_, _, cx| cx.notify()).detach();
         cx.observe(&crate::link_previews::LinkPreviews::global(cx), |_, _, cx| cx.notify()).detach();
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
@@ -640,6 +611,8 @@ impl ChatView {
             swipe_count: 0,
             expanded_notices: HashSet::new(),
             message_menu: None,
+            back: false,
+            calls: false,
             menu_press: false,
             composer,
             composer_empty: true,
@@ -2210,6 +2183,73 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Whether the other person of a direct chat is around, asked now and
+    /// then while the chat is open; stops with it.
+    fn watch_presence(session: Session, room_id: OwnedRoomId, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            // Asked now and then while the chat is open; dropped with it.
+            let mut partner = None;
+            loop {
+                let (session, room_id, known) = (session.clone(), room_id.clone(), partner.clone());
+                let lookup = cx.update(|cx| {
+                    runtime::spawn(cx, async move {
+                        let partner = match known {
+                            Some(user) => Some(user),
+                            None => session.direct_partner(&room_id).await,
+                        };
+                        let presence = match &partner {
+                            Some(user) => session.presence(user).await,
+                            None => None,
+                        };
+                        (partner, presence)
+                    })
+                });
+                let Ok((found, presence)) = lookup.await else { break };
+                partner = found;
+                if this
+                    .update(cx, |this, cx| {
+                        if this.presence != presence {
+                            this.presence = presence;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_secs(60)).await;
+            }
+        })
+    }
+
+    /// The chat's latest details from the chat list. A chat just created
+    /// gets its name and photo only once the server has told about the
+    /// people in it, and a direct chat may be marked as one only then.
+    pub fn set_room(&mut self, room: RoomEntry, cx: &mut Context<Self>) {
+        if room == self.room {
+            return;
+        }
+        if room.is_direct && self._presence_task.is_none() {
+            self._presence_task = Some(Self::watch_presence(self.session.clone(), room.id.clone(), cx));
+        }
+        self.room = room;
+        cx.notify();
+    }
+
+    pub fn set_calls(&mut self, calls: bool, cx: &mut Context<Self>) {
+        if self.calls != calls {
+            self.calls = calls;
+            cx.notify();
+        }
+    }
+
+    pub fn set_back(&mut self, back: bool, cx: &mut Context<Self>) {
+        if self.back != back {
+            self.back = back;
+            cx.notify();
+        }
+    }
+
     pub fn close_message_menu(&mut self, cx: &mut Context<Self>) {
         if self.message_menu.take().is_some() {
             cx.notify();
@@ -2464,8 +2504,8 @@ impl ChatView {
             let played = if seconds > 0.0 { (position / seconds).clamp(0.0, 1.0) } else { 0.0 };
             return Some(
                 h_flex()
+                    .min_h(px(super::layout::HEADER_HEIGHT))
                     .px_4()
-                    .py_3()
                     .gap_3()
                     .child(discard)
                     .child(
@@ -2498,8 +2538,8 @@ impl ChatView {
         let at_limit = seconds >= crate::audio::MAX_SECONDS as f64 - 0.5;
         Some(
             h_flex()
+                .min_h(px(super::layout::HEADER_HEIGHT))
                 .px_4()
-                .py_3()
                 .gap_3()
                 .child(discard)
                 .child(motion::pulse("recording-dot", div().size(px(10.)).rounded_full().bg(theme::danger())))
@@ -3143,7 +3183,7 @@ impl ChatView {
         };
         h_flex()
             .id("chat-header")
-            .h(px(56.))
+            .h(px(super::layout::HEADER_HEIGHT))
             .flex_none()
             .px_4()
             .gap_3()
@@ -3151,6 +3191,16 @@ impl ChatView {
             .border_b_1()
             .border_color(theme::divider())
             .cursor_pointer()
+            .when(self.back, |this| {
+                this.pl_2().child(
+                    Button::new("chat-back").ghost().icon(Icon::new(Lucide::ChevronLeft)).tooltip("Back").on_click(
+                        cx.listener(|_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(ChatEvent::Back);
+                        }),
+                    ),
+                )
+            })
             .child(avatar(self.room.id.as_str(), &self.room.name, self.room.avatar.as_ref(), px(40.), cx))
             .child(
                 v_flex()
@@ -3189,7 +3239,7 @@ impl ChatView {
                     }),
             )
             .child(div().flex_1())
-            .when(!self.room.is_space, |this| {
+            .when(self.calls && !self.room.is_space, |this| {
                 this.child(Button::new("start-call").ghost().icon(Icon::new(Lucide::Phone)).tooltip("Call").on_click(
                     cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -3421,8 +3471,12 @@ impl Render for ChatView {
                     .when(self.session.successor(&self.room.id).is_none() && self.recording.is_none(), |this| {
                         this.child(
                             h_flex()
-                                .px_2()
-                                .py_1()
+                                .min_h(px(super::layout::HEADER_HEIGHT))
+                                .pl_2()
+                                // The 32 px button at the end sits as far from
+                                // the right edge as from the top and bottom.
+                                .pr_3()
+                                .py_2()
                                 .gap_1()
                                 .when(!editing, |this| {
                                     let view = cx.entity().downgrade();

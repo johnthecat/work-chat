@@ -51,6 +51,7 @@ mod chat_list;
 mod devices;
 mod edit_dialog;
 mod forward;
+mod layout;
 mod leave_space;
 mod live_share;
 mod login;
@@ -72,9 +73,11 @@ mod update;
 mod verification;
 mod viewer;
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui::{
-    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
-    Window, div, prelude::FluentBuilder as _,
+    AppContext as _, Context, DispatchPhase, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Point, Render, Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_component::{TitleBar, spinner::Spinner};
 use work_chat_core::Session;
@@ -182,6 +185,9 @@ pub struct AppView {
     focus: gpui::FocusHandle,
     /// "Check for Updates…", over whichever screen is showing.
     update_dialog: Option<Entity<update::UpdateDialog>>,
+    /// Where the window was when the mouse was last pressed (`drag_guard`).
+    pressed_at: Rc<Cell<Option<Point<Pixels>>>>,
+    _save_place: gpui::Subscription,
 }
 
 enum Screen {
@@ -208,7 +214,13 @@ impl AppView {
             .ok();
         })
         .detach();
-        Self { screen: Screen::Restoring, focus: cx.focus_handle(), update_dialog: None }
+        Self {
+            screen: Screen::Restoring,
+            focus: cx.focus_handle(),
+            update_dialog: None,
+            pressed_at: Rc::default(),
+            _save_place: crate::window_place::watch(window, cx),
+        }
     }
 
     fn show_login(&mut self, notice: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -263,6 +275,7 @@ impl Render for AppView {
         };
         gpui_component::v_flex()
             .size_full()
+            .child(drag_guard(self.pressed_at.clone()))
             .bg(theme::chat_bg())
             .text_color(theme::text())
             .track_focus(&self.focus)
@@ -315,6 +328,34 @@ impl Render for AppView {
             )))
             .children(self.update_dialog.clone())
     }
+}
+
+/// Keeps dragging the window from clicking. The window's top strip moves it
+/// (on macOS, where the window buttons sit over the content), and the window
+/// moves with the pointer: the release lands on what the press did, such as
+/// a back button, and would click it. A release after the window moved goes
+/// nowhere. Painted first, so its listeners go before everything else's.
+fn drag_guard(pressed_at: Rc<Cell<Option<Point<Pixels>>>>) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let pressed = pressed_at.clone();
+            window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, window, _| {
+                if phase == DispatchPhase::Capture {
+                    pressed.set(Some(window.bounds().origin));
+                }
+            });
+            window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && pressed_at.take().is_some_and(|origin| origin != window.bounds().origin)
+                {
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 #[cfg(test)]

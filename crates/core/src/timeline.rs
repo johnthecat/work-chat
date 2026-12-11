@@ -102,6 +102,8 @@ pub struct Shield {
     /// changed). Grey: only unconfirmed.
     pub red: bool,
     pub reason: &'static str,
+    /// What it means, in a sentence or two, for a tooltip.
+    pub detail: &'static str,
 }
 
 fn shield(event: &EventTimelineItem) -> Option<Shield> {
@@ -111,16 +113,28 @@ fn shield(event: &EventTimelineItem) -> Option<Shield> {
         State::Grey { code } => (false, code),
         State::None => return None,
     };
-    let reason = match code {
-        Code::SentInClear => "Not encrypted",
-        Code::MismatchedSender => "Sender not confirmed",
-        Code::VerificationViolation => "Sender\u{2019}s identity changed",
-        Code::UnverifiedIdentity => "Sender not verified",
-        Code::UnsignedDevice => "Unverified session",
-        Code::UnknownDevice => "Unknown session",
-        Code::AuthenticityNotGuaranteed => "Authenticity not guaranteed",
+    let (reason, detail) = match code {
+        Code::SentInClear => ("Not encrypted", "This message was sent unencrypted in an encrypted chat."),
+        Code::MismatchedSender => (
+            "Sender not confirmed",
+            "The session that sent this message doesn\u{2019}t belong to the person shown as its sender.",
+        ),
+        Code::VerificationViolation => (
+            "Sender\u{2019}s identity changed",
+            "The sender was verified before, but their identity has changed since. Verify them again.",
+        ),
+        Code::UnverifiedIdentity => ("Sender not verified", "You haven\u{2019}t verified the sender."),
+        Code::UnsignedDevice => {
+            ("Unverified session", "The sender hasn\u{2019}t verified the session they sent this from.")
+        }
+        Code::UnknownDevice => ("Unknown session", "This message was sent from a session that is unknown or deleted."),
+        Code::AuthenticityNotGuaranteed => (
+            "Authenticity not guaranteed",
+            "This message\u{2019}s key came from the key backup, which can\u{2019}t confirm who sent it. \
+             Usual for messages sent before this session signed in.",
+        ),
     };
-    Some(Shield { red, reason })
+    Some(Shield { red, reason, detail })
 }
 
 impl EventEntry {
@@ -797,7 +811,7 @@ fn convert_event(key: String, event: &EventTimelineItem, context: &ConvertContex
 }
 
 fn event_body(content: &TimelineItemContent, sender_name: &str, own: &OwnedUserId) -> EventBody {
-    if let Some(text) = service_text(content, sender_name) {
+    if let Some(text) = service_text(content, sender_name, None) {
         let join_or_leave = matches!(
             content,
             TimelineItemContent::MembershipChange(change) if matches!(
@@ -1038,7 +1052,7 @@ fn html_without_spoilers(html: &str) -> String {
 }
 
 pub(crate) fn content_summary(content: &TimelineItemContent) -> String {
-    if let Some(text) = service_text(content, "") {
+    if let Some(text) = service_text(content, "", None) {
         return text.trim().to_owned();
     }
     if matches!(content, TimelineItemContent::RtcNotification { .. } | TimelineItemContent::CallInvite) {
@@ -1066,29 +1080,67 @@ pub(crate) fn content_summary(content: &TimelineItemContent) -> String {
     }
 }
 
-fn service_text(content: &TimelineItemContent, sender: &str) -> Option<String> {
+/// A room event (a join, a rename, a new photo) as a sentence, for the
+/// chat list: "You" for the user, whoever did it.
+pub(crate) fn notice_summary(content: &TimelineItemContent, sender: &str, own: &UserId) -> Option<String> {
+    service_text(content, sender, Some(own)).map(|text| text.trim().to_owned())
+}
+
+/// Someone as a sentence names them: "You" when it is `own`.
+struct Who {
+    subject: String,
+    object: String,
+    possessive: String,
+}
+
+impl Who {
+    fn of(user_id: &UserId, name: String, own: Option<&UserId>) -> Self {
+        if own == Some(user_id) {
+            Self { subject: "You".to_owned(), object: "you".to_owned(), possessive: "your".to_owned() }
+        } else {
+            Self { possessive: format!("{name}'s"), subject: name.clone(), object: name }
+        }
+    }
+}
+
+/// `own`, when given, is named "You" (and the caller passes "You" as the
+/// sender of the user's own events).
+fn service_text(content: &TimelineItemContent, sender: &str, own: Option<&UserId>) -> Option<String> {
     let text = match content {
         TimelineItemContent::MembershipChange(change) => {
-            let target = change.display_name().unwrap_or_else(|| short_id(change.user_id()));
+            let name = change.display_name().unwrap_or_else(|| short_id(change.user_id()));
+            let Who { subject: target, object: them, possessive: their } = Who::of(change.user_id(), name, own);
             match change.change()? {
                 MembershipChange::Joined | MembershipChange::InvitationAccepted => format!("{target} joined"),
                 MembershipChange::Left => format!("{target} left"),
-                MembershipChange::Invited => format!("{sender} invited {target}"),
-                MembershipChange::Kicked => format!("{sender} removed {target}"),
+                MembershipChange::Invited => format!("{sender} invited {them}"),
+                MembershipChange::Kicked => format!("{sender} removed {them}"),
                 MembershipChange::Banned | MembershipChange::KickedAndBanned => {
-                    format!("{sender} banned {target}")
+                    format!("{sender} banned {them}")
                 }
-                MembershipChange::Unbanned => format!("{sender} unbanned {target}"),
+                MembershipChange::Unbanned => format!("{sender} unbanned {them}"),
                 MembershipChange::InvitationRejected => format!("{target} declined the invitation"),
-                MembershipChange::InvitationRevoked => format!("{sender} withdrew {target}'s invitation"),
+                MembershipChange::InvitationRevoked => format!("{sender} withdrew {their} invitation"),
                 MembershipChange::Knocked => format!("{target} asked to join"),
-                MembershipChange::KnockAccepted => format!("{sender} let {target} in"),
+                MembershipChange::KnockAccepted => format!("{sender} let {them} in"),
                 MembershipChange::KnockRetracted => format!("{target} no longer asks to join"),
-                MembershipChange::KnockDenied => format!("{sender} declined {target}'s request to join"),
+                MembershipChange::KnockDenied => format!("{sender} declined {their} request to join"),
                 // Left out of the timeline (`shown_in_timeline`).
                 MembershipChange::None | MembershipChange::Error | MembershipChange::NotImplemented => {
                     return None;
                 }
+            }
+        }
+        TimelineItemContent::ProfileChange(change) if own == Some(change.user_id()) => {
+            if let Some(names) = change.displayname_change() {
+                match &names.new {
+                    Some(new) => format!("You are now known as {new}"),
+                    None => "You removed your display name".to_owned(),
+                }
+            } else if change.avatar_url_change().is_some_and(|avatar| avatar.new.is_none()) {
+                "You removed your photo".to_owned()
+            } else {
+                "You changed your photo".to_owned()
             }
         }
         TimelineItemContent::ProfileChange(change) => {

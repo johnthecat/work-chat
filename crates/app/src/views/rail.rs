@@ -26,6 +26,9 @@ use crate::theme::TextScale as _;
 /// sit over the content; elsewhere the title bar holds them.
 const TOP_INSET: f32 = if cfg!(target_os = "macos") { 38. } else { 8. };
 
+/// The rail's width: it shows at every window size.
+pub const WIDTH: f32 = 84.;
+
 pub fn render(list: &ChatList, _: &mut Window, cx: &mut Context<ChatList>) -> impl IntoElement {
     let current = list.folder().clone();
     let mut items: Vec<AnyElement> = vec![
@@ -56,10 +59,14 @@ pub fn render(list: &ChatList, _: &mut Window, cx: &mut Context<ChatList>) -> im
     }
 
     v_flex()
-        .w(px(84.))
+        .w(px(WIDTH))
         .h_full()
         .flex_none()
         .bg(theme::rail_bg())
+        // A line down its edge, so the folders never read as part of the
+        // chat or the list beside them.
+        .border_r_1()
+        .border_color(theme::divider())
         .pt(px(TOP_INSET))
         .child(v_flex().id("rail-scroll").flex_1().overflow_y_scroll().gap_1().children(items))
         .child(account_button(list, cx))

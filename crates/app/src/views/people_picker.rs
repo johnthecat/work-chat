@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use gpui::{
-    AppContext as _, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    AppContext as _, ClickEvent, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
     prelude::FluentBuilder as _, px,
 };
@@ -25,6 +25,7 @@ use crate::{runtime, theme};
 
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 const RESULTS: usize = 20;
+const ROW_HEIGHT: f32 = 56.;
 
 #[derive(Clone)]
 pub enum PickerMode {
@@ -52,6 +53,8 @@ pub struct PeoplePicker {
     /// The group's name (groups only).
     name: Option<Entity<InputState>>,
     query: Entity<InputState>,
+    /// The people of the latest direct chats, shown until a search starts.
+    recent: Vec<Person>,
     results: Vec<Person>,
     searched: String,
     loading: bool,
@@ -65,7 +68,13 @@ pub struct PeoplePicker {
 impl EventEmitter<PickerEvent> for PeoplePicker {}
 
 impl PeoplePicker {
-    pub fn new(session: Session, mode: PickerMode, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        session: Session,
+        mode: PickerMode,
+        recent: Vec<Person>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let name = matches!(mode, PickerMode::Group)
             .then(|| cx.new(|cx| InputState::new(window, cx).placeholder("Group name")));
         if let Some(name) = &name {
@@ -80,7 +89,10 @@ impl PeoplePicker {
         cx.subscribe_in(&query, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => this.search(cx),
             InputEvent::PressEnter { .. } => {
-                if let Some(person) = this.results.first().cloned() {
+                let shown = if this.searched.is_empty() { &this.recent } else { &this.results };
+                if let Some(person) =
+                    shown.iter().find(|p| !this.selected.iter().any(|s| s.user_id == p.user_id)).cloned()
+                {
                     this.toggle(person, window, cx);
                 }
             }
@@ -92,6 +104,7 @@ impl PeoplePicker {
             mode,
             name,
             query,
+            recent,
             results: Vec::new(),
             searched: String::new(),
             loading: false,
@@ -220,17 +233,45 @@ impl PeoplePicker {
         let toggle = person.clone();
         h_flex()
             .id(id)
+            .flex_none()
+            .h(px(ROW_HEIGHT))
+            .pl_4()
             .gap_3()
-            .px_2()
-            .py_1p5()
-            .rounded_lg()
             .cursor_pointer()
             .hover(|this| this.bg(theme::hover()))
-            .child(avatar(person.user_id.as_str(), person.display_name(), person.avatar.as_ref(), px(36.), cx))
-            .child(v_flex().flex_1().min_w_0().child(div().truncate().child(person.display_name().to_owned())).child(
-                div().text_caption().truncate().text_color(theme::text_muted()).child(person.user_id.to_string()),
-            ))
-            .when(picked, |this| this.child(Icon::new(Lucide::X).size(px(16.)).text_color(theme::text_muted())))
+            .child(div().flex_none().child(avatar(
+                person.user_id.as_str(),
+                person.display_name(),
+                person.avatar.as_ref(),
+                px(40.),
+                cx,
+            )))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .gap_2()
+                    .pr_4()
+                    .border_b_1()
+                    .border_color(theme::divider())
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(person.display_name().to_owned()))
+                            .child(
+                                div()
+                                    .text_small()
+                                    .truncate()
+                                    .text_color(theme::text_muted())
+                                    .child(person.user_id.to_string()),
+                            ),
+                    )
+                    .when(picked, |this| {
+                        this.child(Icon::new(Lucide::X).size(px(16.)).text_color(theme::text_muted()))
+                    }),
+            )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.standard_click() {
                     this.toggle(toggle.clone(), window, cx);
@@ -260,6 +301,16 @@ impl Render for PeoplePicker {
             .map(|(ix, person)| self.person_row(("result", ix), person, false, cx).into_any_element())
             .collect();
         let nothing = results.is_empty() && !self.loading && !self.searched.is_empty();
+        let recent: Vec<_> = if self.searched.is_empty() {
+            self.recent
+                .iter()
+                .filter(|person| !self.selected.iter().any(|p| p.user_id == person.user_id))
+                .enumerate()
+                .map(|(ix, person)| self.person_row(("recent", ix), person, false, cx).into_any_element())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let confirm_label = match self.mode {
             PickerMode::Message => None,
             PickerMode::Group => Some("Create"),
@@ -268,27 +319,29 @@ impl Render for PeoplePicker {
         Modal::new("people-picker", modal::emit(cx, || PickerEvent::Close))
             .title(self.title())
             .width(px(440.))
-            .max_height(px(600.))
+            .height(px(600.))
+            .when(confirm_label.is_none(), |this| this.pb_2())
             .when(matches!(self.mode, PickerMode::Group), |this| {
                 this.child(
                     div()
+                        .flex_none()
                         .text_caption()
                         .text_color(theme::text_muted())
                         .child("Groups are private and end-to-end encrypted."),
                 )
             })
-            .children(self.name.as_ref().map(Input::new))
-            .child(Input::new(&self.query))
+            .children(self.name.as_ref().map(|name| Input::new(name).flex_none()))
+            .child(Input::new(&self.query).flex_none())
             .child(
                 v_flex()
                     .id("picker-people")
-                    .flex_1()
+                    .flex_auto()
                     .min_h(px(120.))
+                    // Edge to edge, out of the dialog's side padding.
+                    .mx(px(-16.))
                     .overflow_y_scroll()
                     .children(picked)
-                    .when(!self.selected.is_empty() && !results.is_empty(), |this| {
-                        this.child(div().my_1().h(px(1.)).bg(theme::divider()))
-                    })
+                    .when(!recent.is_empty(), |this| this.child(section("Recent")).children(recent))
                     .children(results)
                     .when(self.loading, |this| this.child(h_flex().justify_center().py_3().child(Spinner::new())))
                     .when(nothing, |this| {
@@ -296,28 +349,32 @@ impl Render for PeoplePicker {
                     }),
             )
             .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_caption().text_color(theme::danger()).child(error))
+                this.child(div().flex_none().text_caption().text_color(theme::danger()).child(error))
             })
-            .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("picker-cancel")
-                            .ghost()
-                            .label("Cancel")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Close))),
-                    )
-                    .when_some(confirm_label, |this, label| {
-                        this.child(
-                            Button::new("picker-confirm")
-                                .primary()
-                                .label(label)
-                                .loading(self.busy)
-                                .disabled(!self.can_confirm(cx))
-                                .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
-                        )
-                    }),
-            )
+            .when_some(confirm_label, |this, label| {
+                this.child(
+                    h_flex().flex_none().justify_end().child(
+                        Button::new("picker-confirm")
+                            .primary()
+                            .label(label)
+                            .loading(self.busy)
+                            .disabled(!self.can_confirm(cx))
+                            .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
+                    ),
+                )
+            })
     }
+}
+
+/// A heading across the list, e.g. "Recent".
+fn section(label: &'static str) -> impl IntoElement {
+    div()
+        .flex_none()
+        .px_4()
+        .py_1()
+        .bg(theme::hover())
+        .text_caption()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme::text_muted())
+        .child(label)
 }

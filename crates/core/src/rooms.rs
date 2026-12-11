@@ -22,15 +22,21 @@ use matrix_sdk_ui::{
     timeline::{LatestEventValue, RoomExt as _, TimelineDetails},
 };
 
-use crate::{Feed, Session, media::Media, timeline::content_summary};
+use crate::{
+    Feed, Session,
+    media::Media,
+    timeline::{content_summary, notice_summary},
+};
 
 /// One row of the chat list.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RoomEntry {
     pub id: OwnedRoomId,
     pub name: String,
     pub avatar: Option<Media>,
     pub is_direct: bool,
+    /// For a direct chat, the other person.
+    pub direct_target: Option<OwnedUserId>,
     pub is_invite: bool,
     /// The user asked to join and is waiting to be let in.
     pub is_knocked: bool,
@@ -54,13 +60,16 @@ pub struct RoomEntry {
     pub last_message: Option<LastMessage>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LastMessage {
     /// `None` when the message is ours.
     pub sender_name: Option<String>,
     pub text: String,
     /// Milliseconds since the Unix epoch.
     pub timestamp: u64,
+    /// A room event (a join, a rename): `text` is the whole sentence,
+    /// naming whoever did it.
+    pub is_notice: bool,
 }
 
 /// A top-level space, shown as a folder.
@@ -392,17 +401,30 @@ async fn convert_diff(
 
 async fn room_entry(room: &Room) -> RoomEntry {
     let last_message = match room.latest_event().await {
-        LatestEventValue::Remote { timestamp, is_own, profile, sender, content } => Some(LastMessage {
-            sender_name: (!is_own).then(|| profile_name(&profile, &sender)),
+        LatestEventValue::Remote { timestamp, is_own, profile, sender, content } => {
+            let who = if is_own { "You".to_owned() } else { profile_name(&profile, &sender) };
+            Some(match notice_summary(&content, &who, room.own_user_id()) {
+                Some(text) => LastMessage { sender_name: None, text, timestamp: timestamp.0.into(), is_notice: true },
+                None => LastMessage {
+                    sender_name: (!is_own).then_some(who),
+                    text: content_summary(&content),
+                    timestamp: timestamp.0.into(),
+                    is_notice: false,
+                },
+            })
+        }
+        LatestEventValue::Local { timestamp, content, .. } => Some(LastMessage {
+            sender_name: None,
             text: content_summary(&content),
             timestamp: timestamp.0.into(),
+            is_notice: false,
         }),
-        LatestEventValue::Local { timestamp, content, .. } => {
-            Some(LastMessage { sender_name: None, text: content_summary(&content), timestamp: timestamp.0.into() })
-        }
-        LatestEventValue::RemoteInvite { timestamp, .. } => {
-            Some(LastMessage { sender_name: None, text: "Invitation".to_owned(), timestamp: timestamp.0.into() })
-        }
+        LatestEventValue::RemoteInvite { timestamp, .. } => Some(LastMessage {
+            sender_name: None,
+            text: "Invitation".to_owned(),
+            timestamp: timestamp.0.into(),
+            is_notice: true,
+        }),
         LatestEventValue::None => None,
     };
     let is_direct = room.is_direct().await.unwrap_or(false);
@@ -411,11 +433,17 @@ async fn room_entry(room: &Room) -> RoomEntry {
         None if is_direct => direct_chat_avatar(room).await,
         None => None,
     };
+    let direct_target = if is_direct {
+        room.direct_targets().into_iter().find_map(|target| target.as_user_id().map(ToOwned::to_owned))
+    } else {
+        None
+    };
     RoomEntry {
         id: room.room_id().to_owned(),
         name: display_name(room),
         avatar: avatar.map(Media::from_mxc),
         is_direct,
+        direct_target,
         is_invite: room.state() == RoomState::Invited,
         is_knocked: room.state() == RoomState::Knocked,
         is_space: room.is_space(),

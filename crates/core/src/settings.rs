@@ -72,6 +72,21 @@ pub struct Settings {
     /// The chat list's width in pixels, as the user last dragged it;
     /// `None` for the default.
     pub chat_list_width: Option<u32>,
+    /// Where the main window was, as it was last moved or resized; `None`
+    /// to open it centered at its default size.
+    pub window: Option<WindowPlacement>,
+}
+
+/// The main window's place on screen, in the system's logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowPlacement {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    /// Maximized: the place is where it goes back to when restored. (A
+    /// full-screen window opens back as a window.)
+    pub maximized: bool,
 }
 
 impl Default for Settings {
@@ -83,6 +98,7 @@ impl Default for Settings {
             theme: ThemeChoice::default(),
             check_for_updates: true,
             chat_list_width: None,
+            window: None,
         }
     }
 }

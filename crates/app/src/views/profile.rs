@@ -22,6 +22,8 @@ use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 use gpui_kit_assets::IconName as Lucide;
 
+use super::layout::PROFILE_WIDTH;
+
 #[derive(Clone, PartialEq)]
 pub enum ProfileTarget {
     User { user_id: OwnedUserId, room_id: Option<OwnedRoomId> },
@@ -76,6 +78,9 @@ pub struct ProfilePanel {
     /// A room's members, once loaded.
     members: Option<Vec<Person>>,
     show_all_members: bool,
+    /// It takes the window, in place of the chat, which doesn't fit beside
+    /// it: closing it goes back to the chat.
+    fills: bool,
     _task: Task<()>,
     _members_task: Option<Task<()>>,
 }
@@ -355,6 +360,7 @@ impl ProfilePanel {
             direct_chat: None,
             members: None,
             show_all_members: false,
+            fills: false,
             _task: task,
             _members_task: members_task,
         }
@@ -437,6 +443,15 @@ fn role(power_level: i64) -> &'static str {
     }
 }
 
+impl ProfilePanel {
+    pub fn set_fills(&mut self, fills: bool, cx: &mut Context<Self>) {
+        if self.fills != fills {
+            self.fills = fills;
+            cx.notify();
+        }
+    }
+}
+
 impl Render for ProfilePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // A direct chat loads as the person.
@@ -444,22 +459,28 @@ impl Render for ProfilePanel {
             (Loaded::User(_), _) | (_, ProfileTarget::User { .. }) => "User info",
             _ => "Chat info",
         };
+        let close = div()
+            .id("profile-close")
+            .cursor_pointer()
+            .text_color(theme::text_muted())
+            .hover(|this| this.text_color(theme::text()))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ProfileEvent::Close)));
+        // Filling the window, it closes back to the chat, from the left.
         let header = h_flex()
-            .h(px(56.))
+            .h(px(super::layout::HEADER_HEIGHT))
             .flex_none()
             .px_4()
+            .gap_3()
             .border_b_1()
             .border_color(theme::divider())
-            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(
-                div()
-                    .id("profile-close")
-                    .cursor_pointer()
-                    .text_color(theme::text_muted())
-                    .hover(|this| this.text_color(theme::text()))
-                    .child(Icon::new(IconName::Close))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ProfileEvent::Close))),
-            );
+            .map(|this| {
+                let title = div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title);
+                if self.fills {
+                    this.child(close.child(Icon::new(Lucide::ChevronLeft))).child(title)
+                } else {
+                    this.child(title).child(close.child(Icon::new(IconName::Close)))
+                }
+            });
 
         let direct = self.direct_chat.is_some();
         let chat_encryption = self
@@ -603,14 +624,15 @@ impl Render for ProfilePanel {
                 .into_any_element(),
         };
 
+        let scroll = div().id("profile-scroll").flex_1().overflow_y_scroll();
         v_flex()
-            .w(px(340.))
             .h_full()
-            .flex_none()
             .bg(theme::panel_bg())
             .border_l_1()
             .border_color(theme::divider())
+            .map(|this| if self.fills { this.flex_1().min_w_0() } else { this.w(px(PROFILE_WIDTH)).flex_none() })
             .child(header)
-            .child(div().id("profile-scroll").flex_1().overflow_y_scroll().child(content))
+            // Filling the window, the content keeps to a readable width.
+            .child(scroll.child(div().w_full().when(self.fills, |this| this.max_w(px(560.)).mx_auto()).child(content)))
     }
 }

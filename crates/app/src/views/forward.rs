@@ -22,7 +22,7 @@ use crate::theme::TextScale as _;
 const ROWS_SHOWN: usize = 200;
 
 pub enum ForwardEvent {
-    Pick(RoomEntry),
+    Pick(Box<RoomEntry>),
     Close,
 }
 
@@ -44,7 +44,7 @@ impl ForwardDialog {
             InputEvent::Change => cx.notify(),
             InputEvent::PressEnter { .. } => {
                 if let Some(room) = this.matching(cx).into_iter().next() {
-                    cx.emit(ForwardEvent::Pick(room));
+                    cx.emit(ForwardEvent::Pick(Box::new(room)));
                 }
             }
             _ => {}
@@ -74,20 +74,21 @@ impl Render for ForwardDialog {
         Modal::new("forward", modal::emit(cx, || ForwardEvent::Close))
             .title("Forward to…")
             .width(px(420.))
-            .max_height(px(560.))
+            .height(px(560.))
             .when(self.encrypted_only, |this| {
                 this.child(
                     div()
+                        .flex_none()
                         .text_caption()
                         .text_color(theme::text_muted())
                         .child("This chat is encrypted, so only encrypted chats are shown."),
                 )
             })
-            .child(Input::new(&self.filter))
+            .child(Input::new(&self.filter).flex_none())
             .child(
                 v_flex()
                     .id("forward-rooms")
-                    .flex_1()
+                    .flex_auto()
                     .min_h(px(120.))
                     .overflow_y_scroll()
                     .children(rooms.into_iter().take(ROWS_SHOWN).enumerate().map(|(ix, room)| {
@@ -104,7 +105,7 @@ impl Render for ForwardDialog {
                             .child(div().flex_1().min_w_0().truncate().child(room.name.clone()))
                             .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
                                 if event.standard_click() {
-                                    cx.emit(ForwardEvent::Pick(pick.clone()));
+                                    cx.emit(ForwardEvent::Pick(Box::new(pick.clone())));
                                 }
                             }))
                     }))
@@ -113,7 +114,7 @@ impl Render for ForwardDialog {
                     }),
             )
             .child(
-                h_flex().justify_end().child(
+                h_flex().flex_none().justify_end().child(
                     Button::new("forward-cancel")
                         .ghost()
                         .label("Cancel")
