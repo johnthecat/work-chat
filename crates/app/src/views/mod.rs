@@ -50,6 +50,7 @@ mod chat;
 mod chat_list;
 mod devices;
 mod edit_dialog;
+pub mod float;
 mod forward;
 mod layout;
 mod leave_space;
@@ -280,6 +281,7 @@ impl Render for AppView {
             .size_full()
             .child(drag_guard(self.pressed_at.clone()))
             .child(window_drag::mover())
+            .child(float::layer(window, cx))
             // The top strip, where the system's title bar would be: under
             // everything, so what's drawn there takes the press first.
             .child(

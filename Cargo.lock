@@ -11922,6 +11922,7 @@ dependencies = [
  "objc2-user-notifications",
  "open",
  "opus",
+ "raw-window-handle",
  "regex",
  "serde_json",
  "tokio",

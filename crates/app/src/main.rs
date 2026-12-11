@@ -126,8 +126,10 @@ fn main() {
             cx.new(|cx| Root::new(app, window, cx).text_size(theme::font::BODY))
         })
         .detach_and_log_err(cx);
+        views::float::init(cx);
         cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
+            // Menus and tooltips close with their window.
+            if cx.windows().into_iter().all(|window| views::float::is_float(window, cx)) {
                 cx.quit();
             }
         })

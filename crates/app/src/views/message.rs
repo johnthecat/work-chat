@@ -1,11 +1,11 @@
 //! Rendering one timeline row: bubbles, service lines and date pills. A
 //! thread's replies render inside its root's bubble.
 
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 use gpui::{
-    AnimationExt as _, AnyElement, App, ClickEvent, ClipboardItem, Context, Focusable as _, FontWeight, HitboxBehavior,
-    Image, ImageSource, InteractiveElement as _, IntoElement, LongPressEvent, MouseButton, MouseUpEvent, ObjectFit,
+    AnimationExt as _, AnyElement, App, ClickEvent, ClipboardItem, Context, FontWeight, HitboxBehavior, Image,
+    ImageSource, InteractiveElement as _, IntoElement, LongPressEvent, MouseButton, MouseUpEvent, ObjectFit,
     ParentElement as _, Pixels, Point, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, TouchPhase, WeakEntity, Window, canvas, div, img, prelude::FluentBuilder as _, px, relative,
 };
@@ -30,6 +30,7 @@ use work_chat_core::{
 use super::{
     avatar::avatar,
     chat::{ChatEvent, ChatView, MessageAction, RowContext, Target},
+    float,
 };
 use crate::theme::TextScale as _;
 use crate::{
@@ -560,8 +561,8 @@ fn open_user(
 }
 
 /// A right click on a message opens its menu there: the quick reactions in a
-/// bar above the pointer, the actions under it, like Telegram. The chat view
-/// draws both (`ChatView::show_message_menu`).
+/// bar above the pointer, the actions under it, like Telegram, in a window
+/// of their own that may reach past the app's (`float`).
 ///
 /// On the release, not the press: a right click on a link in the text is
 /// only reported then, and opens the menu with the link's own items instead
@@ -621,20 +622,37 @@ fn show_menu(
     window.defer(cx, move |window, cx| {
         let previous_focus = window.focused(cx);
         let menu = PopupMenu::build(window, cx, |menu, _, cx| {
-            // Focus goes back there when the menu closes.
+            // Shortcut hints follow where the focus was.
             let menu = match previous_focus {
                 Some(focus) => menu.action_context(focus),
                 None => menu,
             };
             message_menu(menu, &target, &view, link.as_ref(), cx)
         });
-        if menu.read(cx).is_empty() && !reactable(&target.event) {
+        let reactions = reactable(&target.event);
+        if menu.read(cx).is_empty() && !reactions {
             return;
         }
-        menu.focus_handle(cx).focus(window, cx);
-        view.update(cx, |chat, cx| chat.show_message_menu(target, position, menu, window, cx)).ok();
+        // The message as it is now: reactions sync in while the menu is open.
+        let content: float::Content = Rc::new({
+            let (menu, view) = (menu.clone(), view.clone());
+            move |_, cx| {
+                let target = view.upgrade().map_or_else(|| target.clone(), |chat| chat.read(cx).live_target(&target));
+                let bar = reaction_bar(&target, &view, cx);
+                v_flex().items_start().gap(px(MENU_GAP)).children(bar).child(menu.clone()).into_any_element()
+            }
+        });
+        let watch = view.upgrade().map(|chat| {
+            Rc::new(move |_: &mut Window, cx: &mut Context<float::FloatView>| cx.observe(&chat, |_, _, cx| cx.notify()))
+                as float::Watch
+        });
+        let lift = if reactions { px(REACTION_BAR_HEIGHT + MENU_GAP) } else { px(0.) };
+        float::open_menu(float::Place::At { point: position, lift }, content, &menu, watch, window, cx);
     });
 }
+
+/// Between the reaction bar and the menu under it.
+const MENU_GAP: f32 = 6.;
 
 /// Whether reactions can be added to `event`.
 fn reactable(event: &EventEntry) -> bool {
@@ -672,16 +690,13 @@ pub fn reaction_bar(target: &Target, view: &WeakEntity<ChatView>, cx: &App) -> O
                     .when(mine, |this| this.bg(theme::accent().opacity(0.35)))
                     .hover(|style| style.bg(theme::hover()))
                     .child(*key)
-                    // On the press: the menu closes on any press outside it,
-                    // so there is no release to click with. The release is
-                    // kept from the timeline, where it could open a link.
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
-                        view.update(cx, |chat, cx| {
-                            chat.close_message_menu_on_press(cx);
-                            chat.toggle_reaction(target.clone(), key, window, cx);
-                        })
-                        .ok();
+                        float::close_menus(cx);
+                        let (view, target) = (view.clone(), target.clone());
+                        float::in_parent(window, cx, move |window, cx| {
+                            view.update(cx, |chat, cx| chat.toggle_reaction(target, key, window, cx)).ok();
+                        });
                     })
             }))
             .into_any_element(),
@@ -703,7 +718,10 @@ fn message_menu(
         let view = view.clone();
         let target = target.clone();
         PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
-            view.update(cx, |chat, cx| chat.message_action(action, target.clone(), window, cx)).ok();
+            let (view, target) = (view.clone(), target.clone());
+            float::in_parent(window, cx, move |window, cx| {
+                view.update(cx, |chat, cx| chat.message_action(action, target, window, cx)).ok();
+            });
         })
     };
     let event = &target.event;
@@ -712,11 +730,10 @@ fn message_menu(
         let (open, view) = (link.clone(), view.clone());
         let url = link.url.clone();
         menu = menu
-            .item(
-                PopupMenuItem::new("Open link")
-                    .icon(Lucide::ExternalLink)
-                    .on_click(move |_, window, cx| follow_link(&open.url, &open.hidden, &view, window, cx)),
-            )
+            .item(PopupMenuItem::new("Open link").icon(Lucide::ExternalLink).on_click(move |_, window, cx| {
+                let (open, view) = (open.clone(), view.clone());
+                float::in_parent(window, cx, move |window, cx| follow_link(&open.url, &open.hidden, &view, window, cx));
+            }))
             .item(
                 PopupMenuItem::new("Copy link")
                     .icon(Lucide::Link)
@@ -1086,9 +1103,9 @@ fn shield_text(shield: Shield) -> String {
 /// `on_media`: in the chip over a picture, in its text colour.
 fn shield_label(event: &EventEntry, on_media: bool) -> Option<impl IntoElement + use<>> {
     let shield = event.shield?;
-    let label = div().id(SharedString::from(format!("shield-{}", event.key))).tooltip(move |window, cx| {
-        gpui_component::tooltip::Tooltip::new(format!("{}. {}", shield.reason, shield.detail)).build(window, cx)
-    });
+    let label = div()
+        .id(SharedString::from(format!("shield-{}", event.key)))
+        .on_hover(float::tip(format!("{}. {}", shield.reason, shield.detail)));
     Some(if shield.red {
         label.text_color(theme::danger()).child(shield_text(shield))
     } else {

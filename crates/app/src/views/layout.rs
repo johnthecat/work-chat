@@ -15,7 +15,10 @@ pub const PROFILE_WIDTH: f32 = 340.;
 /// under it.
 pub fn back_button(id: &'static str) -> gpui_component::button::Button {
     use gpui_component::button::{Button, ButtonVariants as _};
-    Button::new(id).ghost().icon(gpui_component::Icon::new(gpui_kit_assets::IconName::ChevronLeft)).tooltip("Back")
+    Button::new(id)
+        .ghost()
+        .icon(gpui_component::Icon::new(gpui_kit_assets::IconName::ChevronLeft))
+        .on_hover(super::float::tip("Back"))
 }
 
 /// How the chat list shows.

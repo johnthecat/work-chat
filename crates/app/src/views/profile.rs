@@ -169,19 +169,16 @@ impl ProfilePanel {
 
     /// Pick another role for them, with a confirmation.
     fn role_menu(&self, user: &UserDetails, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+        use gpui_component::menu::PopupMenuItem;
         let panel = cx.entity().downgrade();
         let current = user.power_level.unwrap_or(0);
         let roles = user.roles.clone();
         let own = user.own_power_level;
         let name = user.name.clone().unwrap_or_else(|| user.id.localpart().to_owned());
         let user_id = user.id.clone();
-        Button::new("change-role")
-            .ghost()
-            .icon(Lucide::Shield)
-            .label("Change role\u{2026}")
-            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |menu, _, _| {
-                roles.iter().fold(menu, |menu, level| {
+        let button = Button::new("change-role").ghost().icon(Lucide::Shield).label("Change role\u{2026}");
+        super::float::dropdown("change-role-menu", button, false, move |menu, _, _| {
+            roles.iter().fold(menu, |menu, level| {
                     let level = *level;
                     let (panel, name, user_id) = (panel.clone(), name.clone(), user_id.clone());
                     menu.item(
@@ -189,7 +186,8 @@ impl ProfilePanel {
                             .checked(level == current)
                             .disabled(level == current)
                             .on_click(move |_, window, cx| {
-                                let (panel, user_id) = (panel.clone(), user_id.clone());
+                                let (panel, user_id, name) = (panel.clone(), user_id.clone(), name.clone());
+                                super::float::in_parent(window, cx, move |window, cx| {
                                 let lasting = own == Some(level);
                                 let description = if lasting {
                                     "They\u{2019}ll have as much power as you, so you won\u{2019}t be able to change their role back."
@@ -210,10 +208,11 @@ impl ProfilePanel {
                                     danger,
                                     move |panel, _, cx| panel.set_role(user_id.clone(), level, cx),
                                 );
+                                });
                             }),
                     )
                 })
-            })
+        })
     }
 
     fn set_role(&mut self, user_id: OwnedUserId, level: i64, cx: &mut Context<Self>) {

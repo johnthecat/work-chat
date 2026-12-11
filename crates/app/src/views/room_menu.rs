@@ -53,7 +53,10 @@ pub fn room_menu(menu: PopupMenu, room: &RoomEntry, list: &WeakEntity<ChatList>)
         let list = list.clone();
         let room = room.clone();
         PopupMenuItem::new(SharedString::from(label.to_owned())).icon(icon).on_click(move |_, window, cx| {
-            list.update(cx, |list, cx| list.run(action, room.clone(), window, cx)).ok();
+            let (list, room) = (list.clone(), room.clone());
+            super::float::in_parent(window, cx, move |window, cx| {
+                list.update(cx, |list, cx| list.run(action, room, window, cx)).ok();
+            });
         })
     };
 
@@ -107,7 +110,10 @@ pub fn folder_menu(menu: PopupMenu, folder: &Folder, list: &WeakEntity<ChatList>
         let list = list.clone();
         let folder = folder.clone();
         menu.item(PopupMenuItem::new("Mark all as read").icon(Lucide::CheckCheck).on_click(move |_, window, cx| {
-            list.update(cx, |list, cx| list.mark_folder_read(&folder, window, cx)).ok();
+            let (list, folder) = (list.clone(), folder.clone());
+            super::float::in_parent(window, cx, move |window, cx| {
+                list.update(cx, |list, cx| list.mark_folder_read(&folder, window, cx)).ok();
+            });
         }))
     };
     let Folder::Space(space) = folder else { return menu };

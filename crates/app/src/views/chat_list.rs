@@ -17,7 +17,7 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
-    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
+    menu::PopupMenuItem,
     notification::Notification,
     spinner::Spinner,
     v_flex,
@@ -35,6 +35,7 @@ use super::layout::ListMode;
 use super::resizable::ResizablePanel;
 use super::{
     avatar::avatar,
+    float::{self, ContextMenuExt as _},
     rail,
     room_menu::{self, RoomAction},
 };
@@ -857,24 +858,21 @@ impl ChatList {
     fn new_chat_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use super::people_picker::PickerMode;
         let list = cx.entity().downgrade();
-        Button::new("new-chat").ghost().icon(Icon::new(Lucide::Pencil)).tooltip("New chat").dropdown_menu(
-            move |menu, _, _| {
-                let start = |label: &'static str, icon: Lucide, mode: PickerMode| {
-                    let list = list.clone();
-                    PopupMenuItem::new(label).icon(Icon::new(icon)).on_click(move |_, _, cx| {
-                        list.update(cx, |_, cx| cx.emit(ChatListEvent::StartChat(mode.clone()))).ok();
-                    })
-                };
-                let space_list = list.clone();
-                menu.item(start("New message", Lucide::MessageSquare, PickerMode::Message))
-                    .item(start("New group", Lucide::MessagesSquare, PickerMode::Group))
-                    .item(PopupMenuItem::new("New space").icon(Icon::new(Lucide::LayoutGrid)).on_click(
-                        move |_, _, cx| {
-                            space_list.update(cx, |_, cx| cx.emit(ChatListEvent::NewSpace)).ok();
-                        },
-                    ))
-            },
-        )
+        let button = Button::new("new-chat").ghost().icon(Icon::new(Lucide::Pencil)).on_hover(float::tip("New chat"));
+        float::dropdown("new-chat-menu", button, false, move |menu, _, _| {
+            let start = |label: &'static str, icon: Lucide, mode: PickerMode| {
+                let list = list.clone();
+                PopupMenuItem::new(label).icon(Icon::new(icon)).on_click(move |_, _, cx| {
+                    list.update(cx, |_, cx| cx.emit(ChatListEvent::StartChat(mode.clone()))).ok();
+                })
+            };
+            let space_list = list.clone();
+            menu.item(start("New message", Lucide::MessageSquare, PickerMode::Message))
+                .item(start("New group", Lucide::MessagesSquare, PickerMode::Group))
+                .item(PopupMenuItem::new("New space").icon(Icon::new(Lucide::LayoutGrid)).on_click(move |_, _, cx| {
+                    space_list.update(cx, |_, cx| cx.emit(ChatListEvent::NewSpace)).ok();
+                }))
+        })
     }
 
     /// The people of the direct chats, the latest conversation first: the
@@ -1056,7 +1054,7 @@ impl Render for ChatList {
                                 view.update(cx, |this, cx| this.select(room, cx)).ok();
                             }
                         })
-                        .context_menu(move |menu, _, _| room_menu::room_menu(menu, &menu_room, &menu_view))
+                        .float_context_menu(move |menu, _, _| room_menu::room_menu(menu, &menu_room, &menu_view))
                         .into_any_element()
                 })
                 .collect()
@@ -1197,7 +1195,7 @@ impl ChatList {
                 Button::new("open-search")
                     .ghost()
                     .icon(Icon::new(IconName::Search))
-                    .tooltip("Search")
+                    .on_hover(super::float::tip("Search"))
                     .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx))),
             )
             .child(self.new_chat_button(cx))

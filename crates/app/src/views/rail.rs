@@ -8,7 +8,6 @@ use gpui::{
 use gpui_component::{
     Icon, IconName,
     button::{Button, ButtonVariants as _},
-    menu::{ContextMenuExt as _, DropdownMenu as _},
     v_flex,
 };
 use gpui_kit_assets::IconName as Lucide;
@@ -16,6 +15,7 @@ use gpui_kit_assets::IconName as Lucide;
 use super::{
     avatar::avatar,
     chat_list::{ChatList, ChatListEvent, Folder},
+    float::ContextMenuExt as _,
     room_menu,
     settings::{self, SettingsAction},
 };
@@ -96,29 +96,26 @@ fn account_button(list: &ChatList, cx: &mut Context<ChatList>) -> impl IntoEleme
     let user_id = list.session_user_id();
     let name = list.me().and_then(|me| me.name.clone()).unwrap_or_else(|| user_id.localpart().to_owned());
     let photo = list.me().and_then(|me| me.avatar.clone());
-    Button::new("rail-account")
-        .ghost()
-        .mx_1()
-        .py_2()
-        .h_auto()
-        .tooltip("Your account")
-        .child(v_flex().items_center().gap_1().text_color(theme::text_muted()).child(avatar(
-            user_id.as_str(),
-            &name,
-            photo.as_ref(),
-            px(36.),
-            cx,
-        )))
-        .dropdown_menu_with_anchor(gpui::Anchor::BottomLeft, move |menu, _, cx| {
-            let weak = weak.clone();
-            settings::quick_menu(
-                menu,
-                move |action, cx| {
-                    weak.update(cx, |_, cx| cx.emit(ChatListEvent::Settings(action))).ok();
-                },
+    let button =
+        Button::new("rail-account").ghost().mx_1().py_2().h_auto().on_hover(super::float::tip("Your account")).child(
+            v_flex().items_center().gap_1().text_color(theme::text_muted()).child(avatar(
+                user_id.as_str(),
+                &name,
+                photo.as_ref(),
+                px(36.),
                 cx,
-            )
-        })
+            )),
+        );
+    super::float::dropdown("rail-account-menu", button, true, move |menu, _, cx| {
+        let weak = weak.clone();
+        settings::quick_menu(
+            menu,
+            move |action, cx| {
+                weak.update(cx, |_, cx| cx.emit(ChatListEvent::Settings(action))).ok();
+            },
+            cx,
+        )
+    })
 }
 
 fn item(
@@ -178,6 +175,6 @@ fn item(
                 }
             }
         }))
-        .context_menu(move |menu, _, _| room_menu::folder_menu(menu, &menu_folder, &list))
+        .float_context_menu(move |menu, _, _| room_menu::folder_menu(menu, &menu_folder, &list))
         .into_any_element()
 }

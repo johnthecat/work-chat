@@ -49,6 +49,8 @@ objc2-av-foundation = { version = "=0.3.2", features = ["objc2-core-media", "obj
 # Desktop notifications and the Dock badge.
 objc2-user-notifications = "=0.3.2"
 objc2-app-kit = "=0.3.2"
+# Floating menus and tooltips: the NSWindow behind a gpui window (views/float.rs).
+raw-window-handle = "=0.6.2"
 # Voice messages: recording, Opus, playback.
 objc2-avf-audio = "=0.3.2"
 objc2-core-audio-types = "=0.3.2"

@@ -209,7 +209,7 @@ impl SpaceHome {
 
     /// Pick one of the user's chats to put into the space.
     fn add_room_button(&self, data: &SpaceDirectory, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
+        use gpui_component::menu::PopupMenuItem;
         let inside: HashSet<OwnedRoomId> = data.children.iter().map(|c| c.id.clone()).collect();
         let candidates: Vec<(OwnedRoomId, String)> = self
             .chat_list
@@ -220,22 +220,19 @@ impl SpaceHome {
             .map(|room| (room.id, room.name))
             .collect();
         let home = cx.entity().downgrade();
-        Button::new("space-add-room")
-            .outline()
-            .icon(Icon::new(Lucide::Plus))
-            .label("Add a room")
-            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |menu, _, _| {
-                let menu = menu.scrollable(true).max_h(px(360.)).min_w(px(260.));
-                if candidates.is_empty() {
-                    return menu.label("No other rooms to add");
-                }
-                candidates.iter().fold(menu, |menu, (id, name)| {
-                    let (home, id) = (home.clone(), id.clone());
-                    menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
-                        home.update(cx, |home, cx| home.change_rooms(id.clone(), true, cx)).ok();
-                    }))
-                })
+        let button = Button::new("space-add-room").outline().icon(Icon::new(Lucide::Plus)).label("Add a room");
+        super::float::dropdown("space-add-room-menu", button, false, move |menu, _, _| {
+            let menu = menu.scrollable(true).max_h(px(360.)).min_w(px(260.));
+            if candidates.is_empty() {
+                return menu.label("No other rooms to add");
+            }
+            candidates.iter().fold(menu, |menu, (id, name)| {
+                let (home, id) = (home.clone(), id.clone());
+                menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
+                    home.update(cx, |home, cx| home.change_rooms(id.clone(), true, cx)).ok();
+                }))
             })
+        })
     }
 
     /// Put a room into the space, or take it out.
@@ -333,7 +330,7 @@ impl SpaceHome {
                         .ghost()
                         .small()
                         .icon(Icon::new(Lucide::X))
-                        .tooltip("Take out of the space")
+                        .on_hover(super::float::tip("Take out of the space"))
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             let room_id = room_id.clone();

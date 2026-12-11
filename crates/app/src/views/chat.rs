@@ -11,13 +11,11 @@ use std::{
 
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AppContext as _, ClickEvent, ClipboardEntry, ClipboardItem, Context,
-    DismissEvent, DispatchPhase, ElementId, Entity, EventEmitter, ExternalPaths, FontWeight, Image, ImageSource,
+    DispatchPhase, ElementId, Entity, EventEmitter, ExternalPaths, FontWeight, Image, ImageSource,
     InteractiveElement as _, IntoElement, MouseButton, ObjectFit, ParentElement as _, PathPromptOptions, Pixels, Point,
     Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
-    StyledImage as _, Subscription, Task, TouchPhase, Window, anchored, canvas, deferred, div, img,
-    prelude::FluentBuilder as _, px,
+    StyledImage as _, Task, TouchPhase, Window, canvas, div, img, prelude::FluentBuilder as _, px,
 };
-use gpui_base::POPUP_PRIORITY;
 use gpui_component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -26,7 +24,7 @@ use gpui_component::{
         Enter as InputEnter, Escape as InputEscape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp,
         Paste, Textarea, TextareaState,
     },
-    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    menu::PopupMenuItem,
     message_scroller::{MessageScroller, MessageScrollerState},
     notification::Notification,
     spinner::Spinner,
@@ -88,18 +86,6 @@ pub enum ChatEvent {
     /// Back to the chat list, which the window has no room for beside the chat.
     Back,
 }
-
-/// The open menu of a message (`ChatView::show_message_menu`).
-struct MessageMenu {
-    target: Target,
-    /// Where it was opened, in the window.
-    position: Point<Pixels>,
-    menu: Entity<PopupMenu>,
-    _dismissed: Subscription,
-}
-
-/// Between the reaction bar and the menu under it.
-const MENU_GAP: f32 = 6.;
 
 /// A message an action applies to, and which timeline it lives in.
 #[derive(Clone)]
@@ -337,12 +323,8 @@ pub struct ChatView {
     /// Runs of room changes opened up, by the key of their first event.
     expanded_notices: HashSet<String>,
     /// The menu of a message, open where it was right-clicked.
-    message_menu: Option<MessageMenu>,
     /// The header has a back button: the chat list doesn't fit beside it.
     back: bool,
-    /// A press closed the message menu: until its release the timeline
-    /// takes no clicks, so the release doesn't open a link under the menu.
-    menu_press: bool,
     composer: Entity<TextareaState>,
     /// Whether the composer was empty when last seen, to re-render when that flips.
     composer_empty: bool,
@@ -600,9 +582,7 @@ impl ChatView {
             swipe_back: None,
             swipe_count: 0,
             expanded_notices: HashSet::new(),
-            message_menu: None,
             back: false,
-            menu_press: false,
             composer,
             composer_empty: true,
             attachments: Vec::new(),
@@ -766,7 +746,7 @@ impl ChatView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(Icon::new(Lucide::ArrowDown))
-            .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Latest messages").build(window, cx))
+            .on_hover(super::float::tip("Latest messages"))
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx));
@@ -1618,7 +1598,7 @@ impl ChatView {
                         .ghost()
                         .small()
                         .icon(Icon::new(Lucide::ChevronUp))
-                        .tooltip("Older match (Enter)")
+                        .on_hover(super::float::tip("Older match (Enter)"))
                         .disabled(!can_older)
                         .on_click(cx.listener(|this, _, _, cx| this.step_find(true, cx))),
                 )
@@ -1627,7 +1607,7 @@ impl ChatView {
                         .ghost()
                         .small()
                         .icon(Icon::new(Lucide::ChevronDown))
-                        .tooltip("Newer match (Shift+Enter)")
+                        .on_hover(super::float::tip("Newer match (Shift+Enter)"))
                         .disabled(!can_newer)
                         .on_click(cx.listener(|this, _, _, cx| this.step_find(false, cx))),
                 )
@@ -1636,7 +1616,7 @@ impl ChatView {
                         .ghost()
                         .small()
                         .icon(Icon::new(Lucide::X))
-                        .tooltip("Close (Esc)")
+                        .on_hover(super::float::tip("Close (Esc)"))
                         .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
                 ),
         )
@@ -2125,26 +2105,6 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Shows `menu` for `target` at `position`, under its reaction bar,
-    /// until it closes.
-    pub fn show_message_menu(
-        &mut self,
-        target: Target,
-        position: Point<Pixels>,
-        menu: Entity<PopupMenu>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let dismissed = cx.subscribe_in(&menu, window, |this, menu, _: &DismissEvent, _, cx| {
-            // A press on another message may have opened its menu already.
-            if this.message_menu.as_ref().is_some_and(|open| &open.menu == menu) {
-                this.close_message_menu(cx);
-            }
-        });
-        self.message_menu = Some(MessageMenu { target, position, menu, _dismissed: dismissed });
-        cx.notify();
-    }
-
     /// Whether the other person of a direct chat is around, asked now and
     /// then while the chat is open; stops with it.
     fn watch_presence(session: Session, partner: OwnedUserId, cx: &mut Context<Self>) -> Task<()> {
@@ -2190,81 +2150,23 @@ impl ChatView {
         }
     }
 
-    pub fn close_message_menu(&mut self, cx: &mut Context<Self>) {
-        if self.message_menu.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    /// Closes the menu on a press, and holds the timeline's clicks until the
-    /// press is released.
-    pub fn close_message_menu_on_press(&mut self, cx: &mut Context<Self>) {
-        self.menu_press = true;
-        self.close_message_menu(cx);
-    }
-
-    /// The open message menu, over everything: the reaction bar just above
-    /// where it was opened and the actions below, kept inside the window.
-    /// Behind them, a layer that keeps the timeline from scrolling or taking
-    /// the press that closes the menu: that stays until its release.
-    fn message_menu_layer(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.message_menu.is_none() && !self.menu_press {
-            return None;
-        }
-        let blocker = div()
-            .id("message-menu-blocker")
-            .w(window.bounds().size.width)
-            .h(window.bounds().size.height)
-            .occlude()
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            // A right click goes through, to open another message's menu.
-            .on_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
-                if event.button != MouseButton::Right {
-                    this.menu_press = true;
-                }
-            }))
-            .capture_any_mouse_up(cx.listener(|this, _, _, cx| {
-                if std::mem::take(&mut this.menu_press) {
-                    cx.notify();
-                }
-            }));
-        let layer = div()
-            .absolute()
-            .child(deferred(anchored().position(Point::default()).child(blocker)).with_priority(POPUP_PRIORITY));
-        let Some(open) = self.message_menu.as_ref() else {
-            return Some(layer.into_any_element());
-        };
-        // The message as it is now: reactions sync in while the menu is open.
-        let items = match &open.target.thread {
+    /// `target` as the timeline has it now, with reactions that came in
+    /// since; as it was when it's no longer there.
+    pub fn live_target(&self, target: &Target) -> Target {
+        let items = match &target.thread {
             Some(root) => self.threads.get(root).map(|thread| &thread.items),
             None => Some(&self.items),
         };
         let live = items.and_then(|items| {
             items.iter().find_map(|entry| match entry {
-                TimelineEntry::Event(event) if event.key == open.target.event.key => Some(event.clone()),
+                TimelineEntry::Event(event) if event.key == target.event.key => Some(event.clone()),
                 _ => None,
             })
         });
-        let target = match live {
-            Some(event) => Target { thread: open.target.thread.clone(), event },
-            None => open.target.clone(),
-        };
-        let bar = message::reaction_bar(&target, &cx.entity().downgrade(), cx);
-        let rise = if bar.is_some() { px(message::REACTION_BAR_HEIGHT + MENU_GAP) } else { px(0.) };
-        let menu = v_flex().items_start().gap(px(MENU_GAP)).children(bar).child(open.menu.clone());
-        Some(
-            layer
-                .child(
-                    deferred(
-                        anchored()
-                            .position(open.position - Point::new(px(0.), rise))
-                            .snap_to_window_with_margin(px(8.))
-                            .child(motion::fade_in("message-menu", motion::QUICK, menu)),
-                    )
-                    .with_priority(POPUP_PRIORITY),
-                )
-                .into_any_element(),
-        )
+        match live {
+            Some(event) => Target { thread: target.thread.clone(), event },
+            None => target.clone(),
+        }
     }
 
     pub fn toggle_reaction(&mut self, target: Target, key: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -2426,7 +2328,7 @@ impl ChatView {
         let discard = Button::new("cancel-recording")
             .ghost()
             .icon(Icon::new(Lucide::Trash).size(px(20.)))
-            .tooltip("Discard")
+            .on_hover(super::float::tip("Discard"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.recording = None;
                 cx.notify();
@@ -2452,7 +2354,7 @@ impl ChatView {
                         Button::new("preview-recording")
                             .ghost()
                             .icon(Icon::new(if playing { Lucide::Pause } else { Lucide::Play }).size(px(20.)))
-                            .tooltip(if playing { "Pause" } else { "Listen" })
+                            .on_hover(super::float::tip(if playing { "Pause" } else { "Listen" }))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
                     )
                     .child(
@@ -2499,7 +2401,7 @@ impl ChatView {
                     Button::new("stop-recording")
                         .ghost()
                         .icon(Icon::new(Lucide::Square).size(px(18.)))
-                        .tooltip("Stop and listen")
+                        .on_hover(super::float::tip("Stop and listen"))
                         .on_click(cx.listener(|this, _, window, cx| this.review_recording(window, cx))),
                 )
                 .child(send)
@@ -3166,10 +3068,7 @@ impl ChatView {
                                         .flex_none()
                                         .text_color(theme::text_muted())
                                         .child(Icon::new(Lucide::Lock).size(px(13.)))
-                                        .tooltip(|window, cx| {
-                                            gpui_component::tooltip::Tooltip::new("End-to-end encrypted")
-                                                .build(window, cx)
-                                        }),
+                                        .on_hover(super::float::tip("End-to-end encrypted")),
                                 )
                             }),
                     )
@@ -3189,18 +3088,22 @@ impl ChatView {
             )
             .child(div().flex_1())
             .when(CallsAvailable::now(cx) && !self.room.is_space, |this| {
-                this.child(Button::new("start-call").ghost().icon(Icon::new(Lucide::Phone)).tooltip("Call").on_click(
-                    cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.confirm_call(window, cx);
-                    }),
-                ))
+                this.child(
+                    Button::new("start-call")
+                        .ghost()
+                        .icon(Icon::new(Lucide::Phone))
+                        .on_hover(super::float::tip("Call"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.confirm_call(window, cx);
+                        })),
+                )
             })
             .child(
                 Button::new("open-find")
                     .ghost()
                     .icon(Icon::new(Lucide::Search))
-                    .tooltip("Search in this chat")
+                    .on_hover(super::float::tip("Search in this chat"))
                     .selected(self.find.is_some())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -3211,7 +3114,7 @@ impl ChatView {
                 Button::new("open-calendar")
                     .ghost()
                     .icon(Icon::new(Lucide::CalendarDays))
-                    .tooltip("Jump to date")
+                    .on_hover(super::float::tip("Jump to date"))
                     .selected(self.calendar.is_some())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -3223,7 +3126,7 @@ impl ChatView {
                 Button::new("open-thread-list")
                     .ghost()
                     .icon(Icon::new(Lucide::MessagesSquare))
-                    .tooltip("Threads")
+                    .on_hover(super::float::tip("Threads"))
                     .selected(self.thread_list.is_some())
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
@@ -3291,7 +3194,7 @@ fn preview_text(event: &EventEntry) -> String {
 }
 
 impl Render for ChatView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.maybe_paginate(cx);
 
         let context = Rc::new(RowContext {
@@ -3357,7 +3260,6 @@ impl Render for ChatView {
             .capture_action(cx.listener(Self::composer_down))
             .capture_action(cx.listener(Self::composer_enter))
             .capture_action(cx.listener(Self::composer_tab))
-            .children(self.message_menu_layer(window, cx))
             .child(self.header(cx))
             .children(self.find_bar(cx).map(|bar| motion::rise_in("find-bar", div().child(bar))))
             .children(self.live_share_bar(cx))
@@ -3427,18 +3329,21 @@ impl Render for ChatView {
                                 .gap_1()
                                 .when(!editing, |this| {
                                     let view = cx.entity().downgrade();
-                                    this.child(
-                                        Button::new("attach")
-                                            .ghost()
-                                            .flex_none()
-                                            .icon(Icon::new(Lucide::Paperclip).size(px(22.)))
-                                            .dropdown_menu_with_anchor(gpui::Anchor::BottomLeft, move |menu, _, _| {
-                                                let (files, poll) = (view.clone(), view.clone());
-                                                let live = |label: &'static str, minutes: u64| {
-                                                    let view = view.clone();
-                                                    PopupMenuItem::new(format!("Live location for {label}"))
-                                                        .icon(Icon::new(Lucide::MapPin))
-                                                        .on_click(move |_, window, cx| {
+                                    let button =
+                                        Button::new("attach").ghost().icon(Icon::new(Lucide::Paperclip).size(px(22.)));
+                                    this.child(super::float::dropdown(
+                                        "attach-menu",
+                                        button,
+                                        true,
+                                        move |menu, _, _| {
+                                            let (files, poll) = (view.clone(), view.clone());
+                                            let live = |label: &'static str, minutes: u64| {
+                                                let view = view.clone();
+                                                PopupMenuItem::new(format!("Live location for {label}"))
+                                                    .icon(Icon::new(Lucide::MapPin))
+                                                    .on_click(move |_, window, cx| {
+                                                        let view = view.clone();
+                                                        super::float::in_parent(window, cx, move |window, cx| {
                                                             view.update(cx, |this, cx| {
                                                                 this.confirm_live_share(
                                                                     Duration::from_secs(minutes * 60),
@@ -3448,31 +3353,35 @@ impl Render for ChatView {
                                                                 )
                                                             })
                                                             .ok();
-                                                        })
-                                                };
-                                                menu.item(
-                                                    PopupMenuItem::new("Photo or file\u{2026}")
-                                                        .icon(Icon::new(Lucide::Paperclip))
-                                                        .on_click(move |_, _, cx| {
-                                                            files.update(cx, |this, cx| this.pick_files(cx)).ok();
-                                                        }),
-                                                )
-                                                .item(
-                                                    PopupMenuItem::new("Poll\u{2026}")
-                                                        .icon(Icon::new(Lucide::ChartBar))
-                                                        .on_click(move |_, window, cx| {
+                                                        });
+                                                    })
+                                            };
+                                            menu.item(
+                                                PopupMenuItem::new("Photo or file\u{2026}")
+                                                    .icon(Icon::new(Lucide::Paperclip))
+                                                    .on_click(move |_, _, cx| {
+                                                        files.update(cx, |this, cx| this.pick_files(cx)).ok();
+                                                    }),
+                                            )
+                                            .item(
+                                                PopupMenuItem::new("Poll\u{2026}")
+                                                    .icon(Icon::new(Lucide::ChartBar))
+                                                    .on_click(move |_, window, cx| {
+                                                        let poll = poll.clone();
+                                                        super::float::in_parent(window, cx, move |window, cx| {
                                                             poll.update(cx, |this, cx| {
                                                                 this.open_poll_dialog(window, cx)
                                                             })
                                                             .ok();
-                                                        }),
-                                                )
-                                                .separator()
-                                                .item(live("15 minutes", 15))
-                                                .item(live("1 hour", 60))
-                                                .item(live("8 hours", 8 * 60))
-                                            }),
-                                    )
+                                                        });
+                                                    }),
+                                            )
+                                            .separator()
+                                            .item(live("15 minutes", 15))
+                                            .item(live("1 hour", 60))
+                                            .item(live("8 hours", 8 * 60))
+                                        },
+                                    ))
                                 })
                                 // Plain text on the chat background, no field frame.
                                 .child(
@@ -3491,7 +3400,7 @@ impl Render for ChatView {
                                                     .size(px(22.))
                                                     .text_color(theme::link()),
                                             )
-                                            .tooltip(if editing { "Save" } else { "Send" })
+                                            .on_hover(super::float::tip(if editing { "Save" } else { "Send" }))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.send(window, cx);
                                                 this.focus_composer(window, cx);
@@ -3504,7 +3413,7 @@ impl Render for ChatView {
                                             .ghost()
                                             .flex_none()
                                             .icon(Icon::new(Lucide::Mic).size(px(22.)))
-                                            .tooltip("Record a voice message")
+                                            .on_hover(super::float::tip("Record a voice message"))
                                             .on_click(
                                                 cx.listener(|this, _, window, cx| this.start_recording(window, cx)),
                                             ),
