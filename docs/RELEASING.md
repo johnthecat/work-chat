@@ -14,10 +14,12 @@ the changes since the last release.
 | `latest.json`, `WorkChat-<v>-macos.app.tar.gz`, `WorkChat-<v>-windows-x64.exe` and a `.minisig` for each update file | the `publish` job ([Updates](#updates)) | `ubuntu-24.04` |
 
 The workflow stops if the tag doesn't match `version` in `[workspace.package]`
-of `Cargo.toml`. Its build cache is saved only by runs on `main` (Run
-workflow on `main`), which a tag run then restores; pull-request builds can't
-write it. Run it on `main` shortly before tagging (caches unused for 7 days
-are dropped) and the tag builds much faster.
+of `Cargo.toml`. Its build cache is saved only by runs on `main`, which a
+tag run then restores; pull-request builds can't write it. Those runs start
+by themselves: on a push to `main` that changes the dependencies, the
+toolchain or the build, and weekly (caches unused for 7 days are dropped).
+They build without publishing or keeping anything. A tag pushed while one is
+still going builds from scratch: wait for it to finish.
 
 **Try it without releasing:** Actions > Release > Run workflow, on a
 branch. It builds everything and keeps the files as the run's artifacts.
@@ -133,8 +135,9 @@ only from this computer.
    installed copies don't update to it.
 3. Approve the `release` deployments in the Actions run, if the environment
    has reviewers: one for the macOS build, one for publishing (it signs the
-   updates). Building takes a while, longest for macOS (two architectures),
-   unless a run on `main` saved the cache.
+   updates). With the cache (see above) only Work Chat itself is built;
+   without it everything is, up to an hour, longest for macOS (two
+   architectures).
 4. The release is published when the run ends. Installed copies find the
    new version (`latest.json` is among its files) within about 4 hours. To
    try the files before anyone gets them, run Release by hand on the branch

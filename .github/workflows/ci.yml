@@ -20,7 +20,7 @@ concurrency:
 #
 # The cache is saved even when a check fails (cache-on-failure), so a red run
 # doesn't leave the next one to build everything again. CI only checks; the
-# Release workflow never restores a cache.
+# Release workflow keeps caches of its own (`v0-release`).
 
 jobs:
   # The same checks on every desktop. "macOS (portable)" builds the Linux and
