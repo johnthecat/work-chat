@@ -105,6 +105,9 @@ fn main() {
             titlebar: Some(gpui::TitlebarOptions { title: Some(APP_NAME.into()), ..TitleBar::title_bar_options() }),
             app_id: Some(APP_ID.to_owned()),
             window_min_size: Some(size(px(minimum.0), px(minimum.1))),
+            // On macOS the app moves the window from its top strip itself
+            // (views::window_strip); off macOS this does nothing.
+            app_owns_titlebar_drag: true,
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {

@@ -171,7 +171,10 @@ fn item(
             if event.standard_click() {
                 match &folder {
                     Folder::Space(id) => this.open_space(id.clone(), cx),
-                    _ => this.set_folder(folder.clone(), cx),
+                    _ => {
+                        this.set_folder(folder.clone(), cx);
+                        cx.emit(ChatListEvent::ShowList);
+                    }
                 }
             }
         }))

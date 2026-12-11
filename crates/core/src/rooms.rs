@@ -11,7 +11,7 @@ use matrix_sdk::{
     notification_settings::RoomNotificationMode,
     ruma::{
         OwnedRoomId, OwnedUserId, RoomId, UserId,
-        events::{SyncStateEvent, space::parent::SpaceParentEventContent},
+        events::{SyncStateEvent, receipt::SyncReceiptEvent, space::parent::SpaceParentEventContent},
     },
 };
 use matrix_sdk_ui::{
@@ -19,7 +19,7 @@ use matrix_sdk_ui::{
         RoomListItem,
         filters::{new_filter_all, new_filter_deduplicate_versions, new_filter_non_left},
     },
-    timeline::{LatestEventValue, RoomExt as _, TimelineDetails},
+    timeline::{LatestEventValue, LatestEventValueLocalState, RoomExt as _, TimelineDetails},
 };
 
 use crate::{
@@ -71,12 +71,23 @@ pub struct LastMessage {
 /// Whose a chat's latest message is.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sender {
-    Own,
+    /// The user's own, and how far it got.
+    Own(Delivery),
     /// Someone else, by name.
     Other(String),
     /// A room event (a join, a rename, an invitation): the text is the
     /// whole sentence, naming whoever did it.
     Event,
+}
+
+/// How far the user's own latest message got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    Sending,
+    Failed,
+    Sent,
+    /// Someone else has read it.
+    Seen,
 }
 
 /// A top-level space, shown as a folder.
@@ -153,10 +164,41 @@ impl Session {
             ])));
             let mut stream = std::pin::pin!(stream);
             let mut listening = HashSet::new();
-            while let Some(diffs) = stream.next().await {
-                let mut converted = Vec::with_capacity(diffs.len());
-                for diff in diffs {
-                    converted.push(convert_diff(diff, &client, &mut listening).await);
+            // Someone reading the user's message changes nothing the list
+            // watches, so read receipts redo the row themselves.
+            let (read_in, mut read) = tokio::sync::mpsc::unbounded_channel::<OwnedRoomId>();
+            let handler = client.add_event_handler(move |_: SyncReceiptEvent, room: Room| {
+                let _ = read_in.send(room.room_id().to_owned());
+                std::future::ready(())
+            });
+            let _handler = client.event_handler_drop_guard(handler);
+            // The list as sent, to find a row by its room.
+            let mut shown = imbl::Vector::new();
+            loop {
+                let converted = tokio::select! {
+                    diffs = stream.next() => {
+                        let Some(diffs) = diffs else { break };
+                        let mut converted = Vec::with_capacity(diffs.len());
+                        for diff in diffs {
+                            converted.push(convert_diff(diff, &client, &mut listening).await);
+                        }
+                        converted
+                    }
+                    Some(room_id) = read.recv() => {
+                        let Some(index) = shown.iter().position(|entry: &RoomEntry| entry.id == room_id && awaits_reading(entry))
+                        else {
+                            continue;
+                        };
+                        let Some(room) = client.get_room(&room_id) else { continue };
+                        let entry = room_entry(&room).await;
+                        if entry == shown[index] {
+                            continue;
+                        }
+                        vec![VectorDiff::Set { index, value: entry }]
+                    }
+                };
+                for diff in &converted {
+                    diff.clone().apply(&mut shown);
                 }
                 if sender.send(converted).is_err() {
                     break;
@@ -361,6 +403,11 @@ impl Session {
     }
 }
 
+/// The user's own latest message, which nobody else has read yet.
+fn awaits_reading(entry: &RoomEntry) -> bool {
+    matches!(&entry.last_message, Some(LastMessage { from: Sender::Own(Delivery::Sending | Delivery::Sent), .. }))
+}
+
 async fn convert_diff(
     diff: VectorDiff<RoomListItem>,
     client: &matrix_sdk::Client,
@@ -408,13 +455,22 @@ async fn room_entry(room: &Room) -> RoomEntry {
             let who = if is_own { "You".to_owned() } else { profile_name(&profile, &sender) };
             let (from, text) = match notice_summary(&content, &who, room.own_user_id()) {
                 Some(text) => (Sender::Event, text),
-                None if is_own => (Sender::Own, content_summary(&content)),
+                None if is_own => (Sender::Own(own_delivery(room).await), content_summary(&content)),
                 None => (Sender::Other(who), content_summary(&content)),
             };
             Some(LastMessage { from, text, timestamp: timestamp.0.into() })
         }
-        LatestEventValue::Local { timestamp, content, .. } => {
-            Some(LastMessage { from: Sender::Own, text: content_summary(&content), timestamp: timestamp.0.into() })
+        LatestEventValue::Local { timestamp, content, state, .. } => {
+            let delivery = match state {
+                LatestEventValueLocalState::IsSending => Delivery::Sending,
+                LatestEventValueLocalState::HasBeenSent => Delivery::Sent,
+                LatestEventValueLocalState::CannotBeSent => Delivery::Failed,
+            };
+            Some(LastMessage {
+                from: Sender::Own(delivery),
+                text: content_summary(&content),
+                timestamp: timestamp.0.into(),
+            })
         }
         LatestEventValue::RemoteInvite { timestamp, .. } => {
             Some(LastMessage { from: Sender::Event, text: "Invitation".to_owned(), timestamp: timestamp.0.into() })
@@ -450,6 +506,26 @@ async fn room_entry(room: &Room) -> RoomEntry {
         parent_spaces: parent_spaces(room).await,
         last_message,
     }
+}
+
+/// The user's own latest message, sent: seen once someone else's read
+/// receipt is on it. (Each person's receipt sits on the latest event they
+/// read, and nothing is later than this one.)
+async fn own_delivery(room: &Room) -> Delivery {
+    use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
+    let matrix_sdk::latest_events::LatestEventValue::Remote(event) = matrix_sdk::BaseRoom::latest_event(room) else {
+        return Delivery::Sent;
+    };
+    let Some(event_id) = event.event_id() else { return Delivery::Sent };
+    let own = room.own_user_id();
+    for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
+        if let Ok(receipts) = room.load_event_receipts(ReceiptType::Read, &thread, event_id).await
+            && receipts.iter().any(|(user, _)| user != own)
+        {
+            return Delivery::Seen;
+        }
+    }
+    Delivery::Sent
 }
 
 /// A direct chat without a photo of its own shows the other person's: from

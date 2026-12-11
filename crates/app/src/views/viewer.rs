@@ -666,6 +666,8 @@ impl Render for MediaViewer {
             .on_key_down(cx.listener(Self::on_key))
             .child(
                 h_flex()
+                    .relative()
+                    .child(super::window_drag::area())
                     .flex_none()
                     .h(px(56.))
                     // Clear the macOS window buttons, drawn over the content.

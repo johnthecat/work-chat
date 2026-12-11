@@ -461,6 +461,8 @@ impl Render for ProfilePanel {
         };
         // Filling the window, it goes back to the chat, from the left.
         let header = h_flex()
+            .relative()
+            .child(super::window_drag::area())
             .h(px(super::layout::HEADER_HEIGHT))
             .flex_none()
             .px_4()

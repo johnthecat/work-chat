@@ -2779,18 +2779,21 @@ impl ChatView {
         true
     }
 
-    fn mention_list(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn mention_list(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         let choices = self.mention_choices();
         if choices.is_empty() {
             return None;
         }
-        Some(v_flex().py_1().border_b_1().border_color(theme::divider()).children(choices.into_iter().enumerate().map(
-            |(ix, person)| {
+        // A card over the timeline's bottom; it takes the pointer, so nothing
+        // under it reacts.
+        Some(v_flex().id("mention-list").p_1().map(theme::card).occlude().children(
+            choices.into_iter().enumerate().map(|(ix, person)| {
                 h_flex()
                     .id(("mention", ix))
                     .gap_2()
-                    .px_4()
+                    .px_3()
                     .py_1()
+                    .rounded_lg()
                     .cursor_pointer()
                     .when(ix == self.mention_ix, |this| this.bg(theme::selected()).text_color(theme::on_selected()))
                     .when(ix != self.mention_ix, |this| this.hover(|this| this.bg(theme::hover())))
@@ -2806,8 +2809,8 @@ impl ChatView {
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.pick_mention(Some(ix), window, cx);
                     }))
-            },
-        )))
+            }),
+        ))
     }
 
     fn cancel_compose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3123,6 +3126,8 @@ impl ChatView {
         };
         h_flex()
             .id("chat-header")
+            .relative()
+            .child(super::window_drag::area())
             .h(px(super::layout::HEADER_HEIGHT))
             .flex_none()
             .px_4()
@@ -3377,8 +3382,8 @@ impl Render for ChatView {
             .child(
                 v_flex()
                     .flex_none()
+                    .relative()
                     .children(self.identity_banner(cx))
-                    .children(self.mention_list(cx).map(|list| motion::rise_in("mention-list", div().child(list))))
                     .children(banner.map(|banner| motion::rise_in("compose-banner", div().child(banner))))
                     .children(strip.map(|strip| motion::rise_in("attachment-strip", div().child(strip))))
                     .when_some(self.session.successor(&self.room.id), |this, (link, reason)| {
@@ -3498,7 +3503,18 @@ impl Render for ChatView {
                                     )
                                 }),
                         )
-                    }),
+                    })
+                    // Over the timeline, just above the composer; last, so
+                    // it paints over the composer's parts too.
+                    .children(self.mention_list(cx).map(|list| {
+                        div()
+                            .absolute()
+                            .left_2()
+                            .right_2()
+                            .bottom_full()
+                            .mb_1()
+                            .child(motion::rise_in("mention-list", list))
+                    })),
             );
         div().size_full().relative().child(chat).children(history).children(self.poll_dialog.clone())
     }

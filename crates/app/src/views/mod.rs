@@ -73,6 +73,7 @@ mod swipe;
 mod update;
 mod verification;
 mod viewer;
+mod window_drag;
 
 use std::{cell::Cell, rc::Rc};
 
@@ -277,6 +278,18 @@ impl Render for AppView {
         gpui_component::v_flex()
             .size_full()
             .child(drag_guard(self.pressed_at.clone()))
+            .child(window_drag::mover())
+            // The top strip, where the system's title bar would be: under
+            // everything, so what's drawn there takes the press first.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(gpui_component::TITLE_BAR_HEIGHT)
+                    .child(window_drag::area()),
+            )
             .bg(theme::chat_bg())
             .text_color(theme::text())
             .track_focus(&self.focus)

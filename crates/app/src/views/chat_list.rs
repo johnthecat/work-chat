@@ -26,7 +26,7 @@ use gpui_kit_assets::IconName as Lucide;
 use work_chat_core::{
     OwnedRoomId, OwnedUserId, Session, Vector,
     people::Person,
-    rooms::{RoomEntry, Sender, SpaceEntry},
+    rooms::{Delivery, LastMessage, RoomEntry, Sender, SpaceEntry},
     search::MessageHit,
     spaces::{SpaceChild, SpaceDirectory},
 };
@@ -63,6 +63,9 @@ pub enum ChatListEvent {
     OpenSpaceHome { space: OwnedRoomId, focus: Option<OwnedRoomId> },
     /// "Leave space…" was picked in a space's menu.
     LeaveSpace(OwnedRoomId),
+    /// A folder was picked in the rail: the list must show, whatever
+    /// covers it.
+    ShowList,
     /// "New space" was chosen.
     NewSpace,
     /// Picked in the rail: the settings window, or one of its actions.
@@ -1143,6 +1146,8 @@ impl ChatList {
     /// and a button that opens the search box.
     fn header(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let header = h_flex()
+            .relative()
+            .child(super::window_drag::area())
             .h(px(super::layout::HEADER_HEIGHT))
             .flex_none()
             .px_2()
@@ -1219,8 +1224,8 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
             let text = crate::format::one_line(&last.text);
             match (&last.from, room.is_direct) {
                 (Sender::Other(name), false) => (Some(name.clone().into()), text.into()),
-                (Sender::Own, false) => (Some("You".into()), text.into()),
-                (Sender::Own, true) => (None, format!("You: {text}").into()),
+                (Sender::Own(_), false) => (Some("You".into()), text.into()),
+                (Sender::Own(_), true) => (None, format!("You: {text}").into()),
                 // A room event names whoever did it.
                 (Sender::Event, _) | (Sender::Other(_), true) => (None, text.into()),
             }
@@ -1230,6 +1235,20 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
         None => (None, "".into()),
     };
     let time = room.last_message.as_ref().map(|last| format::list_time(last.timestamp));
+    // How far the user's own latest message got, before its time.
+    let delivery = match &room.last_message {
+        Some(LastMessage { from: Sender::Own(delivery), .. }) => Some(*delivery),
+        _ => None,
+    }
+    .map(|delivery| {
+        let (icon, color) = match delivery {
+            Delivery::Sending => (Lucide::Clock, muted),
+            Delivery::Failed => (Lucide::CircleAlert, if selected { muted } else { theme::danger() }),
+            Delivery::Sent => (Lucide::Check, muted),
+            Delivery::Seen => (Lucide::CheckCheck, if selected { muted } else { theme::accent() }),
+        };
+        Icon::new(icon).flex_none().size(px(14.)).text_color(color)
+    });
     let badge = has_unread(room).then(|| {
         let (bg, fg) = if selected {
             (theme::on_selected(), theme::selected())
@@ -1294,6 +1313,7 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
                         div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(room.name.clone()),
                     )
                     .children(mute)
+                    .children(delivery)
                     .children(time.map(|t| div().flex_none().text_caption().text_color(muted).child(t))),
             )
             // The badge, or the pin, sits at the bottom right.

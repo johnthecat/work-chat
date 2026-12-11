@@ -57,6 +57,7 @@ gpui_kit_assets::icon_assets!(
         EyeOff,
         UserMinus,
         Circle,
+        CircleAlert,
         CircleCheck,
         Square,
         SquareCheck,

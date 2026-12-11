@@ -420,6 +420,12 @@ impl MainView {
                 this.leave_space = Some(dialog);
                 cx.notify();
             }
+            ChatListEvent::ShowList => {
+                let chat_open = this.chat.is_some() || this.preview.is_some();
+                if this.fit(window, cx)(chat_open, this.profile.is_some()).list_mode() == ListMode::Hidden {
+                    this.back_to_list(cx);
+                }
+            }
             ChatListEvent::NewSpace => {
                 this.edit_request = Some((EditTarget::NewSpace, vec![Field::text("Name", String::new())]));
                 cx.notify();
@@ -767,6 +773,15 @@ impl MainView {
     /// [`Render::render`]), the last one ends it.
     fn start_slide(&mut self, view: AnyView, depth: Depth, out: bool, from: f32) {
         self.slide = Some(Slide { view, depth, out, from, start: Instant::now() });
+    }
+
+    /// The columns the window has room for, given whether a chat and the
+    /// info panel are open.
+    fn fit(&self, window: &Window, cx: &gpui::App) -> impl Fn(bool, bool) -> Columns + use<> {
+        let viewport = window.viewport_size().width;
+        let width = f32::from(viewport - px(super::rail::WIDTH));
+        let list_width = f32::from(self.chat_list.read(cx).column_width(viewport));
+        move |chat, profile| layout::columns(width, list_width, chat, profile)
     }
 
     /// Takes the column a narrow window shows off it, as its back button
@@ -1640,9 +1655,8 @@ impl Render for MainView {
         // where that would.
         let viewport = window.viewport_size().width;
         let width = viewport - px(super::rail::WIDTH);
-        let list_width = f32::from(self.chat_list.read(cx).column_width(viewport));
         let chat_open = self.chat.is_some() || self.preview.is_some();
-        let fit = |chat, profile| layout::columns(f32::from(width), list_width, chat, profile);
+        let fit = self.fit(window, cx);
         let columns = fit(chat_open, self.profile.is_some());
         let list_hidden = columns.list_mode() == ListMode::Hidden;
         if let Some(chat) = &self.chat {
