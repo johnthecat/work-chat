@@ -63,6 +63,8 @@ const DATE_GAP: f32 = 14.;
 const JUST_ARRIVED_MS: u64 = 2000;
 /// Under the newest row, above the composer.
 const BOTTOM_GAP: f32 = 10.;
+/// On each side of a row, except the unread line.
+const ROW_INSET: f32 = 12.;
 
 pub fn render_row(context: &RowContext, ix: usize, view: WeakEntity<ChatView>, cx: &mut App) -> AnyElement {
     let kind = row_kind(context, ix);
@@ -72,6 +74,9 @@ pub fn render_row(context: &RowContext, ix: usize, view: WeakEntity<ChatView>, c
     });
     div()
         .pt(px(gap))
+        // The list gives rows no side padding, so the unread line can run
+        // from edge to edge; every other row keeps its inset.
+        .when(kind != Some(RowKind::Unread), |this| this.px(px(ROW_INSET)))
         .when(ix + 1 == context.items.len(), |this| this.pb(px(BOTTOM_GAP)))
         .children(kind.map(|kind| row_content(context, ix, kind, view, cx)))
         .into_any_element()

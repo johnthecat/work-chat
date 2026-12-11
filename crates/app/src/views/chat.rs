@@ -3291,8 +3291,9 @@ impl Render for ChatView {
         })
         // Our own button: the library's lets a click through to a link under it.
         .jump_button(false)
-        // Rows space themselves: room changes in a row sit closer.
-        .with_row_style(StyleRefinement::default().pb(px(0.)))
+        // Rows space and inset themselves: room changes in a row sit
+        // closer, and the unread line runs from edge to edge.
+        .with_row_style(StyleRefinement::default().pb(px(0.)).px(px(0.)))
         .size_full();
 
         let body = if let Some(error) = &self.error.clone().filter(|_| self.timeline.is_none()) {
