@@ -78,7 +78,11 @@ fn main() {
         .expect("failed to start the tokio runtime");
     let handle = tokio.handle().clone();
 
-    gpui_platform::application().with_assets(assets::AppAssets).run(move |cx: &mut App| {
+    let application = gpui_platform::application().with_assets(assets::AppAssets);
+    // The Dock icon, clicked while the app is hidden, brings it back.
+    #[cfg(target_os = "macos")]
+    application.on_reopen(|cx| cx.activate(true));
+    application.run(move |cx: &mut App| {
         runtime::init(handle, cx);
         gpui_component::init(cx);
         media::MediaCache::init(cx);
@@ -111,6 +115,13 @@ fn main() {
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
+            // On macOS closing the window only hides the app, as Mac apps
+            // do: it keeps syncing and notifying until it is quit.
+            #[cfg(target_os = "macos")]
+            window.on_window_should_close(cx, |_, cx| {
+                cx.hide();
+                false
+            });
             // "System" follows light and dark mode as it changes.
             window
                 .observe_window_appearance(|_, cx| {
