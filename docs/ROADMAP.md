@@ -30,6 +30,18 @@ Ground rules for everything here:
   (`pins.rs`) say "🎵 Audio" for a voice message; use `content_summary`.
 - [ ] **Typing indicator:** add the user ID when two members share a name
   (`member_name`), so nobody can pass as someone else.
+- [ ] **AI agents, what the security review left:**
+  - Sending is all or nothing: let the user pick which agents may send,
+    and where (an agent misled by what it reads could post it anywhere).
+  - `preview_room`, `get_space`, `get_user` and `open` make the homeserver
+    ask any server an agent names, even with sending off.
+  - The server has no cap on connections and no header timeout.
+  - `get_attachment` trusts the sender's file size: cap the download
+    while it streams.
+  - Off macOS, other programs can change the keychain's agent list.
+  - "Last used" is saved only at the agent's next refresh (up to an hour).
+  - Make every `Backend` method take its input type and return its result
+    type, so `tools::call` needs no wrappers.
 
 ## Done
 
@@ -46,4 +58,5 @@ Ground rules for everything here:
 - **Platforms:** Linux and Windows versions of every macOS-only part.
 - **Releases and updates:** a tag builds, attests and publishes every
   platform; the app updates itself from signed releases.
-- **AI agents:** an MCP server with OAuth and per-agent logs, off by default.
+- **AI agents:** an MCP server with OAuth and per-agent logs, off by default;
+  agents may send labelled notices when the user allows it.
