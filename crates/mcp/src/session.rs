@@ -4,7 +4,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -111,7 +111,7 @@ impl Backend for SessionBackend {
             if !matches!(room.state(), RoomState::Joined | RoomState::Invited) {
                 continue;
             }
-            if in_space.as_ref().is_some_and(|rooms| !rooms.iter().any(|id| id == room.room_id())) {
+            if in_space.as_ref().is_some_and(|rooms| !rooms.contains(room.room_id())) {
                 continue;
             }
             let direct = room.is_direct().await.unwrap_or(false);
@@ -153,7 +153,7 @@ impl Backend for SessionBackend {
             let room_id = room.room_id().to_string();
             let name = room.cached_display_name().map(|name| name.to_string());
             let alias = room.canonical_alias().map(|alias| alias.to_string());
-            let direct_user = direct_user(&room).await;
+            let direct_user = room.is_direct().await.unwrap_or(false).then(|| direct_user(&room)).flatten();
             let fields = [name.as_deref(), alias.as_deref(), Some(room_id.as_str()), direct_user.as_deref()];
             let Some(rank) = rank(&needle, fields.into_iter().flatten()) else { continue };
             let recency = room.recency_stamp().map(u64::from).unwrap_or(0);
@@ -169,7 +169,7 @@ impl Backend for SessionBackend {
 
     async fn get_room(&self, link: &str) -> Result<RoomDetails> {
         let session = self.session()?;
-        let room = room(&session, link).await?;
+        let room = member_room(&session, &room_of(link)?.0, true).await?;
         let room_id = room.room_id();
         let invited = room.state() == RoomState::Invited;
         let settings = if invited { None } else { session.room_settings(room_id).await.ok() };
@@ -263,7 +263,7 @@ impl Backend for SessionBackend {
     async fn get_user(&self, input: UserInput) -> Result<UserDetails> {
         use work_chat_core::people::Presence as Seen;
         let session = self.session()?;
-        let user_id = match parse_link(input.user.trim())? {
+        let user_id = match parse_link(&input.user)? {
             Permalink::User(user_id) => user_id,
             Permalink::Room { .. } => bail!("this is a room's link, not a person's"),
         };
@@ -296,83 +296,71 @@ impl Backend for SessionBackend {
 
     async fn read_messages(&self, input: ReadMessagesInput) -> Result<MessagePage> {
         let session = self.session()?;
-        let (room, event) = match parse_link(input.room.trim())? {
-            Permalink::Room { room, event, .. } => (joined_room(&session, &room).await?, event),
-            Permalink::User(_) => bail!("this is a person's link, not a room's"),
-        };
+        let (room, event, _) = room_of(&input.room)?;
+        let room = member_room(&session, &room, false).await?;
         let room_id = room.room_id().to_owned();
-        let via = room.route().await.unwrap_or_default();
         let limit = limit(input.limit, 30);
         let with_events = input.include_events == Some(true);
         let keep = move |entry: &EventEntry| with_events || !entry.is_service();
-        let page = async |timeline: &RoomTimeline, mut span: Span, older: bool, newer: bool| {
-            resolve_replies(timeline, &mut span.entries, &room_id, &via).await;
-            let messages = convert(&span.entries, &room_id, &via);
-            MessagePage {
-                room_id: room_id.to_string(),
-                thread_root: None,
-                older: older.then(|| messages.first().map(|m| m.event_id.clone())).flatten(),
-                newer: newer.then(|| messages.last().map(|m| m.event_id.clone())).flatten(),
-                messages,
-                hidden_events: span.hidden,
-            }
-        };
-        if let Some(before) = &input.before {
-            let before = event_id(before)?;
+        let (timeline, span, anchor) = if let Some(before) = &input.before {
+            let before = event_in(&session, &room_id, before).await?;
             let timeline = session.open_timeline_at(&room_id, before.clone(), PAGE).await?;
             let span = older(&timeline, Some(&before), limit, &keep).await?;
-            let more = span.more;
-            return Ok(page(&timeline, span, more, true).await);
-        }
-        if let Some(after) = &input.after {
-            let after = event_id(after)?;
+            (timeline, span, Some(before))
+        } else if let Some(after) = &input.after {
+            let after = event_in(&session, &room_id, after).await?;
             let timeline = session.open_timeline_at(&room_id, after.clone(), PAGE).await?;
             let span = newer(&timeline, &after, limit, &keep).await?;
-            let more = span.more;
-            return Ok(page(&timeline, span, true, more).await);
-        }
-        if let Some(event) = event {
+            (timeline, span, Some(after))
+        } else if let Some(event) = event {
             // Around the message: half before it, then it and what follows.
             let timeline = session.open_timeline_at(&room_id, event.clone(), limit as u16).await?;
             let before = older(&timeline, Some(&event), limit / 2, &keep).await?;
             let target = find(&timeline.entries().await, &event).context("the message was not found in this room")?;
             let after = newer(&timeline, &event, limit - before.entries.len() - 1, &keep).await?;
             let span = Span {
-                more: before.more,
+                older: before.older,
+                newer: after.newer,
                 hidden: before.hidden + after.hidden,
                 entries: before.entries.into_iter().chain([target]).chain(after.entries).collect(),
             };
-            let more = span.more;
-            let mut page = page(&timeline, span, more, true).await;
-            page.thread_root = session.thread_root(&room_id, &event).await.ok().flatten().map(|root| root.to_string());
-            return Ok(page);
-        }
-        let timeline = session.open_timeline(&room_id).await?;
-        let span = older(&timeline, None, limit, &keep).await?;
-        let more = span.more;
-        Ok(page(&timeline, span, more, false).await)
+            (timeline, span, Some(event))
+        } else {
+            let timeline = session.open_timeline(&room_id).await?;
+            let span = older(&timeline, None, limit, &keep).await?;
+            (timeline, span, None)
+        };
+        // Around a reply in a thread, the timeline is the thread's.
+        let thread_root = match &anchor {
+            Some(anchor) => session.thread_root(&room_id, anchor).await.ok().flatten(),
+            None => None,
+        };
+        Ok(page(&room, &timeline, span, thread_root).await)
     }
 
     async fn read_thread(&self, input: ReadThreadInput) -> Result<MessagePage> {
         let session = self.session()?;
-        let (room, event) = message(&session, input.message.trim()).await?;
+        let (room, event) = message(&session, &input.message).await?;
         let room_id = room.room_id().to_owned();
         let root = session.thread_root(&room_id, &event).await?.unwrap_or(event);
-        let via = room.route().await.unwrap_or_default();
-        let thread = session.open_timeline(&room_id).await?.open_thread(root.clone()).await?;
-        let before = input.before.as_deref().map(event_id).transpose()?;
-        let mut span = older(&thread, before.as_ref(), limit(input.limit, 30), &|_| true).await?;
-        resolve_replies(&thread, &mut span.entries, &room_id, &via).await;
-        let (more, hidden_events) = (span.more, span.hidden);
-        let messages = convert(&span.entries, &room_id, &via);
-        Ok(MessagePage {
-            room_id: room_id.to_string(),
-            thread_root: Some(root.to_string()),
-            older: more.then(|| messages.first().map(|m| m.event_id.clone())).flatten(),
-            newer: before.is_some().then(|| messages.last().map(|m| m.event_id.clone())).flatten(),
-            messages,
-            hidden_events,
-        })
+        let before = match &input.before {
+            Some(before) => Some(event_in(&session, &room_id, before).await?),
+            None => None,
+        };
+        let timeline = match &before {
+            // Opened at a reply, the timeline is the reply's thread, however
+            // long it is.
+            Some(before) if *before != root => {
+                let thread = session.thread_root(&room_id, before).await?;
+                ensure!(thread.as_ref() == Some(&root), "`before` is not a reply in this thread");
+                session.open_timeline_at(&room_id, before.clone(), PAGE).await?
+            }
+            _ => session.open_timeline(&room_id).await?.open_thread(root.clone()).await?,
+        };
+        let mut span = older(&timeline, before.as_ref(), limit(input.limit, 30), &|_| true).await?;
+        // Threads are read back from their newest reply only.
+        span.newer = None;
+        Ok(page(&room, &timeline, span, Some(root)).await)
     }
 
     async fn list_threads(&self, input: ListThreadsInput) -> Result<ThreadList> {
@@ -405,8 +393,7 @@ impl Backend for SessionBackend {
         let (room, event) = message(&session, link).await?;
         let room_id = room.room_id().to_owned();
         let via = room.route().await.unwrap_or_default();
-        let timeline = session.open_timeline_at(&room_id, event.clone(), 0).await?;
-        let entry = find(&timeline.entries().await, &event).context("the message was not found in this room")?;
+        let (timeline, entry) = load_message(&session, &room_id, &event).await?;
         let mut entries = [entry];
         resolve_replies(&timeline, &mut entries, &room_id, &via).await;
         let [entry] = entries;
@@ -465,7 +452,7 @@ impl Backend for SessionBackend {
         let room_id = room.room_id();
         let via = room.route().await.unwrap_or_default();
         let mut pins = session.pinned_messages(room_id);
-        let pinned = tokio::time::timeout(FIRST_VALUE, pins.next()).await.ok().flatten().unwrap_or_default();
+        let pinned = first_value(pins.next(), "the pinned messages").await?;
         Ok(PinnedMessages {
             room_id: room_id.to_string(),
             messages: pinned
@@ -483,7 +470,7 @@ impl Backend for SessionBackend {
     async fn list_spaces(&self) -> Result<Vec<Space>> {
         let session = self.session()?;
         let mut feed = session.spaces();
-        let entries = tokio::time::timeout(FIRST_VALUE, feed.next()).await.ok().flatten().unwrap_or_default();
+        let entries = first_value(feed.next(), "the spaces").await?;
         let mut spaces = Vec::with_capacity(entries.len());
         for entry in entries {
             let link = match session.client().get_room(&entry.id) {
@@ -512,10 +499,7 @@ impl Backend for SessionBackend {
 
     async fn preview_room(&self, link: &str) -> Result<RoomCard> {
         let session = self.session()?;
-        let (room, via) = match parse_link(link)? {
-            Permalink::Room { room, via, .. } => (room, via),
-            Permalink::User(_) => bail!("this is a person's link, not a room's"),
-        };
+        let (room, _, via) = room_of(link)?;
         Ok(card(&session, &session.room_card(&room, via).await?))
     }
 
@@ -544,23 +528,19 @@ impl Backend for SessionBackend {
 
     async fn get_attachment(&self, input: AttachmentInput) -> Result<Attachment> {
         let session = self.session()?;
-        let (room, event) = message(&session, input.message.trim()).await?;
+        let (room, event) = message(&session, &input.message).await?;
         let room_id = room.room_id().to_owned();
-        let entry = load_message(&session, &room_id, &event).await?;
-        let (kind, item) = match &entry.body {
-            EventBody::Image(item) => (MessageKind::Image, item),
-            EventBody::Video(item) => (MessageKind::Video, item),
-            EventBody::Audio(item) => (MessageKind::Audio, item),
-            EventBody::Voice { item, .. } => (MessageKind::Voice, item),
-            EventBody::File(item) => (MessageKind::File, item),
-            EventBody::Sticker(item) => (MessageKind::Sticker, item),
-            _ => bail!("this message has no file"),
-        };
+        let (_, entry) = load_message(&session, &room_id, &event).await?;
+        let (kind, item) = file_of(&entry.body).context("this message has no file")?;
         let thumbnail = input.thumbnail == Some(true);
-        if !thumbnail && let Some(size) = item.size_bytes {
+        // Encrypted files have no thumbnails made by their server: without
+        // one of its own, the file is its thumbnail.
+        let whole = !thumbnail || (item.thumbnail.is_none() && item.media.is_encrypted());
+        if whole && let Some(size) = item.size_bytes {
             ensure!(
                 size as usize <= MAX_ATTACHMENT,
-                "the file is {size} bytes, over the {MAX_ATTACHMENT} this returns; ask for the thumbnail"
+                "the file is {size} bytes, over the {MAX_ATTACHMENT} this returns{}",
+                if thumbnail { ", and has no thumbnail" } else { "; ask for the thumbnail" }
             );
         }
         let (media, bytes) = match (thumbnail, &item.thumbnail) {
@@ -632,18 +612,20 @@ impl Backend for SessionBackend {
              AI agents > Let agents send messages"
         );
         let session = self.session()?;
-        let room = match parse_link(input.room.trim())? {
-            Permalink::Room { room, event: None, .. } => joined_room(&session, &room).await?,
-            Permalink::Room { .. } => bail!("`room` is a message's link: give the room, and the message as `reply_to`"),
-            Permalink::User(_) => {
-                bail!("this is a person's link, not a room's: search_users gives your direct chat with them")
-            }
+        let (room, event, _) = room_of(&input.room)?;
+        ensure!(event.is_none(), "`room` is a message's link: give the room, and the message as `reply_to`");
+        let room = member_room(&session, &room, false).await?;
+        let reply_to = match &input.reply_to {
+            Some(message) => Some(event_in(&session, room.room_id(), message).await?),
+            None => None,
         };
-        let placement = match (input.reply_to.as_deref(), input.in_thread == Some(true)) {
+        let placement = match (reply_to, input.in_thread == Some(true)) {
             (None, _) => Placement::Room,
-            (Some(message), false) => Placement::ReplyTo(event_id(message)?),
-            (Some(message), true) => Placement::Thread(event_id(message)?),
+            (Some(message), false) => Placement::ReplyTo(message),
+            (Some(message), true) => Placement::Thread(message),
         };
+        // Again, in case the user turned sending off meanwhile.
+        ensure!(*self.sending.borrow(), "the user has stopped letting agents send messages");
         self.take_turn()?;
         let event_id = agent_messages::send(&room, agent, input.text.trim(), placement).await?;
         let via = room.route().await.unwrap_or_default();
@@ -655,12 +637,20 @@ impl Backend for SessionBackend {
     }
 }
 
+/// What a room link names: the room, the message if it names one, and
+/// servers to reach the room through.
+fn room_of(link: &str) -> Result<(OwnedRoomOrAliasId, Option<OwnedEventId>, Vec<OwnedServerName>)> {
+    match parse_link(link)? {
+        Permalink::Room { room, event, via } => Ok((room, event, via)),
+        Permalink::User(_) => {
+            bail!("this is a person's link, not a room's: search_users gives the direct chat with them")
+        }
+    }
+}
+
 /// The room ID a room link names, resolving an address.
 async fn room_id_of(session: &Session, link: &str) -> Result<OwnedRoomId> {
-    match parse_link(link.trim())? {
-        Permalink::Room { room, .. } => resolve(session, &room).await,
-        Permalink::User(_) => bail!("this is a person's link, not a room's"),
-    }
+    resolve(session, &room_of(link)?.0).await
 }
 
 async fn resolve(session: &Session, room: &OwnedRoomOrAliasId) -> Result<OwnedRoomId> {
@@ -673,59 +663,52 @@ async fn resolve(session: &Session, room: &OwnedRoomOrAliasId) -> Result<OwnedRo
     }
 }
 
-/// A room the user is in or invited to.
-async fn room(session: &Session, link: &str) -> Result<matrix_sdk::Room> {
-    let room_id = room_id_of(session, link).await?;
+/// A room the user is in, or, with `invited`, also one they're invited to.
+async fn member_room(session: &Session, room: &OwnedRoomOrAliasId, invited: bool) -> Result<matrix_sdk::Room> {
+    let room_id = resolve(session, room).await?;
     match session.client().get_room(&room_id) {
-        Some(room) if matches!(room.state(), RoomState::Joined | RoomState::Invited) => Ok(room),
+        Some(room) if room.state() == RoomState::Joined => Ok(room),
+        Some(room) if room.state() == RoomState::Invited => match invited {
+            true => Ok(room),
+            false => bail!("the user is only invited to this room; get_room tells about it"),
+        },
         _ => bail!("the user is not in this room; preview_room tells what its server shares about it"),
     }
 }
 
 /// A room the user is in, from a link.
 async fn joined(session: &Session, link: &str) -> Result<matrix_sdk::Room> {
-    match parse_link(link.trim())? {
-        Permalink::Room { room, .. } => joined_room(session, &room).await,
-        Permalink::User(_) => bail!("this is a person's link, not a room's"),
-    }
-}
-
-/// A room the user is in.
-async fn joined_room(session: &Session, room: &OwnedRoomOrAliasId) -> Result<matrix_sdk::Room> {
-    let room_id = resolve(session, room).await?;
-    match session.client().get_room(&room_id) {
-        Some(room) if room.state() == RoomState::Joined => Ok(room),
-        Some(room) if room.state() == RoomState::Invited => {
-            bail!("the user is only invited to this room; get_room tells about it")
-        }
-        _ => bail!("the user is not in this room; preview_room tells what its server shares about it"),
-    }
+    member_room(session, &room_of(link)?.0, false).await
 }
 
 /// The room and ID of the message a link points at.
 async fn message(session: &Session, link: &str) -> Result<(matrix_sdk::Room, OwnedEventId)> {
-    match parse_link(link)? {
-        Permalink::Room { room, event: Some(event), .. } => Ok((joined_room(session, &room).await?, event)),
+    match room_of(link)? {
+        (room, Some(event), _) => Ok((member_room(session, &room, false).await?, event)),
         _ => bail!("not a message link: expected https://matrix.to/#/!room:server/$event"),
     }
 }
 
-/// An event ID, given as `$id` or as a message link.
-fn event_id(text: &str) -> Result<OwnedEventId> {
+/// An event in `room`, given as `$id` or as the message's link.
+async fn event_in(session: &Session, room: &RoomId, text: &str) -> Result<OwnedEventId> {
     let text = text.trim();
     if let Ok(id) = OwnedEventId::try_from(text) {
         return Ok(id);
     }
     match Permalink::parse(text) {
-        Some(Permalink::Room { event: Some(event), .. }) => Ok(event),
+        Some(Permalink::Room { room: linked, event: Some(event), .. }) => {
+            ensure!(resolve(session, &linked).await? == room, "{event} is a message in another room");
+            Ok(event)
+        }
         _ => bail!("not an event ID: expected $id (or a message link)"),
     }
 }
 
-/// One message, as the timeline shows it.
-async fn load_message(session: &Session, room_id: &RoomId, event: &OwnedEventId) -> Result<EventEntry> {
-    let timeline = session.open_timeline_at(room_id, event.clone(), 0).await?;
-    find(&timeline.entries().await, event).context("the message was not found in this room")
+/// One message, as the timeline shows it, and the timeline around it.
+async fn load_message(session: &Session, room_id: &RoomId, event: &EventId) -> Result<(RoomTimeline, EventEntry)> {
+    let timeline = session.open_timeline_at(room_id, event.to_owned(), 0).await?;
+    let entry = find(&timeline.entries().await, event).context("the message was not found in this room")?;
+    Ok((timeline, entry))
 }
 
 fn find(entries: &[TimelineEntry], event: &EventId) -> Option<EventEntry> {
@@ -740,10 +723,32 @@ fn with_ids(entries: &[TimelineEntry]) -> Vec<&EventEntry> {
 /// Messages found in a stretch of a timeline.
 struct Span {
     entries: Vec<EventEntry>,
-    /// There may be more beyond them.
-    more: bool,
+    /// Where the page before the stretch ends (`before`); none at the start.
+    older: Option<OwnedEventId>,
+    /// Where the page after the stretch starts (`after`); none at the end.
+    newer: Option<OwnedEventId>,
     /// Events `keep` left out of the stretch.
     hidden: u32,
+}
+
+/// A page of messages from a stretch of `timeline`.
+async fn page(
+    room: &matrix_sdk::Room,
+    timeline: &RoomTimeline,
+    mut span: Span,
+    thread_root: Option<OwnedEventId>,
+) -> MessagePage {
+    let room_id = room.room_id();
+    let via = room.route().await.unwrap_or_default();
+    resolve_replies(timeline, &mut span.entries, room_id, &via).await;
+    MessagePage {
+        room_id: room_id.to_string(),
+        thread_root: thread_root.map(|root| root.to_string()),
+        messages: span.entries.iter().filter_map(|entry| message_of(entry, room_id, &via)).collect(),
+        older: span.older.map(|id| id.to_string()),
+        newer: span.newer.map(|id| id.to_string()),
+        hidden_events: span.hidden,
+    }
 }
 
 /// Up to `limit` messages before `anchor` (the newest, without one),
@@ -770,9 +775,12 @@ async fn older(
                 // The stretch starts at the first message returned, or at
                 // the oldest loaded when all of them are.
                 let from = if start > 0 { kept[start] } else { 0 };
+                let id = |at: usize| ordered.get(at).and_then(|entry| entry.event_id.clone());
                 return Ok(Span {
                     entries: kept[start..].iter().map(|&at| ordered[at].clone()).collect(),
-                    more: start > 0 || !at_start,
+                    older: (start > 0 || !at_start).then(|| id(from)).flatten(),
+                    // The page after starts with the anchor.
+                    newer: anchor.and(end.checked_sub(1)).and_then(id),
                     hidden: (from..end).filter(|&at| !keep(ordered[at])).count() as u32,
                 });
             }
@@ -803,9 +811,12 @@ async fn newer(
         if kept.len() > limit || at_end || round == MAX_PAGES {
             // The stretch ends before the first message not returned.
             let to = kept.get(limit).copied().unwrap_or(ordered.len());
+            let id = |at: usize| ordered.get(at).and_then(|entry| entry.event_id.clone());
             return Ok(Span {
                 entries: kept.iter().take(limit).map(|&at| ordered[at].clone()).collect(),
-                more: kept.len() > limit || !at_end,
+                // The page before ends with the anchor.
+                older: id(at + 1).or_else(|| Some(anchor.clone())),
+                newer: (kept.len() > limit || !at_end).then(|| id(to - 1)).flatten(),
                 hidden: (at + 1..to).filter(|&at| !keep(ordered[at])).count() as u32,
             });
         }
@@ -870,16 +881,23 @@ fn one_line(entry: &EventEntry, room_id: &RoomId, via: &[OwnedServerName]) -> St
     cut(&text, 200)
 }
 
-fn convert(entries: &[EventEntry], room_id: &RoomId, via: &[OwnedServerName]) -> Vec<Message> {
-    entries.iter().filter_map(|entry| message_of(entry, room_id, via)).collect()
+/// The file a message carries, and the kind of message that makes it.
+fn file_of(body: &EventBody) -> Option<(MessageKind, &MediaItem)> {
+    Some(match body {
+        EventBody::Image(item) => (MessageKind::Image, item),
+        EventBody::Video(item) => (MessageKind::Video, item),
+        EventBody::Sticker(item) => (MessageKind::Sticker, item),
+        EventBody::Audio(item) => (MessageKind::Audio, item),
+        EventBody::Voice { item, .. } => (MessageKind::Voice, item),
+        EventBody::File(item) => (MessageKind::File, item),
+        _ => return None,
+    })
 }
 
 fn message_of(entry: &EventEntry, room_id: &RoomId, via: &[OwnedServerName]) -> Option<Message> {
     let event_id = entry.event_id.as_ref()?;
-    let mut attachment = None;
-    let mut poll = None;
-    let mut location = None;
-    let media = |item: &MediaItem| AttachmentMeta {
+    let file = file_of(&entry.body);
+    let attachment = file.map(|(_, item)| AttachmentMeta {
         filename: item.filename.clone(),
         mimetype: item.mimetype.clone(),
         size_bytes: item.size_bytes,
@@ -887,7 +905,9 @@ fn message_of(entry: &EventEntry, room_id: &RoomId, via: &[OwnedServerName]) -> 
         height: item.height,
         duration_seconds: item.duration_secs,
         has_thumbnail: item.thumbnail.is_some(),
-    };
+    });
+    let mut poll = None;
+    let mut location = None;
     let (kind, text) = match &entry.body {
         EventBody::Text { kind, body, .. } => (
             match kind {
@@ -897,29 +917,14 @@ fn message_of(entry: &EventEntry, room_id: &RoomId, via: &[OwnedServerName]) -> 
             },
             Some(body.clone()),
         ),
-        EventBody::Image(item) => {
-            attachment = Some(media(item));
-            (MessageKind::Image, item.caption.clone())
-        }
-        EventBody::Video(item) => {
-            attachment = Some(media(item));
-            (MessageKind::Video, item.caption.clone())
-        }
-        EventBody::Sticker(item) => {
-            attachment = Some(media(item));
-            (MessageKind::Sticker, item.caption.clone())
-        }
-        EventBody::Audio(item) => {
-            attachment = Some(media(item));
-            (MessageKind::Audio, item.caption.clone())
-        }
-        EventBody::Voice { item, .. } => {
-            attachment = Some(media(item));
-            (MessageKind::Voice, item.caption.clone())
-        }
-        EventBody::File(item) => {
-            attachment = Some(media(item));
-            (MessageKind::File, item.caption.clone())
+        EventBody::Image(_)
+        | EventBody::Video(_)
+        | EventBody::Sticker(_)
+        | EventBody::Audio(_)
+        | EventBody::Voice { .. }
+        | EventBody::File(_) => {
+            let (kind, item) = file?;
+            (kind, item.caption.clone())
         }
         EventBody::Redacted => (MessageKind::Redacted, None),
         EventBody::Undecryptable(reason) => (MessageKind::Undecryptable, Some(undecryptable(*reason).to_owned())),
@@ -1018,10 +1023,10 @@ fn undecryptable(reason: Undecryptable) -> &'static str {
 /// A room's summary.
 async fn summary(room: &matrix_sdk::Room) -> Room {
     let room_id = room.room_id().to_string();
-    let direct_user = direct_user(room).await;
+    let direct = room.is_direct().await.unwrap_or(false);
     Room {
         name: room.cached_display_name().map(|name| name.to_string()).unwrap_or_else(|| room_id.clone()),
-        kind: match (room.is_space(), room.is_direct().await.unwrap_or(false)) {
+        kind: match (room.is_space(), direct) {
             (true, _) => RoomKind::Space,
             (false, true) => RoomKind::Direct,
             (false, false) => RoomKind::Group,
@@ -1030,7 +1035,7 @@ async fn summary(room: &matrix_sdk::Room) -> Room {
             RoomState::Invited => Membership::Invited,
             _ => Membership::Joined,
         },
-        direct_user,
+        direct_user: direct.then(|| direct_user(room)).flatten(),
         alias: room.canonical_alias().map(|alias| alias.to_string()),
         topic: room.topic().filter(|topic| !topic.trim().is_empty()).map(|topic| cut(&topic, MAX_TOPIC)),
         members: room.joined_members_count(),
@@ -1046,14 +1051,15 @@ async fn summary(room: &matrix_sdk::Room) -> Room {
     }
 }
 
-async fn direct_user(room: &matrix_sdk::Room) -> Option<String> {
-    if !room.is_direct().await.unwrap_or(false) {
-        return None;
-    }
-    room.direct_targets()
-        .iter()
-        .find_map(|target| OwnedUserId::try_from(target.as_str()).ok())
-        .map(|user| user.to_string())
+/// Whom a direct chat is with.
+fn direct_user(room: &matrix_sdk::Room) -> Option<String> {
+    room.direct_targets().iter().find_map(|target| target.as_user_id().map(ToString::to_string))
+}
+
+/// The first value of a live list, such as the spaces, waiting a while.
+async fn first_value<T: Default>(next: impl Future<Output = Option<T>>, what: &str) -> Result<T> {
+    let value = tokio::time::timeout(FIRST_VALUE, next).await.with_context(|| format!("timed out loading {what}"))?;
+    Ok(value.unwrap_or_default())
 }
 
 /// By its address when it has one, else by ID with servers to reach it
@@ -1070,12 +1076,12 @@ fn event_link(room_id: &RoomId, event_id: &EventId, via: &[OwnedServerName]) -> 
 }
 
 /// The rooms of a space and its sub-spaces.
-async fn space_rooms(session: &Session, link: &str) -> Result<Vec<OwnedRoomId>> {
+async fn space_rooms(session: &Session, link: &str) -> Result<HashSet<OwnedRoomId>> {
     let space_id = room_id_of(session, link).await?;
     let mut feed = session.spaces();
-    let spaces = tokio::time::timeout(FIRST_VALUE, feed.next()).await.ok().flatten().unwrap_or_default();
+    let spaces = first_value(feed.next(), "the spaces").await?;
     if let Some(space) = spaces.into_iter().find(|space| space.id == space_id) {
-        return Ok(space.rooms.into_iter().collect());
+        return Ok(space.rooms);
     }
     // A sub-space, or one the user isn't in: ask its server.
     let directory = session.space_directory(&space_id).await?;
@@ -1180,6 +1186,7 @@ fn time(timestamp_ms: u64) -> String {
 /// A Matrix link or `matrix:` URI; a bare user, room or alias ID is taken
 /// as the link to it.
 fn parse_link(link: &str) -> Result<Permalink> {
+    let link = link.trim();
     if let Some(permalink) = Permalink::parse(link) {
         return Ok(permalink);
     }
@@ -1259,9 +1266,9 @@ mod tests {
         assert!(matches!(parse_link("#general:example.org"), Ok(Permalink::Room { .. })));
         assert!(parse_link("https://example.org").is_err());
         assert!(parse_link("@no-server").is_err());
-        assert_eq!(event_id(" $abc ").unwrap().as_str(), "$abc");
-        assert_eq!(event_id("https://matrix.to/#/!r:example.org/$abc").unwrap().as_str(), "$abc");
-        assert!(event_id("abc").is_err());
+        assert!(matches!(parse_link(" @a:example.org\n"), Ok(Permalink::User(_))));
+        assert!(matches!(room_of("https://matrix.to/#/!r:example.org/$abc"), Ok((_, Some(_), _))));
+        assert!(room_of("@a:example.org").is_err());
     }
 
     #[test]

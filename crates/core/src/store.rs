@@ -376,17 +376,71 @@ fn keychain_entry_for(account: &str) -> Result<keyring_core::Entry> {
 /// itself to the list.
 const AGENTS_ACCOUNT: &str = "ai-agents";
 
-/// The saved list of AI agents the user let in; `None` before the first.
-pub fn load_agents() -> Result<Option<Vec<u8>>> {
-    match keychain_entry_for(AGENTS_ACCOUNT)?.get_secret() {
+/// Windows keeps at most 2560 bytes in a credential: a longer list of
+/// agents goes in parts, `ai-agents-1` and on, and `ai-agents` says how
+/// many.
+const AGENTS_PART: usize = if cfg!(windows) { 2048 } else { usize::MAX };
+
+/// What `ai-agents` holds when the list is in parts.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Parts {
+    parts: usize,
+}
+
+fn agents_entry(part: usize) -> Result<keyring_core::Entry> {
+    match part {
+        0 => keychain_entry_for(AGENTS_ACCOUNT),
+        part => keychain_entry_for(&format!("{AGENTS_ACCOUNT}-{part}")),
+    }
+}
+
+fn read_agents(part: usize) -> Result<Option<Vec<u8>>> {
+    match agents_entry(part)?.get_secret() {
         Ok(bytes) => Ok(Some(bytes)),
         Err(keyring_core::Error::NoEntry) => Ok(None),
         Err(error) => Err(error).context("reading the AI agents from the OS credential store"),
     }
 }
 
+fn write_agents(part: usize, bytes: &[u8]) -> Result<()> {
+    agents_entry(part)?.set_secret(bytes).context("saving the AI agents in the OS credential store")
+}
+
+/// The saved list of AI agents the user let in; `None` before the first.
+pub fn load_agents() -> Result<Option<Vec<u8>>> {
+    let Some(first) = read_agents(0)? else { return Ok(None) };
+    let Ok(Parts { parts }) = serde_json::from_slice(&first) else { return Ok(Some(first)) };
+    let mut bytes = Vec::new();
+    for part in 1..=parts {
+        bytes.extend(read_agents(part)?.context("a part of the saved AI agents is missing")?);
+    }
+    Ok(Some(bytes))
+}
+
 pub fn save_agents(bytes: &[u8]) -> Result<()> {
-    keychain_entry_for(AGENTS_ACCOUNT)?.set_secret(bytes).context("saving the AI agents in the OS credential store")
+    let parts: Vec<&[u8]> = bytes.chunks(AGENTS_PART).collect();
+    let may_have_parts = AGENTS_PART != usize::MAX;
+    if parts.len() <= 1 {
+        write_agents(0, bytes)?;
+    } else {
+        for (index, part) in parts.iter().enumerate() {
+            write_agents(index + 1, part)?;
+        }
+        write_agents(0, &serde_json::to_vec(&Parts { parts: parts.len() })?)?;
+    }
+    // Parts a longer list left.
+    if may_have_parts {
+        let first_unused = if parts.len() <= 1 { 1 } else { parts.len() + 1 };
+        for part in first_unused.. {
+            match agents_entry(part)?.delete_credential() {
+                Ok(()) => {}
+                Err(keyring_core::Error::NoEntry) => break,
+                Err(error) => return Err(error).context("removing the AI agents from the OS credential store"),
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]

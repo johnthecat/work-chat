@@ -16,8 +16,6 @@ use crate::{oauth::Agent, protocol::Incoming};
 /// When a log grows past this, it is moved aside (replacing the one moved
 /// before) and a new one begins.
 const MAX_BYTES: u64 = 10 * 1024 * 1024;
-/// How much of a message that can't be read is kept.
-const MAX_INVALID: usize = 4096;
 
 pub struct AuditLog {
     dir: PathBuf,
@@ -54,13 +52,10 @@ impl AuditLog {
             Incoming::Response => {
                 entry.insert("response".into(), true.into());
             }
+            // Only its size: it may hold a message the agent tried to send.
             Incoming::Invalid(_) => {
                 entry.insert("invalid".into(), true.into());
                 entry.insert("bytes".into(), body.len().into());
-                if let Ok(text) = std::str::from_utf8(body) {
-                    let end = text.char_indices().nth(MAX_INVALID).map_or(text.len(), |(end, _)| end);
-                    entry.insert("body".into(), text[..end].into());
-                }
             }
         }
         if let Err(error) = self.append(agent, &Value::Object(entry)) {

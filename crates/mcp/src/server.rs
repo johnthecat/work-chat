@@ -25,6 +25,7 @@ impl<B: Backend> Server<B> {
         Self { backend }
     }
 
+    #[cfg(test)]
     pub fn backend(&self) -> &B {
         &self.backend
     }
@@ -44,13 +45,13 @@ impl<B: Backend> Server<B> {
         match method {
             "server/discover" => protocol::result(
                 id,
-                fields(json!({
+                json!({
                     "supportedVersions": [PROTOCOL_VERSION],
                     "capabilities": { "tools": {} },
                     "instructions": tools::INSTRUCTIONS,
                     "ttlMs": LIST_TTL_MS,
                     "cacheScope": "public",
-                })),
+                }),
             ),
             "tools/list" => {
                 // One page holds them all.
@@ -59,7 +60,7 @@ impl<B: Backend> Server<B> {
                 }
                 protocol::result(
                     id,
-                    fields(json!({ "tools": tools::definitions(), "ttlMs": LIST_TTL_MS, "cacheScope": "public" })),
+                    json!({ "tools": tools::definitions(), "ttlMs": LIST_TTL_MS, "cacheScope": "public" }),
                 )
             }
             "tools/call" => self.call(agent, id, params).await,
@@ -86,28 +87,20 @@ impl<B: Backend> Server<B> {
         tracing::debug!(tool = name, ok = outcome.is_ok(), "tool called");
         // Failures are results, so the model sees them and can correct itself.
         let result = match outcome {
-            Ok(tools::Output::Structured(structured)) => json!({
-                "content": [{ "type": "text", "text": structured.to_string() }],
-                "structuredContent": structured,
-                "isError": false,
-            }),
-            Ok(tools::Output::WithContent(structured, block)) => json!({
-                "content": [{ "type": "text", "text": structured.to_string() }, block],
-                "structuredContent": structured,
-                "isError": false,
-            }),
+            Ok(tools::Output { structured, file }) => {
+                let text = json!({ "type": "text", "text": structured.to_string() });
+                let content: Vec<Value> = [text].into_iter().chain(file).collect();
+                json!({
+                    "content": content,
+                    "structuredContent": structured,
+                    "isError": false,
+                })
+            }
             Err(error) => json!({
                 "content": [{ "type": "text", "text": format!("{error:#}") }],
                 "isError": true,
             }),
         };
-        protocol::result(id, fields(result))
-    }
-}
-
-fn fields(value: Value) -> Map<String, Value> {
-    match value {
-        Value::Object(fields) => fields,
-        _ => unreachable!("results are objects"),
+        protocol::result(id, result)
     }
 }

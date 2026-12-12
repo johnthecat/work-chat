@@ -1,5 +1,6 @@
-//! An MCP server for Work Chat: AI agents (Claude Code and others) can look
-//! up the user's chats and people and open them in the app.
+//! An MCP server for Work Chat: AI agents (Claude Code and others) can read
+//! the user's chats, open them in the app, and send messages labelled as
+//! theirs when the user allows it.
 //!
 //! It speaks protocol revision 2026-07-28 over Streamable HTTP on
 //! 127.0.0.1 ([`http`]), only while the user allows it in Settings. Agents

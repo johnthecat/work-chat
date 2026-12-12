@@ -229,7 +229,8 @@ mark anything as read. They can send messages only if you also turn on
 **Let agents send messages**: each one is a notice (it notifies no one)
 that starts with the agent's name, so every Matrix client shows who wrote
 it, and Work Chat shows the name as a chip. Agents together may send 10 a
-minute.
+minute. That switch is kept in the OS keychain, so an agent can't turn it
+on by editing the settings file.
 
 What an agent reads can leave your computer: an agent sends what it reads
 to the AI service behind it. Approve only agents your organization allows.
@@ -253,7 +254,11 @@ Work Chat is the authorization server:
 - The first time an agent connects, your browser opens and Work Chat asks
   whether to let it in. You answer in the app, not on the web page, so a
   program can't approve itself. The dialog shows the website that vouches
-  for the agent's name, when one does, and where its access goes.
+  for the agent's name, when one does, and where its access goes. No key
+  answers it, and **Allow** works only after a moment on screen, so a
+  keypress meant for another window can't let an agent in.
+- An approval is for the Matrix account signed in at the time: signed in
+  to another, the agent gets nothing.
 - Agents register with a Client ID Metadata Document or by dynamic
   registration. PKCE is required, and tokens are bound to this server.
 - Access tokens last an hour. Refresh tokens change on every use, and if an
@@ -269,7 +274,8 @@ Work Chat is the authorization server:
   forget an agent.
 - The server answers only requests addressed to `127.0.0.1` or
   `localhost` that don't come from another website, so a web page can't
-  reach it, even through DNS rebinding.
+  reach it, even through DNS rebinding. A website can't open the approval
+  dialog either.
 
 Rooms, people and messages are identified by the same Matrix links people
 share (`https://matrix.to/#/…` or `matrix:` URIs). Search results include

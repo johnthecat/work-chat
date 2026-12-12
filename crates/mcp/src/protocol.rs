@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 /// handshake: each request stands on its own.
 pub const PROTOCOL_VERSION: &str = "2026-07-28";
 
-const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+pub(crate) const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const META_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 pub(crate) const META_CLIENT_INFO: &str = "io.modelcontextprotocol/clientInfo";
 const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
@@ -17,7 +17,6 @@ pub const PARSE_ERROR: i64 = -32700;
 pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
-pub const INTERNAL_ERROR: i64 = -32603;
 pub const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 
 /// One message from the client (an HTTP request body).
@@ -48,15 +47,13 @@ impl Incoming {
             return Self::Invalid(error(&Value::Null, INVALID_REQUEST, "Expected one JSON-RPC message", None));
         };
         if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-            let id = message.get("id").filter(|id| is_valid_id(id)).cloned().unwrap_or(Value::Null);
-            return Self::Invalid(error(&id, INVALID_REQUEST, "Expected \"jsonrpc\": \"2.0\"", None));
+            return Self::Invalid(error(&id_of(&message), INVALID_REQUEST, "Expected \"jsonrpc\": \"2.0\"", None));
         }
         let params = match message.remove("params") {
             None => Map::new(),
             Some(Value::Object(params)) => params,
             Some(_) => {
-                let id = message.get("id").filter(|id| is_valid_id(id)).cloned().unwrap_or(Value::Null);
-                return Self::Invalid(error(&id, INVALID_REQUEST, "\"params\" must be an object", None));
+                return Self::Invalid(error(&id_of(&message), INVALID_REQUEST, "\"params\" must be an object", None));
             }
         };
         match (message.remove("method"), message.remove("id")) {
@@ -72,6 +69,11 @@ impl Incoming {
             }
         }
     }
+}
+
+/// A message's ID, to answer it with an error; null if it has none.
+fn id_of(message: &Map<String, Value>) -> Value {
+    message.get("id").filter(|id| is_valid_id(id)).cloned().unwrap_or(Value::Null)
 }
 
 /// Request IDs are strings or integers, never null.
@@ -113,11 +115,12 @@ pub fn server_info() -> Value {
     json!({ "name": "work-chat", "title": "Work Chat", "version": env!("CARGO_PKG_VERSION") })
 }
 
-/// A complete result: `fields` plus its type and who answered.
-pub fn result(id: &Value, mut fields: Map<String, Value>) -> Value {
-    fields.insert("resultType".into(), "complete".into());
-    fields.insert("_meta".into(), json!({ META_SERVER_INFO: server_info() }));
-    json!({ "jsonrpc": "2.0", "id": id, "result": fields })
+/// A complete result: `result` (an object) plus its type and who
+/// answered.
+pub fn result(id: &Value, mut result: Value) -> Value {
+    result["resultType"] = "complete".into();
+    result["_meta"] = json!({ META_SERVER_INFO: server_info() });
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
 pub fn error(id: &Value, code: i64, message: &str, data: Option<Value>) -> Value {
@@ -184,12 +187,10 @@ mod tests {
 
     #[test]
     fn results_say_their_type_and_server() {
-        let reply = result(&json!(3), Map::new());
+        let reply = result(&json!(3), json!({}));
         assert_eq!(reply["result"]["resultType"], "complete");
         assert_eq!(reply["result"]["_meta"][META_SERVER_INFO]["name"], "work-chat");
         // One message per line: serialized results never contain a newline.
-        let mut fields = Map::new();
-        fields.insert("text".into(), "two\nlines".into());
-        assert!(!result(&json!(1), fields).to_string().contains('\n'));
+        assert!(!result(&json!(1), json!({ "text": "two\nlines" })).to_string().contains('\n'));
     }
 }

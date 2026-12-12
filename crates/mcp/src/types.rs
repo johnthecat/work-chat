@@ -610,7 +610,8 @@ pub struct MessagePage {
     pub messages: Vec<Message>,
     /// Pass as `before` for older messages; null at the start of the room or thread.
     pub older: Option<String>,
-    /// Pass as `after` for newer messages; null when these are known to be the newest.
+    /// Pass as `after` for newer messages; null when these are known to be the newest, and in
+    /// a thread, which is read back from its newest reply.
     pub newer: Option<String>,
     /// Room events (joins, invites, renames…) left out of this stretch of the room, because
     /// `include_events` is off. With no `messages`, a room that has these has no messages there yet.

@@ -882,7 +882,7 @@ fn convert_event(key: String, event: &EventTimelineItem, context: &ConvertContex
     let mut body = event_body(content, &sender_name, &context.own_user_id);
     if let (Some(agent), EventBody::Text { body, html, .. }) = (&agent, &mut body) {
         *body = crate::agent_messages::without_label(body, agent);
-        *html = html.as_deref().map(crate::agent_messages::html_without_label);
+        *html = html.as_deref().map(|html| crate::agent_messages::html_without_label(html, agent));
     }
     EventEntry {
         key,

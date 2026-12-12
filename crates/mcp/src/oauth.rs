@@ -10,6 +10,9 @@
 //!   copied). Tokens are bound to this server (RFC 8707).
 //! - Only SHA-256 hashes of tokens are kept: the list of agents in the OS
 //!   credential store ([`Vault`]), short-lived ones in memory.
+//! - An approval is for the Matrix account signed in when it was given.
+//! - Whether agents may send messages is kept with the list, not in the
+//!   settings file, which an agent with a shell could change.
 
 use std::{
     collections::HashMap,
@@ -27,7 +30,7 @@ use url::Url;
 
 use crate::cimd;
 
-/// The one scope: look up chats and people, and open them.
+/// The one scope: everything the tools do.
 pub const SCOPE: &str = "chats";
 
 const ACCESS_TTL: Duration = Duration::from_secs(60 * 60);
@@ -39,6 +42,11 @@ const IDLE_LIMIT: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 /// How long a fetched Client ID Metadata Document is trusted.
 const DOCUMENT_TTL: Duration = Duration::from_secs(10 * 60);
 const MAX_CLIENTS: usize = 100;
+/// Redirect URIs a client may register, and how long each may be.
+const MAX_REDIRECTS: usize = 5;
+const MAX_REDIRECT_LENGTH: usize = 512;
+/// Client ID Metadata Documents kept fetched.
+const MAX_DOCUMENTS: usize = 20;
 const MAX_AGENTS: usize = 50;
 /// Approval dialogs waiting at once; more are refused, so nothing can
 /// bury the user in them.
@@ -62,6 +70,9 @@ pub struct ConsentRequest {
     /// Where the browser goes back to (`localhost` for agents on this
     /// computer).
     pub redirect_host: String,
+    /// The browser goes back to this computer, so any program here could be
+    /// asking under this name, vouched for or not.
+    pub local: bool,
     pub reply: oneshot::Sender<bool>,
 }
 
@@ -72,8 +83,18 @@ pub struct Agent {
     pub name: String,
     pub verified_host: Option<String>,
     /// Seconds since the Unix epoch.
-    pub created_at: u64,
     pub last_used_at: u64,
+}
+
+impl From<&Grant> for Agent {
+    fn from(grant: &Grant) -> Self {
+        Self {
+            id: grant.id.clone(),
+            name: grant.name.clone(),
+            verified_host: grant.verified_host.clone(),
+            last_used_at: grant.last_used_at,
+        }
+    }
 }
 
 /// An OAuth error: the HTTP status, the error code, and what went wrong.
@@ -132,9 +153,12 @@ pub struct AuthorizeParams {
 /// The list kept between runs.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Saved {
-    /// Clients registered dynamically.
+    /// Clients registered dynamically (saved once let in).
     clients: Vec<Client>,
     agents: Vec<Grant>,
+    /// Agents may send messages.
+    #[serde(default)]
+    sending: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -149,6 +173,10 @@ struct Client {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Grant {
     id: String,
+    /// The Matrix account it was given for; `None` from before this was
+    /// kept, taken to be the next one used.
+    #[serde(default)]
+    account: Option<String>,
     client_id: String,
     name: String,
     verified_host: Option<String>,
@@ -190,6 +218,7 @@ struct Approval {
     name: String,
     verified_host: Option<String>,
     redirect_uri: String,
+    redirect: Url,
 }
 
 #[derive(Default)]
@@ -202,6 +231,21 @@ struct State {
     /// By request ID.
     pending: HashMap<String, Pending>,
     documents: HashMap<String, (cimd::Document, Instant)>,
+    /// The Matrix account signed in.
+    account: Option<String>,
+    /// Why the list could not be saved last time.
+    save_error: Option<String>,
+}
+
+impl State {
+    /// The grant with this ID, if it is for the account signed in.
+    fn grant_mut(&mut self, matches: impl Fn(&Grant) -> bool) -> Option<&mut Grant> {
+        let account = self.account.clone()?;
+        let grant = self.saved.agents.iter_mut().find(|grant| matches(grant))?;
+        // Approved before accounts were kept: for the one in use now.
+        let account = grant.account.get_or_insert(account).clone();
+        (Some(account) == self.account).then_some(grant)
+    }
 }
 
 pub struct Authority {
@@ -243,20 +287,23 @@ impl Authority {
         self.changed.subscribe()
     }
 
-    /// The agents let in, most recently used first.
+    /// The Matrix account signed in (`None` while signed out): agents
+    /// let in for another one get nothing until it is back.
+    pub fn set_account(&self, account: Option<String>) {
+        self.state.lock().unwrap().account = account;
+        self.changed.send_modify(|tick| *tick += 1);
+    }
+
+    /// The agents let in for the account signed in, most recently used
+    /// first.
     pub fn agents(&self) -> Vec<Agent> {
         let state = self.state.lock().unwrap();
-        let mut agents: Vec<_> = state
+        let mut agents: Vec<Agent> = state
             .saved
             .agents
             .iter()
-            .map(|grant| Agent {
-                id: grant.id.clone(),
-                name: grant.name.clone(),
-                verified_host: grant.verified_host.clone(),
-                created_at: grant.created_at,
-                last_used_at: grant.last_used_at,
-            })
+            .filter(|grant| grant.account.is_none() || grant.account == state.account)
+            .map(Agent::from)
             .collect();
         agents.sort_by_key(|agent| std::cmp::Reverse(agent.last_used_at));
         agents
@@ -267,7 +314,24 @@ impl Authority {
         let mut state = self.state.lock().unwrap();
         state.saved.agents.retain(|grant| grant.id != agent);
         state.access.retain(|_, access| access.agent != agent);
-        self.save(&state);
+        self.save(&mut state).ok();
+    }
+
+    /// Whether agents may send messages.
+    pub fn sending(&self) -> bool {
+        self.state.lock().unwrap().saved.sending
+    }
+
+    pub fn set_sending(&self, sending: bool) {
+        let mut state = self.state.lock().unwrap();
+        state.saved.sending = sending;
+        self.save(&mut state).ok();
+    }
+
+    /// Why the list of agents could not be saved, if it couldn't: then
+    /// what changed is lost when the app quits.
+    pub fn save_error(&self) -> Option<String> {
+        self.state.lock().unwrap().save_error.clone()
     }
 
     /// The agent `token` is a live access token of, if it is one, for
@@ -277,18 +341,13 @@ impl Authority {
         let now = Instant::now();
         state.access.retain(|_, access| access.expires > now);
         let agent = state.access.get(&hash(token))?.agent.clone();
-        let grant = state.saved.agents.iter_mut().find(|grant| grant.id == agent)?;
+        let grant = state.grant_mut(|grant| grant.id == agent)?;
         if !resources.contains(&grant.resource) {
             return None;
         }
+        // Saved at the next refresh, within the hour.
         grant.last_used_at = unix_now();
-        Some(Agent {
-            id: grant.id.clone(),
-            name: grant.name.clone(),
-            verified_host: grant.verified_host.clone(),
-            created_at: grant.created_at,
-            last_used_at: grant.last_used_at,
-        })
+        Some(Agent::from(&*grant))
     }
 
     /// Dynamic client registration (RFC 7591): the metadata as registered.
@@ -299,6 +358,9 @@ impl Authority {
             .and_then(Value::as_array)
             .filter(|uris| !uris.is_empty())
             .ok_or_else(|| OAuthError::bad("invalid_redirect_uri", "redirect_uris is required"))?;
+        if uris.len() > MAX_REDIRECTS {
+            return Err(OAuthError::bad("invalid_redirect_uri", format!("at most {MAX_REDIRECTS} redirect_uris")));
+        }
         let mut redirect_uris = Vec::new();
         for uri in uris {
             let uri = uri.as_str().ok_or_else(|| invalid("redirect_uris must be strings"))?;
@@ -329,8 +391,8 @@ impl Authority {
                 None => return Err(OAuthError::new(503, "temporarily_unavailable", "too many registered clients")),
             }
         }
+        // Saved once an agent of it is let in.
         state.saved.clients.push(client.clone());
-        self.save(&state);
         // Public clients: no secret, whatever was asked for.
         Ok(json!({
             "client_id": client.id,
@@ -352,8 +414,13 @@ impl Authority {
         issuer: &str,
         resources: &[String],
     ) -> Result<String, AuthorizeError> {
+        let busy = || AuthorizeError::Page("Another agent is waiting for approval in Work Chat.".into());
+        // Before anything is fetched for it.
+        if self.waiting() >= MAX_PENDING {
+            return Err(busy());
+        }
         let approval = self.check_client(params).await?;
-        let redirect = Url::parse(&approval.redirect_uri).map_err(|_| AuthorizeError::Page("bad redirect".into()))?;
+        let redirect = approval.redirect.clone();
         let back = |error: &str, description: &str| {
             AuthorizeError::Redirect(redirect_with(
                 &redirect,
@@ -384,11 +451,10 @@ impl Authority {
 
         let id = random_token();
         {
-            let mut state = self.state.lock().unwrap();
-            state.pending.retain(|_, pending| pending.started.elapsed() < CONSENT_TTL + CODE_TTL);
-            if state.pending.values().filter(|pending| pending.outcome.is_none()).count() >= MAX_PENDING {
+            if self.waiting() >= MAX_PENDING {
                 return Err(back("temporarily_unavailable", "another agent is waiting for approval"));
             }
+            let mut state = self.state.lock().unwrap();
             state.pending.insert(
                 id.clone(),
                 Pending {
@@ -406,6 +472,7 @@ impl Authority {
             name: approval.name.clone(),
             verified_host: approval.verified_host.clone(),
             redirect_host: redirect.host_str().unwrap_or_default().to_owned(),
+            local: is_loopback(&redirect),
             reply,
         };
         let allowed = self.consent.lock().unwrap().send(request).is_ok();
@@ -437,6 +504,13 @@ impl Authority {
             }
         });
         Ok(id)
+    }
+
+    /// Approval dialogs not answered yet.
+    fn waiting(&self) -> usize {
+        let mut state = self.state.lock().unwrap();
+        state.pending.retain(|_, pending| pending.started.elapsed() < CONSENT_TTL + CODE_TTL);
+        state.pending.values().filter(|pending| pending.outcome.is_none()).count()
     }
 
     /// Whether the user has answered request `id`; `None` for no such
@@ -482,10 +556,14 @@ impl Authority {
                 if field("resource").is_some_and(|resource| resource != code.resource) {
                     return Err(OAuthError::bad("invalid_target", "the code was issued for another resource"));
                 }
+                let Some(account) = state.account.clone() else {
+                    return Err(OAuthError::new(503, "temporarily_unavailable", "Work Chat is not signed in"));
+                };
                 let refresh = format!("wcr_{}", random_token());
                 let now = unix_now();
                 let grant = Grant {
                     id: random_token(),
+                    account: Some(account),
                     client_id: code.client_id,
                     name: code.name,
                     verified_host: code.verified_host,
@@ -503,9 +581,15 @@ impl Authority {
                         state.access.retain(|_, access| access.agent != gone.id);
                     }
                 }
-                let reply = self.issue(&mut state, &grant.id, refresh);
+                let id = grant.id.clone();
+                let reply = self.issue(&mut state, &id, refresh);
                 state.saved.agents.push(grant);
-                self.save(&state);
+                // Not let in unless it can be let go again after a restart.
+                if let Err(error) = self.save(&mut state) {
+                    state.saved.agents.retain(|grant| grant.id != id);
+                    state.access.retain(|_, access| access.agent != id);
+                    return Err(OAuthError::new(503, "temporarily_unavailable", error));
+                }
                 Ok(reply)
             }
             Some("refresh_token") => {
@@ -519,25 +603,25 @@ impl Authority {
                     // Used before: someone else has it too. Nobody keeps it.
                     let gone = state.saved.agents.remove(copied);
                     state.access.retain(|_, access| access.agent != gone.id);
-                    self.save(&state);
+                    self.save(&mut state).ok();
                     tracing::warn!("an AI agent's refresh token was used twice; it has to be approved again");
                     return Err(invalid());
                 }
-                let index = state.saved.agents.iter().position(|g| g.refresh == token).ok_or_else(invalid)?;
-                let idle = Duration::from_secs(unix_now().saturating_sub(state.saved.agents[index].last_used_at));
-                if state.saved.agents[index].client_id != client_id || idle > IDLE_LIMIT {
+                let grant = state.grant_mut(|grant| grant.refresh == token).ok_or_else(invalid)?;
+                let idle = Duration::from_secs(unix_now().saturating_sub(grant.last_used_at));
+                if grant.client_id != client_id || idle > IDLE_LIMIT {
                     return Err(invalid());
                 }
-                if field("resource").is_some_and(|resource| resource != state.saved.agents[index].resource) {
+                if field("resource").is_some_and(|resource| resource != grant.resource) {
                     return Err(OAuthError::bad("invalid_target", "tokens are only issued for this server"));
                 }
                 let refresh = format!("wcr_{}", random_token());
-                let grant = &mut state.saved.agents[index];
                 grant.previous_refresh = Some(std::mem::replace(&mut grant.refresh, hash(&refresh)));
                 grant.last_used_at = unix_now();
                 let id = grant.id.clone();
                 let reply = self.issue(&mut state, &id, refresh);
-                self.save(&state);
+                // Unsaved, the agent has to be let in again after a restart.
+                self.save(&mut state).ok();
                 Ok(reply)
             }
             Some(_) => Err(OAuthError::bad("unsupported_grant_type", "use authorization_code or refresh_token")),
@@ -589,10 +673,17 @@ impl Authority {
             let client = client.ok_or_else(|| page("This agent is not registered. Connect it again."))?;
             (client.name.clone(), None, client.redirect_uris.clone())
         };
-        if allowed_redirect(redirect_uri).is_err() || !registered.iter().any(|uri| same_redirect(uri, redirect_uri)) {
-            return Err(page("The redirect_uri is not one the agent registered."));
-        }
-        Ok(Approval { client_id: client_id.to_owned(), name, verified_host, redirect_uri: redirect_uri.to_owned() })
+        let redirect = allowed_redirect(redirect_uri)
+            .ok()
+            .filter(|_| registered.iter().any(|uri| same_redirect(uri, redirect_uri)))
+            .ok_or_else(|| page("The redirect_uri is not one the agent registered."))?;
+        Ok(Approval {
+            client_id: client_id.to_owned(),
+            name,
+            verified_host,
+            redirect_uri: redirect_uri.to_owned(),
+            redirect,
+        })
     }
 
     async fn document(&self, client_id: &str) -> anyhow::Result<cimd::Document> {
@@ -606,33 +697,53 @@ impl Authority {
         let document = cimd::fetch(client_id).await?;
         let mut state = self.state.lock().unwrap();
         state.documents.retain(|_, (_, at)| at.elapsed() < DOCUMENT_TTL);
+        if state.documents.len() >= MAX_DOCUMENTS {
+            state.documents.clear();
+        }
         state.documents.insert(client_id.to_owned(), (document.clone(), Instant::now()));
         Ok(document)
     }
 
-    fn save(&self, state: &State) {
-        match serde_json::to_vec(&state.saved) {
-            Ok(bytes) => {
-                if let Err(error) = self.vault.save(&bytes) {
-                    tracing::warn!("{error:#}");
-                }
-            }
-            Err(error) => tracing::warn!("{error}"),
+    /// Save the list: the clients agents were let in by, the agents, and
+    /// whether they may send.
+    fn save(&self, state: &mut State) -> Result<(), String> {
+        let saved = &state.saved;
+        let kept = Saved {
+            clients: saved
+                .clients
+                .iter()
+                .filter(|client| saved.agents.iter().any(|grant| grant.client_id == client.id))
+                .cloned()
+                .collect(),
+            agents: saved.agents.clone(),
+            sending: saved.sending,
+        };
+        let saved = serde_json::to_vec(&kept)
+            .map_err(anyhow::Error::from)
+            .and_then(|bytes| self.vault.save(&bytes))
+            .map_err(|error| format!("Could not save the AI agents: {error:#}"));
+        if let Err(error) = &saved {
+            tracing::warn!("{error}");
         }
+        state.save_error = saved.as_ref().err().cloned();
         self.changed.send_modify(|tick| *tick += 1);
+        saved
     }
 }
 
 /// Redirect URIs must come back to this computer (`localhost` over HTTP)
 /// or go to a website over HTTPS.
-fn allowed_redirect(uri: &str) -> Result<(), &'static str> {
+fn allowed_redirect(uri: &str) -> Result<Url, &'static str> {
+    if uri.len() > MAX_REDIRECT_LENGTH {
+        return Err("redirect URI too long");
+    }
     let url = Url::parse(uri).map_err(|_| "not a URL")?;
     if url.fragment().is_some() {
         return Err("redirect URIs can't have a fragment");
     }
     match url.scheme() {
-        "https" if url.host().is_some() => Ok(()),
-        "http" if is_loopback(&url) => Ok(()),
+        "https" if url.host().is_some() => Ok(url),
+        "http" if is_loopback(&url) => Ok(url),
         _ => Err("redirect URIs must be http://localhost or https"),
     }
 }

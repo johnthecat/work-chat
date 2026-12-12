@@ -102,7 +102,7 @@ Every result carries `resultType: "complete"` and names the server:
 
 ```json
 "_meta": {
-  "io.modelcontextprotocol/serverInfo": { "name": "work-chat", "title": "Work Chat", "version": "0.3.0" }
+  "io.modelcontextprotocol/serverInfo": { "name": "work-chat", "title": "Work Chat", "version": "0.4.1" }
 }
 ```
 
@@ -423,11 +423,14 @@ Result: `MessagePage`.
 | `thread_root` | string \| null | For a thread, its first message |
 | `messages` | [`Message`](#message)[] | Oldest first |
 | `older` | string \| null | Pass as `before` for the page before; null at the start of the room |
-| `newer` | string \| null | Pass as `after` for the page after; null when known to be the newest |
+| `newer` | string \| null | Pass as `after` for the page after; null when known to be the newest, and in a thread |
 | `hidden_events` | integer | Room events (joins, invites, renames…) left out of this stretch of the room, because `include_events` is off |
 
 To read back through a room, call with the room, then again with
-`before: older` until `older` is null.
+`before: older` until `older` is null. `older` and `newer` may be room
+events rather than messages, so that no stretch is skipped or counted
+twice. A page reached from a reply in a thread is of that thread, with
+`thread_root` set.
 
 ### `read_thread`
 
@@ -436,10 +439,11 @@ A page of a thread, oldest first, starting with its first message.
 | Argument | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `message` | string | required | The link of the thread's first message, or of any reply in it |
-| `before` | string | | Replies older than this event |
+| `before` | string | | Replies older than this event, a reply in this thread |
 | `limit` | integer | 30 | 1 to 100 |
 
-Result: `MessagePage`, with `thread_root` set.
+Result: `MessagePage`, with `thread_root` set. A thread is read back from
+its newest reply, so `newer` is always null.
 
 ### `list_threads`
 
@@ -641,13 +645,15 @@ Result: `{ opened, room_id, event_id, user_id }`. `opened` is `room`,
 Posts a message to a room the user is in, as the user. It works only while
 **Settings → Privacy and security → AI agents → Let agents send messages**
 is on (off by default); otherwise it fails and says where to turn it on.
-Agents together may send 10 messages a minute.
+That switch is kept in the OS keychain with the list of agents, not in the
+settings file, which an agent with a shell could change. Agents together
+may send 10 messages a minute.
 
 | Argument | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `room` | string | required | The room's link, ID or address (not a message link) |
 | `text` | string | required | Markdown, up to 10,000 characters |
-| `reply_to` | string | | A message of the room to answer: its link or event ID. A reply to a message in a thread stays in that thread |
+| `reply_to` | string | | A message of the room to answer: its link or event ID (a link to another room's message fails). A reply to a message in a thread stays in that thread |
 | `in_thread` | boolean | false | Post into `reply_to`'s thread (starting one if it has none) as a plain message of it, not a reply |
 
 Result: `{ room_id, event_id, link }`.
@@ -658,14 +664,17 @@ people see who wrote it in any Matrix client:
 - `msgtype` is `m.notice`, the type for automated senders. Clients show
   notices apart (Element greys them), bots don't answer them, and the
   spec's default push rule `.m.rule.suppress_notices` means they notify
-  no one, mentions included.
+  no one, mentions included. `m.mentions` is empty too, for users who
+  turned that rule off.
 - `body` starts with `[<agent>] `.
 - `formatted_body` starts with a coloured label: `<span
   data-mx-bg-color="#6d4fe0" data-mx-color="#ffffff"><b> <agent> </b></span>`.
 - `io.github.johnthecat.work_chat.agent` is `{ "name": "<agent>" }`. Work
   Chat reads it, draws the name as a chip, and leaves the two labels above
   out of the text. [`read_messages`](#read_messages) returns it as
-  `agent`.
+  `agent`. It counts only on a notice whose `body` starts with the same
+  name's label, and only a label holding that name is left out, so Work
+  Chat shows what other clients show.
 
 ```json
 {
@@ -673,7 +682,8 @@ people see who wrote it in any Matrix client:
   "body": "[Claude Code] Build is green.",
   "format": "org.matrix.custom.html",
   "formatted_body": "<span data-mx-bg-color=\"#6d4fe0\" data-mx-color=\"#ffffff\"><b> Claude Code </b></span> Build is green.",
-  "io.github.johnthecat.work_chat.agent": { "name": "Claude Code" }
+  "io.github.johnthecat.work_chat.agent": { "name": "Claude Code" },
+  "m.mentions": {}
 }
 ```
 
@@ -803,7 +813,6 @@ JSON-RPC errors, with the HTTP status they come with:
 | `-32600` | 400 | Not one JSON-RPC 2.0 message, a bad `id`, `params` not an object, a response sent by the client. Also sent with a 403 for a foreign `Origin` |
 | `-32601` | 404 | Unknown method |
 | `-32602` | 400 | `_meta` is missing the protocol version or the client capabilities, an unknown tool, no tool name, `arguments` not an object, a `tools/list` cursor |
-| `-32603` | 500 | Internal error |
 | `-32020` | 400 | A required header is missing or doesn't match the body |
 | `-32022` | 400 | Another protocol version, or `initialize`. `data` is `{ "supported": ["2026-07-28"], "requested": "…" }` |
 
@@ -894,9 +903,11 @@ the client chooses the URL, the server fetches it only if:
 - it is `https` and has a path, and no user name, password or fragment;
 - the host resolves to public addresses only, and the address checked is
   the one connected to;
-- the answer is a `200` without redirects, within 5 seconds and 16 KiB.
+- the answer is a `200` without redirects or a proxy, within 5 seconds
+  and 16 KiB;
+- fewer than two approvals are waiting.
 
-A fetched document is reused for 10 minutes.
+A fetched document is reused for 10 minutes; at most 20 are kept.
 
 **Dynamic registration**, `POST /register`:
 
@@ -920,6 +931,8 @@ The answer is `201`. The approval dialog warns that the name isn't verified.
 
 Redirect URIs must be `http://localhost`, `http://127.0.0.1` or
 `http://[::1]` (any port), or `https`, and can't have a fragment. A
+client may register up to 5, of up to 512 characters each. A client is
+saved in the keychain only once an agent of it is let in. A
 redirect URI back to this computer matches the registered one on any port
 (RFC 8252). Any other redirect URI must match exactly.
 
@@ -940,12 +953,21 @@ registered and all are in use.
 - `resource`, optional (RFC 8707): `http://127.0.0.1:PORT/mcp` or the
   `localhost` form
 
+A request a website sent the browser with (`Sec-Fetch-Site: cross-site`)
+gets an error page with status 403: agents open this URL themselves.
+
 When the request is valid, the browser goes to `/authorize/wait`. That page
 reloads every second while Work Chat asks the user. The dialog shows:
 
 - the agent's name;
 - who vouches for it, or a warning that nobody does;
+- a warning when its access comes back to this computer, where any program
+  could use a vouched-for name;
 - the host its access goes to.
+
+The dialog comes forward by itself, so no key answers it, and **Allow**
+works only after it has been on screen for 1.5 seconds: a keypress or
+click meant for another window can't let an agent in.
 
 When the user answers, the browser goes back to the `redirect_uri` with
 `code`, `state` and `iss` (RFC 9207), or with `error=access_denied`. An
@@ -990,6 +1012,12 @@ These errors are sent back to the `redirect_uri`:
 - An agent unused for 90 days can't refresh and has to be approved again.
 - At most 50 agents are kept. Approving another forgets the one used
   longest ago.
+- An approval is for the Matrix account signed in when it was given. While
+  another account is signed in, or none, its tokens don't work and it
+  can't refresh; nobody can be approved while signed out (503).
+- If the keychain can't save the new agent, the exchange fails with
+  `temporarily_unavailable` (503): an agent is let in only if it can be
+  let go again after a restart. Settings show the error.
 
 Errors (status 400): `invalid_request`, `invalid_grant`, `invalid_target`,
 `unsupported_grant_type`.
@@ -999,8 +1027,10 @@ always answers `200`.
 
 ### Storage
 
-- The list of agents and dynamically registered clients is kept in the OS
-  keychain (account `ai-agents`), through the [`Vault`] trait.
+- The list of agents, the clients they registered and whether they may
+  send is kept in the OS keychain (account `ai-agents`), through the
+  [`Vault`] trait. Windows keeps at most 2560 bytes in a credential, so
+  there a longer list is split across `ai-agents-1`, `ai-agents-2`….
 - Only SHA-256 hashes of tokens are stored.
 - Access tokens and codes are kept only in memory, so they don't survive a
   restart. Agents refresh.
@@ -1017,7 +1047,7 @@ by the user. Settings opens it with **Log**. One JSON object per line:
 {"time":"2026-12-11T23:09:41.120+01:00","agent":"Claude Code","verified_host":null,"agent_id":"…"}
 {"time":"2026-12-11T23:09:42.007+01:00","id":1,"method":"tools/call","params":{"name":"search_rooms","arguments":{"query":"design"}},"client":{"name":"claude-code","version":"2.1.345"}}
 {"time":"2026-12-11T23:09:43.512+01:00","notification":"notifications/cancelled","params":{"requestId":1}}
-{"time":"2026-12-11T23:09:44.300+01:00","invalid":true,"bytes":8,"body":"not json"}
+{"time":"2026-12-11T23:09:44.300+01:00","invalid":true,"bytes":8}
 ```
 
 - The first line names the agent.
@@ -1025,8 +1055,8 @@ by the user. Settings opens it with **Log**. One JSON object per line:
   left out, except for the client's name and version.
 - The `text` of a `send_message` call is message content: it is logged
   as its length only (`"[12 characters, not logged]"`).
-- A message that can't be read is logged with its size and the first 4 KiB
-  of its body.
+- A message that can't be read is logged with its size only: it may hold
+  a message the agent meant to send.
 - Nothing the server answered is logged, and neither are tokens.
 - Each line is written before the request runs.
 - At 10 MiB a log moves to `<agent-id>.1.log` and a new one begins.
@@ -1041,13 +1071,16 @@ use std::sync::Arc;
 use work_chat_mcp::{AuditLog, Authority, Server, SessionBackend, http};
 
 // The tools, over the signed-in session; `open` sends links to the UI,
-// and `sending_rx` (a watch of bool) says whether agents may send.
+// and `sending_rx` (a watch of bool, from `Authority::sending`) says
+// whether agents may send.
 let server = Arc::new(Server::new(SessionBackend::new(session_rx, open_tx, sending_rx)));
 
 // Agents, kept in a `Vault`; approvals arrive on `consent_rx` as
 // `ConsentRequest`s, answered on their `reply` channel.
 let (consent_tx, consent_rx) = tokio::sync::mpsc::unbounded_channel();
 let authority = Authority::new(Box::new(my_vault), consent_tx);
+// The Matrix account approvals are for; `None` while signed out.
+authority.set_account(Some(user_id.to_string()));
 
 let log = Some(Arc::new(AuditLog::new(logs_dir)));
 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1058,8 +1091,8 @@ http::serve(listener, server, authority.clone(), log).await?;
 | --- | --- |
 | [`Backend`] | What the tools read and do. [`SessionBackend`] is the app's; tests use a fake |
 | [`Server`] | Answers one JSON-RPC request (`Server::request`) |
-| [`http::serve`] / [`http::router`] | The axum server: `/mcp` and the OAuth endpoints |
-| [`Authority`] | The authorization server: clients, approvals, tokens. `agents()`, `forget()` and `changes()` back the Settings list |
+| [`http::serve`] | The axum server: `/mcp` and the OAuth endpoints |
+| [`Authority`] | The authorization server: clients, approvals, tokens. `agents()`, `forget()`, `sending()`, `save_error()` and `changes()` back Settings |
 | [`Vault`] | Where the list of agents is kept (the app uses the keychain) |
 | [`ConsentRequest`] | One approval to ask the user about. Dropping its `reply` means no |
 | [`AuditLog`] | The per-agent request logs |
@@ -1070,7 +1103,8 @@ Modules:
 | --- | --- |
 | `protocol.rs` | JSON-RPC messages, `_meta` checks, results and error codes |
 | `server.rs` | `server/discover`, `tools/list`, `tools/call` |
-| `tools.rs` | Tool definitions and schemas, argument checks, result types |
+| `tools.rs` | Tool definitions and schemas, argument checks |
+| `types.rs` | The tools' inputs and results, which the schemas come from |
 | `session.rs` | The tools over a Work Chat session |
 | `http.rs` | Streamable HTTP, header checks, Host and Origin checks, OAuth routes |
 | `oauth.rs` | The authorization server |
@@ -1084,7 +1118,6 @@ Run the tests with `cargo test -p work-chat-mcp`.
 [`SessionBackend`]: src/session.rs
 [`Server`]: src/server.rs
 [`http::serve`]: src/http.rs
-[`http::router`]: src/http.rs
 [`Authority`]: src/oauth.rs
 [`Authority::forget`]: src/oauth.rs
 [`Vault`]: src/oauth.rs

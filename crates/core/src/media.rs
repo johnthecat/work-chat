@@ -39,6 +39,11 @@ impl Media {
             MediaSource::Encrypted(file) => file.url.as_str(),
         }
     }
+
+    /// End-to-end encrypted: its server can't make thumbnails of it.
+    pub fn is_encrypted(&self) -> bool {
+        matches!(self.source, MediaSource::Encrypted(_))
+    }
 }
 
 impl PartialEq for Media {

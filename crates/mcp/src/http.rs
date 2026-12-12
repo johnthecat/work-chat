@@ -47,7 +47,7 @@ struct Shared<B> {
 
 /// The server's routes, for a listener on 127.0.0.1:`port`; what agents
 /// ask is written to `log`.
-pub fn router<B: Backend>(
+fn router<B: Backend>(
     server: Arc<Server<B>>,
     authority: Arc<Authority>,
     log: Option<Arc<AuditLog>>,
@@ -170,6 +170,13 @@ async fn authorize<B: Backend>(
     headers: HeaderMap,
     Query(params): Query<AuthorizeParams>,
 ) -> Response {
+    // An agent opens this in the browser itself (`none`); a website sending
+    // the browser here would bury the user in approval dialogs.
+    let site = headers.get("sec-fetch-site").map(HeaderValue::as_bytes);
+    if site.is_some_and(|site| !matches!(site, b"none" | b"same-origin" | b"same-site")) {
+        let why = "A website sent you here. Only an agent on this computer can ask to connect.";
+        return page(StatusCode::FORBIDDEN, "Can't connect this agent", why, false);
+    }
     let base = base(&headers);
     match shared.authority.authorize(&params, &base, &resources(shared.port)).await {
         Ok(id) => Redirect::to(&format!("/authorize/wait?request={id}")).into_response(),
@@ -269,10 +276,7 @@ async fn mcp<B: Backend>(State(shared): State<Arc<Shared<B>>>, headers: HeaderMa
 fn check_headers(headers: &HeaderMap, method: &str, params: &serde_json::Map<String, Value>) -> Result<(), String> {
     let get = |name: &str| headers.get(name).map(|value| value.to_str().map_err(|_| format!("{name} is not text")));
     let version = get("mcp-protocol-version").ok_or("Missing MCP-Protocol-Version header")??;
-    let body_version = params
-        .get("_meta")
-        .and_then(|meta| meta.get("io.modelcontextprotocol/protocolVersion"))
-        .and_then(Value::as_str);
+    let body_version = params.get("_meta").and_then(|meta| meta.get(protocol::META_VERSION)).and_then(Value::as_str);
     if body_version.is_some_and(|body| body != version) {
         return Err(format!("Header mismatch: MCP-Protocol-Version {version} does not match the body"));
     }
@@ -306,7 +310,6 @@ fn reply(message: Value) -> Response {
     let status = match message["error"]["code"].as_i64() {
         None => StatusCode::OK,
         Some(protocol::METHOD_NOT_FOUND) => StatusCode::NOT_FOUND,
-        Some(protocol::INTERNAL_ERROR) => StatusCode::INTERNAL_SERVER_ERROR,
         Some(_) => StatusCode::BAD_REQUEST,
     };
     (status, Json(message)).into_response()

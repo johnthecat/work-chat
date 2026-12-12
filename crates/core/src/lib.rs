@@ -6,6 +6,7 @@
 //! never polls an SDK stream itself.
 
 mod actions;
+pub mod agent_messages;
 pub mod alerts;
 pub mod call;
 #[cfg(feature = "demo")]
@@ -22,7 +23,6 @@ pub mod people;
 pub mod pins;
 pub mod preview;
 pub mod qr_login;
-pub mod agent_messages;
 pub mod recovery;
 pub mod reporting;
 pub mod room_settings;

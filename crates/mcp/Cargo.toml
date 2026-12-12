@@ -1,6 +1,6 @@
 [package]
 name = "work-chat-mcp"
-description = "MCP server (protocol revision 2026-07-28, Streamable HTTP with OAuth): lets AI agents look up chats and people in Work Chat and open them."
+description = "MCP server (protocol revision 2026-07-28, Streamable HTTP with OAuth): lets AI agents read chats in Work Chat, open them, and send labelled messages when allowed."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

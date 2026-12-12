@@ -4,7 +4,7 @@
 //! types in [`crate::types`], and the schemas agents see are derived from
 //! them.
 
-use std::future::Future;
+use std::{future::Future, sync::LazyLock};
 
 use anyhow::{Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -222,7 +222,12 @@ fn tool<I: JsonSchema, O: JsonSchema>(name: &str, title: &str, description: &str
 }
 
 /// The tool list, in a fixed order.
-pub fn definitions() -> Vec<Value> {
+pub fn definitions() -> &'static [Value] {
+    static DEFINITIONS: LazyLock<Vec<Value>> = LazyLock::new(build_definitions);
+    &DEFINITIONS
+}
+
+fn build_definitions() -> Vec<Value> {
     use Kind::*;
     vec![
         tool::<NoInput, CurrentUserResult>(
@@ -379,12 +384,11 @@ pub fn definitions() -> Vec<Value> {
     ]
 }
 
-/// What a tool returned.
-pub enum Output {
-    /// The structured result, also sent as its JSON text.
-    Structured(Value),
-    /// The structured result, then a content block with the file.
-    WithContent(Value, Value),
+/// What a tool returned: the structured result, also sent as its JSON
+/// text, and for a file, a content block with it.
+pub struct Output {
+    pub structured: Value,
+    pub file: Option<Value>,
 }
 
 /// Run tool `name`: `None` when there is no such tool, else its result, or
@@ -454,7 +458,7 @@ pub async fn call<B: Backend>(
         "send_message" => run(arguments, |input| b.send_message(agent, input)).await,
         _ => return None,
     };
-    Some(result.map(Output::Structured))
+    Some(result.map(|structured| Output { structured, file: None }))
 }
 
 /// `limit`, or `default` when left out.
@@ -501,7 +505,7 @@ async fn attachment<B: Backend>(backend: &B, arguments: &Map<String, Value>) -> 
             "resource": { "uri": file.uri, "mimeType": mimetype, "blob": STANDARD.encode(&file.bytes) },
         }),
     };
-    Ok(Output::WithContent(serde_json::to_value(file.info)?, block))
+    Ok(Output { structured: serde_json::to_value(file.info)?, file: Some(block) })
 }
 
 #[cfg(test)]
@@ -520,7 +524,7 @@ mod tests {
         names.sort();
         names.dedup();
         assert_eq!(names.len(), 21);
-        for tool in &tools {
+        for tool in tools {
             let name = &tool["name"];
             assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
             assert_eq!(tool["outputSchema"]["type"], "object", "{name}");

@@ -2,9 +2,15 @@
 //! crates/mcp, on 127.0.0.1 while the user allows it in Settings. Agents
 //! sign in with OAuth; the user approves each one here, in a dialog, and
 //! can let any of them go in Settings. They send messages only while a
-//! second setting allows it.
+//! second switch allows it, kept with the list of agents in the OS
+//! credential store. Approvals are for the Matrix account signed in.
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, ClickEvent, ClipboardItem, Global, InteractiveElement as _, IntoElement as _,
@@ -31,7 +37,7 @@ struct Agents {
     session: watch::Sender<Option<Session>>,
     /// Links the `open` tool asks to show.
     open: mpsc::UnboundedSender<Permalink>,
-    /// Whether agents may send messages, as the setting says.
+    /// Whether agents may send messages, as the authority keeps it.
     sending: watch::Sender<bool>,
     /// Where links open, while signed in.
     main: Option<(WeakEntity<MainView>, AnyWindowHandle)>,
@@ -43,13 +49,15 @@ struct Agents {
     server: Option<Running>,
     /// Why the server could not start.
     error: Option<String>,
+    /// The port agents were set up with, when another program had taken it.
+    moved_from: Option<u16>,
     _opening: Task<()>,
 }
 
 struct Running {
     port: u16,
-    /// Dropping these stops the server and every connection, and drops
-    /// the approval dialogs' requests (which says no to them).
+    /// Dropping these stops the server and every connection; an approval
+    /// dialog already open stays until answered.
     _serving: Task<anyhow::Result<()>>,
     _consent: Task<()>,
     _changes: Task<()>,
@@ -74,6 +82,7 @@ pub fn init(cx: &mut App) {
         log: None,
         server: None,
         error: None,
+        moved_from: None,
         _opening: opening,
     });
     settings_changed(cx);
@@ -82,20 +91,24 @@ pub fn init(cx: &mut App) {
 /// Signed in: the tools work on `session`, and links open in `main`.
 pub fn signed_in(session: Session, main: WeakEntity<MainView>, window: AnyWindowHandle, cx: &mut App) {
     let agents = cx.global_mut::<Agents>();
+    if let Some(authority) = &agents.authority {
+        authority.set_account(Some(session.user_id().to_string()));
+    }
     agents.session.send_replace(Some(session));
     agents.main = Some((main, window));
 }
 
 pub fn signed_out(cx: &mut App) {
     let agents = cx.global_mut::<Agents>();
+    if let Some(authority) = &agents.authority {
+        authority.set_account(None);
+    }
     agents.session.send_replace(None);
     agents.main = None;
 }
 
 /// Start or stop the server as the setting says.
 pub fn settings_changed(cx: &mut App) {
-    let sending = crate::settings::get(cx).ai_agents_send;
-    cx.global::<Agents>().sending.send_replace(sending);
     let wanted = crate::settings::get(cx).ai_agents;
     let running = cx.global::<Agents>().server.is_some();
     if wanted && !running {
@@ -113,7 +126,10 @@ fn start(cx: &mut App) {
         None => {
             let (consent, _) = mpsc::unbounded_channel();
             let authority = Authority::new(Box::new(Keychain), consent);
-            cx.global_mut::<Agents>().authority = Some(authority.clone());
+            let agents = cx.global_mut::<Agents>();
+            authority.set_account(agents.session.borrow().as_ref().map(|session| session.user_id().to_string()));
+            agents.sending.send_replace(authority.sending());
+            agents.authority = Some(authority.clone());
             authority
         }
     };
@@ -133,9 +149,11 @@ fn start(cx: &mut App) {
             return;
         }
     };
-    if saved.is_some_and(|saved| saved != port) {
-        tracing::warn!("AI agents: port {} is taken; now on {port}", saved.unwrap_or_default());
+    let moved_from = saved.filter(|saved| *saved != port);
+    if let Some(saved) = moved_from {
+        tracing::warn!("AI agents: port {saved} is taken; now on {port}");
     }
+    cx.global_mut::<Agents>().moved_from = moved_from;
 
     let (consent, requests) = mpsc::unbounded_channel();
     authority.set_consent(consent);
@@ -199,6 +217,9 @@ async fn ask(mut requests: mpsc::UnboundedReceiver<ConsentRequest>, cx: &mut gpu
     }
 }
 
+/// How long the approval dialog is on screen before Allow works.
+const READ_FIRST: Duration = Duration::from_millis(1500);
+
 fn open_consent(request: ConsentRequest, done: oneshot::Sender<()>, cx: &mut App) {
     let main = cx.global::<Agents>().main.as_ref().map(|(_, window)| *window);
     let Some(window) = main.or_else(|| cx.windows().first().copied()) else {
@@ -207,12 +228,18 @@ fn open_consent(request: ConsentRequest, done: oneshot::Sender<()>, cx: &mut App
     };
     let name = request.name.clone();
     let who = match &request.verified_host {
-        Some(host) => format!("“{name}”, as {host} vouches,"),
+        Some(host) => format!("“{name}”, as {host} names it,"),
         None => format!("An app calling itself “{name}”"),
     };
-    let caution = match &request.verified_host {
-        Some(_) => "",
-        None => " Its name is not verified: allow it only if you are connecting it yourself right now.",
+    // Back to this computer, any program here could use the name, even
+    // one a website vouches for.
+    let caution = match (&request.verified_host, request.local) {
+        (Some(_), false) => "",
+        (Some(_), true) => {
+            " Any program on this computer can use that name: allow it only if you are connecting it yourself \
+             right now."
+        }
+        (None, _) => " Its name is not verified: allow it only if you are connecting it yourself right now.",
     };
     let description: SharedString = format!(
         "{who} wants to read your chats, messages, files and people, and open them in Work Chat. What it reads \
@@ -233,6 +260,10 @@ fn open_consent(request: ConsentRequest, done: oneshot::Sender<()>, cx: &mut App
             }
         }
     };
+    // The dialog comes forward by itself, maybe while the user is typing
+    // elsewhere: no keys answer it, and Allow works only once it has been
+    // on screen a moment, so no stray keypress or click lets an agent in.
+    let shown_at = Instant::now();
     let shown = window.update(cx, |_, window, cx| {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (allow, deny, close) = (answer(true), answer(false), answer(false));
@@ -241,10 +272,13 @@ fn open_consent(request: ConsentRequest, done: oneshot::Sender<()>, cx: &mut App
                 .description(description.clone())
                 .confirm()
                 .close_button(true)
-                .keyboard(true)
+                .keyboard(false)
                 .ok_text("Allow")
                 .cancel_text("Deny")
                 .on_ok(move |_, _, _| {
+                    if shown_at.elapsed() < READ_FIRST {
+                        return false;
+                    }
                     allow();
                     true
                 })
@@ -351,9 +385,18 @@ fn prompt(port: u16) -> String {
     )
 }
 
+/// Let agents send messages, or stop them.
+fn set_sending(sending: bool, cx: &mut App) {
+    let agents = cx.global::<Agents>();
+    if let Some(authority) = &agents.authority {
+        authority.set_sending(sending);
+        agents.sending.send_replace(authority.sending());
+    }
+    cx.refresh_windows();
+}
+
 /// Whether agents may send messages: a row like the settings' own.
 fn send_toggle(checked: bool) -> AnyElement {
-    let flip = |settings: &mut work_chat_core::settings::Settings| settings.ai_agents_send = !settings.ai_agents_send;
     h_flex()
         .id("settings-ai-agents-send")
         .gap_4()
@@ -363,7 +406,7 @@ fn send_toggle(checked: bool) -> AnyElement {
         .hover(|this| this.bg(theme::hover()))
         .on_click(move |event: &ClickEvent, _, cx| {
             if event.standard_click() {
-                crate::settings::update(cx, flip);
+                set_sending(!checked, cx);
             }
         })
         .child(v_flex().flex_1().min_w_0().child(div().child("Let agents send messages")).child(
@@ -375,7 +418,7 @@ fn send_toggle(checked: bool) -> AnyElement {
         .child(
             Switch::new("settings-ai-agents-send-switch")
                 .checked(checked)
-                .on_click(move |_, _, cx| crate::settings::update(cx, flip)),
+                .on_click(move |_, _, cx| set_sending(!checked, cx)),
         )
         .into_any_element()
 }
@@ -413,7 +456,21 @@ pub fn settings_rows(cx: &App) -> Vec<AnyElement> {
             .push(div().px_4().py_1().text_small().text_color(theme::danger()).child(error.clone()).into_any_element()),
         (None, None) => {}
     }
-    rows.push(send_toggle(crate::settings::get(cx).ai_agents_send));
+    let warning = |text: String| div().px_4().py_1().text_small().text_color(theme::danger()).child(text);
+    if let (Some(moved_from), Some(running)) = (agents.moved_from, &agents.server) {
+        rows.push(
+            warning(format!(
+                "Another program took port {moved_from}, where agents set up before connect: set them up again \
+                 on {}, and don't connect them to that program.",
+                running.port
+            ))
+            .into_any_element(),
+        );
+    }
+    if let Some(error) = agents.authority.as_ref().and_then(|authority| authority.save_error()) {
+        rows.push(warning(format!("{error}. Changes here are lost when Work Chat quits.")).into_any_element());
+    }
+    rows.push(send_toggle(*agents.sending.borrow()));
 
     let list: Vec<Agent> = agents.authority.as_ref().map(|authority| authority.agents()).unwrap_or_default();
     rows.push(

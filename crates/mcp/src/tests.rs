@@ -362,7 +362,7 @@ struct Harness {
     asked: Arc<Mutex<Vec<String>>>,
 }
 
-async fn start(answer: Answer, vault: MemoryVault) -> Harness {
+async fn start(answer: Answer, vault: impl Vault) -> Harness {
     let (consent, mut requests) = mpsc::unbounded_channel::<ConsentRequest>();
     let asked = Arc::new(Mutex::new(Vec::new()));
     let asked_now = asked.clone();
@@ -373,6 +373,7 @@ async fn start(answer: Answer, vault: MemoryVault) -> Harness {
         }
     });
     let authority = Authority::new(Box::new(vault), consent);
+    authority.set_account(Some(ME.into()));
     let server = Arc::new(Server::new(Fake::default()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -392,6 +393,8 @@ impl Drop for Harness {
 }
 
 const REDIRECT: &str = "http://localhost:4567/callback";
+/// The Matrix account signed in.
+const ME: &str = "@me:example.org";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
 fn form(pairs: &[(&str, &str)]) -> String {
@@ -785,6 +788,72 @@ async fn untrusted_clients_and_redirects_get_a_page_not_a_redirect() {
     let reply = h.post_json("/register", &json!({ "redirect_uris": ["http://evil.example/cb"] })).await;
     assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
     assert_eq!(json_of(reply).await["error"], "invalid_redirect_uri");
+    // Registrations are small.
+    let reply = h.post_json("/register", &json!({ "redirect_uris": vec![REDIRECT; 6] })).await;
+    assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+    let long = format!("{REDIRECT}?{}", "x".repeat(600));
+    let reply = h.post_json("/register", &json!({ "redirect_uris": [long] })).await;
+    assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn approvals_are_for_one_account() {
+    let h = start(Answer::Allow, MemoryVault::default()).await;
+    let tokens = h.sign_in().await;
+    // Another account signed in: the agent gets nothing.
+    h.authority.set_account(Some("@other:example.org".into()));
+    assert_eq!(h.rpc(&tokens.access, 1, "tools/list", json!({})).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(h.refresh(&tokens.refresh, &tokens.client_id).await.0, StatusCode::BAD_REQUEST);
+    assert!(h.authority.agents().is_empty());
+    // Nor while signed out, and nobody can be let in then.
+    h.authority.set_account(None);
+    assert_eq!(h.rpc(&tokens.access, 2, "tools/list", json!({})).await.0, StatusCode::UNAUTHORIZED);
+    let client_id = h.register().await;
+    let (_, landed) = h.authorize(&client_id, REDIRECT).await;
+    let code = query(&landed.unwrap())["code"].clone();
+    let pairs = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("client_id", client_id.as_str()),
+        ("code_verifier", VERIFIER),
+    ];
+    assert_eq!(h.post_form("/token", &pairs).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    // The account back: so is the agent.
+    h.authority.set_account(Some(ME.into()));
+    assert_eq!(h.rpc(&tokens.access, 3, "tools/list", json!({})).await.0, StatusCode::OK);
+    assert_eq!(h.authority.agents().len(), 1);
+}
+
+/// A credential store that can't save.
+struct BrokenVault;
+
+impl Vault for BrokenVault {
+    fn load(&self) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    fn save(&self, _: &[u8]) -> Result<()> {
+        anyhow::bail!("the store is locked")
+    }
+}
+
+#[tokio::test]
+async fn nobody_is_let_in_who_couldnt_be_let_go() {
+    let h = start(Answer::Allow, BrokenVault).await;
+    let client_id = h.register().await;
+    let (_, landed) = h.authorize(&client_id, REDIRECT).await;
+    let code = query(&landed.unwrap())["code"].clone();
+    let pairs = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("client_id", client_id.as_str()),
+        ("code_verifier", VERIFIER),
+    ];
+    let reply = h.post_form("/token", &pairs).await;
+    assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(json_of(reply).await["error_description"].as_str().unwrap().contains("the store is locked"));
+    assert!(h.authority.agents().is_empty());
+    // Settings say so.
+    assert!(h.authority.save_error().is_some());
 }
 
 #[tokio::test]
@@ -824,8 +893,12 @@ async fn refresh_tokens_rotate_and_a_copied_one_ends_access() {
     assert_eq!(h.rpc(&second_access, 1, "tools/list", json!({})).await.0, StatusCode::OK);
 
     // The list outlives the app: another instance with the same vault has it.
+    h.authority.set_sending(true);
     let restarted = Authority::new(Box::new(vault.clone()), mpsc::unbounded_channel().0);
+    restarted.set_account(Some(ME.into()));
     assert_eq!(restarted.agents().len(), 1);
+    // So does whether agents may send.
+    assert!(restarted.sending());
 
     // The first refresh token, used again: it was copied. Access ends.
     let (status, reply) = h.refresh(&first.refresh, &first.client_id).await;
@@ -857,6 +930,10 @@ async fn websites_cant_reach_it() {
     // A page elsewhere posting here.
     let request = h.http.post(format!("{}/register", h.base)).header(header::ORIGIN, "https://evil.example");
     assert_eq!(request.body("{}").send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    // A page elsewhere sending the browser to ask for approval.
+    let authorize = format!("{}/authorize?client_id=x", h.base);
+    let reply = h.http.get(&authorize).header("sec-fetch-site", "cross-site").send().await.unwrap();
+    assert_eq!(reply.status(), StatusCode::FORBIDDEN);
     // This server's own pages, and `localhost`, are fine.
     let reply = h.http.get(&metadata).header(header::ORIGIN, h.base.as_str()).send().await.unwrap();
     assert_eq!(reply.status(), StatusCode::OK);
@@ -912,7 +989,9 @@ async fn what_agents_ask_is_logged_but_not_the_answers() {
     assert_eq!(lines[1]["client"], json!({ "name": "test", "version": "1" }));
     assert!(lines[1].get("_meta").is_none() && lines[1]["params"].get("_meta").is_none());
     assert_eq!(lines[2]["params"]["name"], "get_current_user");
-    assert_eq!((lines[3]["invalid"].as_bool(), lines[3]["body"].as_str()), (Some(true), Some("not json")));
+    assert_eq!((lines[3]["invalid"].as_bool(), lines[3]["bytes"].as_u64()), (Some(true), Some(8)));
+    // Not its body: it may be a message the agent meant to send.
+    assert!(lines[3].get("body").is_none());
     // What the app answered, and the tokens, are nowhere in it.
     for secret in ["Design", "@me:example.org", "!design", &tokens.access, &tokens.refresh] {
         assert!(!text.contains(secret), "the log holds {secret}");

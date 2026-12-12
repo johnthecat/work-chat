@@ -45,6 +45,8 @@ pub async fn fetch(client_id: &str) -> Result<Document> {
         .redirect(reqwest::redirect::Policy::none())
         .timeout(TIMEOUT)
         .https_only(true)
+        // Straight there: a proxy would look the host up again itself.
+        .no_proxy()
         // The address just checked, not whatever a second lookup says.
         .resolve(host, addresses[0])
         .build()?;
@@ -84,13 +86,18 @@ fn is_public(ip: IpAddr) -> bool {
             if let Some(v4) = ip.to_ipv4_mapped() {
                 return is_public(IpAddr::V4(v4));
             }
-            let first = ip.segments()[0];
+            let [first, second, ..] = ip.segments();
             !(ip.is_loopback()
                 || ip.is_unspecified()
                 || ip.is_multicast()
                 || (first & 0xfe00) == 0xfc00
-                || (first & 0xffc0) == 0xfe80
-                || first == 0x2001 && ip.segments()[1] == 0x0db8)
+                // Link-local, and the old site-local.
+                || (first & 0xff80) == 0xfe80 || (first & 0xffc0) == 0xfec0
+                || first == 0x2001 && second == 0x0db8
+                // Ways to an IPv4 address: NAT64, 6to4, and IPv4-compatible.
+                || first == 0x0064 && second == 0xff9b
+                || first == 0x2002
+                || ip.segments()[..6] == [0; 6])
         }
     }
 }
@@ -106,7 +113,9 @@ mod tests {
         {
             assert!(!is_public(private.parse().unwrap()), "{private}");
         }
-        for private in ["::1", "fd00::1", "fe80::1", "::ffff:10.0.0.1", "2001:db8::1"] {
+        for private in
+            ["::1", "fd00::1", "fe80::1", "fec0::1", "::ffff:10.0.0.1", "::10.0.0.1", "64:ff9b::a00:1", "2002:a00:1::1"]
+        {
             assert!(!is_public(private.parse().unwrap()), "{private}");
         }
         assert!(is_public("1.1.1.1".parse().unwrap()));
