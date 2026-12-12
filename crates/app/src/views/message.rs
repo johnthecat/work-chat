@@ -41,6 +41,9 @@ use crate::{
 
 const AVATAR: f32 = 34.;
 const MAX_MEDIA: f32 = 380.;
+/// A picture at least this wide gives its bubble its width; a narrower one
+/// would squeeze its caption.
+const MEDIA_SETS_WIDTH: f32 = 200.;
 /// Messages closer together than this from one sender form a group.
 const GROUP_GAP_MS: u64 = 5 * 60 * 1000;
 
@@ -335,9 +338,18 @@ fn bubble_row(
     // Group chats show avatars and names for other people, like Telegram.
     let show_peer = !own && !is_direct;
     let is_sticker = matches!(event.body, EventBody::Sticker(_));
+    // A big enough picture sets the bubble's width, like Telegram: its
+    // caption wraps under it instead of widening the bubble past it. The
+    // picture keeps a 1px rim of the bubble's padding each side (media_box).
+    let max_width = match &event.body {
+        EventBody::Image(item) | EventBody::Video(item) => Some(fit(item, MAX_MEDIA).0),
+        _ => None,
+    }
+    .filter(|width| *width >= MEDIA_SETS_WIDTH)
+    .map_or(560., |width| width + 2.);
 
     let mut bubble = v_flex()
-        .max_w(px(560.))
+        .max_w(px(max_width))
         .min_w(px(60.))
         .gap_1()
         .rounded_xl()
