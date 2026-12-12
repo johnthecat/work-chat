@@ -93,6 +93,9 @@ pub struct EventEntry {
     /// A warning about where the message came from, in an encrypted room:
     /// sent unencrypted, from an unverified session, and so on.
     pub shield: Option<Shield>,
+    /// The AI agent that wrote it for its sender, by the message's own
+    /// label ([`crate::agent_messages`]); the label is left out of `body`.
+    pub agent: Option<String>,
 }
 
 /// Why a message in an encrypted room can't be fully trusted.
@@ -875,6 +878,12 @@ fn convert_event(key: String, event: &EventTimelineItem, context: &ConvertContex
     });
     let is_redacted = matches!(msglike.map(|m| &m.kind), Some(MsgLikeKind::Redacted));
     let is_message = msglike.is_some();
+    let agent = event.original_json().and_then(crate::agent_messages::agent_of);
+    let mut body = event_body(content, &sender_name, &context.own_user_id);
+    if let (Some(agent), EventBody::Text { body, html, .. }) = (&agent, &mut body) {
+        *body = crate::agent_messages::without_label(body, agent);
+        *html = html.as_deref().map(crate::agent_messages::html_without_label);
+    }
     EventEntry {
         key,
         item_id: ItemId(event.identifier()),
@@ -883,7 +892,7 @@ fn convert_event(key: String, event: &EventTimelineItem, context: &ConvertContex
         can_edit: event.is_editable(),
         can_redact: is_message && !is_redacted && (event.is_own() || context.can_redact_others),
         thread,
-        body: event_body(content, &sender_name, &context.own_user_id),
+        body,
         edited: content.as_message().is_some_and(|m| m.is_edited()),
         sender,
         sender_name,
@@ -895,6 +904,7 @@ fn convert_event(key: String, event: &EventTimelineItem, context: &ConvertContex
         reactions,
         seen_by: event.read_receipts().keys().filter(|user| **user != context.own_user_id).cloned().collect(),
         shield: shield(event),
+        agent,
     }
 }
 

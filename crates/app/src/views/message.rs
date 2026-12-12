@@ -1601,6 +1601,7 @@ fn text(
     chat: WeakEntity<ChatView>,
 ) -> AnyElement {
     let key = target.event.key.as_str();
+    let agent = target.event.agent.clone();
     let target = target.clone();
     let id = SharedString::from(format!("text-{key}"));
     // Links whose text says something other than where they go: these
@@ -1646,10 +1647,29 @@ fn text(
                 None => follow_link(url, &hidden, &chat, window, cx),
             }
         });
-    match kind {
+    let body = match kind {
         TextKind::Normal => view.into_any_element(),
         TextKind::Notice => div().text_color(theme::text_muted()).child(view).into_any_element(),
         TextKind::Emote => div().italic().child(view).into_any_element(),
+    };
+    // Written by an AI agent for its sender: the agent's name, as a chip
+    // (core leaves the label other apps show out of the text).
+    match agent {
+        Some(agent) => v_flex()
+            .gap_1()
+            .items_start()
+            .child(
+                div()
+                    .px_1p5()
+                    .rounded(px(4.))
+                    .bg(theme::accent())
+                    .text_color(theme::on_accent())
+                    .text_caption()
+                    .child(agent),
+            )
+            .child(body)
+            .into_any_element(),
+        None => body,
     }
 }
 

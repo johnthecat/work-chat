@@ -192,6 +192,24 @@ pub struct OpenInput {
     pub link: String,
 }
 
+/// A message to send.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SendMessageInput {
+    /// The room: its Matrix link, ID or address. The user must be in it.
+    #[schemars(length(min = 1))]
+    pub room: String,
+    /// The message, in Markdown. Your name is put in front of it for everyone to see.
+    #[schemars(length(min = 1, max = 10000))]
+    pub text: String,
+    /// A message of the room to answer: its link or event ID. A reply to a message in a thread stays in
+    /// that thread.
+    pub reply_to: Option<String>,
+    /// Post into `reply_to`'s thread (starting one if it has none) as a plain message of it, not as a
+    /// reply. False when left out.
+    pub in_thread: Option<bool>,
+}
+
 // Results.
 
 /// The signed-in user.
@@ -493,6 +511,8 @@ pub struct Message {
     /// In an encrypted room, why the message can't be fully trusted; null for room events and deleted
     /// messages.
     pub warning: Option<Warning>,
+    /// The AI agent that wrote it for its sender, by the message's own label (anyone can write one).
+    pub agent: Option<String>,
 }
 
 /// Why a message in an encrypted room can't be fully trusted.
@@ -821,4 +841,13 @@ pub struct Opened {
     pub room_id: Option<String>,
     pub event_id: Option<String>,
     pub user_id: Option<String>,
+}
+
+/// The message sent.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct SentMessage {
+    pub room_id: String,
+    pub event_id: String,
+    /// Matrix link to it.
+    pub link: String,
 }

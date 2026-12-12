@@ -3,8 +3,9 @@
 The MCP server of Work Chat. It lets AI agents, such as Claude Code, read
 everything the user can read in Work Chat: rooms, messages, threads, files,
 people, spaces and sessions. They can also open a room, message or person
-in the app. Nothing sends a message, joins a room or marks anything as
-read.
+in the app, and, while the user allows it in a second setting, send
+messages as the user, labelled as written by the agent. Nothing joins a
+room or marks anything as read.
 
 - Protocol: [MCP](https://modelcontextprotocol.io) revision **2026-07-28**
   only. That revision is stateless: there's no `initialize` handshake and
@@ -26,7 +27,7 @@ Contents:
 - [Requests and results](#requests-and-results)
 - [Methods](#methods): [`server/discover`](#serverdiscover),
   [`tools/list`](#toolslist), [`tools/call`](#toolscall)
-- [Tools](#tools): 20 tools, listed in a table there
+- [Tools](#tools): 21 tools, listed in a table there
 - [Types](#types): [`CurrentUser`](#currentuser), [`Room`](#room),
   [`User`](#user), [`Message`](#message), [`RoomCard`](#roomcard)
 - [Errors](#errors)
@@ -113,7 +114,7 @@ The examples below leave out `_meta` from requests and both `_meta` and
 | Method | What it does |
 | --- | --- |
 | [`server/discover`](#serverdiscover) | The versions, capabilities and instructions of the server |
-| [`tools/list`](#toolslist) | The 20 tools, with input and output schemas |
+| [`tools/list`](#toolslist) | The 21 tools, with input and output schemas |
 | [`tools/call`](#toolscall) | Call a tool |
 
 Any other method gets `-32601` (status 404). `initialize`, from a client of
@@ -247,16 +248,19 @@ user isn't in it. Tools that take a message need a message link
 | [`search_public_rooms`](#search_public_rooms) | Public rooms on the homeserver |
 | [`list_devices`](#list_devices) | The user's sessions |
 | [`get_attachment`](#get_attachment) | A message's file, downloaded and decrypted |
-| [`open`](#open) | Shows something in the app (the only tool that isn't read-only) |
+| [`open`](#open) | Shows something in the app |
+| [`send_message`](#send_message) | Posts a message as the user, labelled as the agent's, while the user allows it |
 
-Annotations: every tool but `open` has `readOnlyHint: true`.
+Annotations: every tool but `open` and `send_message` has `readOnlyHint: true`.
 `search_users`, `get_user`, `get_space`, `preview_room` and
 `search_public_rooms` have `openWorldHint: true`, because they reach beyond
 the user's own rooms. `open` has `readOnlyHint: false`, `destructiveHint:
-false` and `idempotentHint: true`.
+false` and `idempotentHint: true`. `send_message` has `readOnlyHint:
+false`, `destructiveHint: false`, `idempotentHint: false` and
+`openWorldHint: true`.
 
-Nothing a tool does sends a message, joins a room, or marks anything as
-read. Reading messages loads history from the homeserver as needed, at most
+Only `send_message` posts to a room. No tool joins a room or marks
+anything as read. Reading messages loads history from the homeserver as needed, at most
 10 pages of 50 events per call.
 
 ### `get_current_user`
@@ -632,6 +636,50 @@ Accepted links (every tool takes the same forms):
 Result: `{ opened, room_id, event_id, user_id }`. `opened` is `room`,
 `message`, `profile` or `room_preview`.
 
+### `send_message`
+
+Posts a message to a room the user is in, as the user. It works only while
+**Settings → Privacy and security → AI agents → Let agents send messages**
+is on (off by default); otherwise it fails and says where to turn it on.
+Agents together may send 10 messages a minute.
+
+| Argument | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `room` | string | required | The room's link, ID or address (not a message link) |
+| `text` | string | required | Markdown, up to 10,000 characters |
+| `reply_to` | string | | A message of the room to answer: its link or event ID. A reply to a message in a thread stays in that thread |
+| `in_thread` | boolean | false | Post into `reply_to`'s thread (starting one if it has none) as a plain message of it, not a reply |
+
+Result: `{ room_id, event_id, link }`.
+
+Every message is labelled with the name the agent was approved under, so
+people see who wrote it in any Matrix client:
+
+- `msgtype` is `m.notice`, the type for automated senders. Clients show
+  notices apart (Element greys them), bots don't answer them, and the
+  spec's default push rule `.m.rule.suppress_notices` means they notify
+  no one, mentions included.
+- `body` starts with `[<agent>] `.
+- `formatted_body` starts with a coloured label: `<span
+  data-mx-bg-color="#6d4fe0" data-mx-color="#ffffff"><b> <agent> </b></span>`.
+- `io.github.johnthecat.work_chat.agent` is `{ "name": "<agent>" }`. Work
+  Chat reads it, draws the name as a chip, and leaves the two labels above
+  out of the text. [`read_messages`](#read_messages) returns it as
+  `agent`.
+
+```json
+{
+  "msgtype": "m.notice",
+  "body": "[Claude Code] Build is green.",
+  "format": "org.matrix.custom.html",
+  "formatted_body": "<span data-mx-bg-color=\"#6d4fe0\" data-mx-color=\"#ffffff\"><b> Claude Code </b></span> Build is green.",
+  "io.github.johnthecat.work_chat.agent": { "name": "Claude Code" }
+}
+```
+
+The label is the sender's own claim, like anything in a message: it tells
+that an agent wrote the message, and proves nothing about which.
+
 ## Types
 
 Optional fields are always present, as `null` when they have no value.
@@ -702,6 +750,7 @@ link that the tools take back.
 | `edited` | boolean | `get_message` has the versions |
 | `seen_by` | string[] | Others whose latest read receipt is on this message |
 | `warning` | string \| null | In an encrypted room, why it can't be fully trusted; see below. Null for room events and deleted messages |
+| `agent` | string \| null | The AI agent that wrote it for its sender, by the message's own label ([`send_message`](#send_message)); the label is left out of `text` |
 
 `kind` is one of:
 
@@ -974,6 +1023,8 @@ by the user. Settings opens it with **Log**. One JSON object per line:
 - The first line names the agent.
 - Each request line has the time, `id`, `method` and `params`. `_meta` is
   left out, except for the client's name and version.
+- The `text` of a `send_message` call is message content: it is logged
+  as its length only (`"[12 characters, not logged]"`).
 - A message that can't be read is logged with its size and the first 4 KiB
   of its body.
 - Nothing the server answered is logged, and neither are tokens.
@@ -989,8 +1040,9 @@ The app wires it up in `crates/app/src/mcp.rs`. In short:
 use std::sync::Arc;
 use work_chat_mcp::{AuditLog, Authority, Server, SessionBackend, http};
 
-// The tools, over the signed-in session; `open` sends links to the UI.
-let server = Arc::new(Server::new(SessionBackend::new(session_rx, open_tx)));
+// The tools, over the signed-in session; `open` sends links to the UI,
+// and `sending_rx` (a watch of bool) says whether agents may send.
+let server = Arc::new(Server::new(SessionBackend::new(session_rx, open_tx, sending_rx)));
 
 // Agents, kept in a `Vault`; approvals arrive on `consent_rx` as
 // `ConsentRequest`s, answered on their `reply` channel.

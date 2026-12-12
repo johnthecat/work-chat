@@ -29,9 +29,10 @@ impl<B: Backend> Server<B> {
         &self.backend
     }
 
-    /// The reply to one request. Each request is complete in itself: no
-    /// state carries over from earlier ones.
-    pub async fn request(&self, id: &Value, method: &str, params: &Map<String, Value>) -> Value {
+    /// The reply to one request from `agent` (the name it was approved
+    /// under). Each request is complete in itself: no state carries over
+    /// from earlier ones.
+    pub async fn request(&self, agent: &str, id: &Value, method: &str, params: &Map<String, Value>) -> Value {
         if method == "initialize" {
             // A client of an earlier revision: tell it which one we speak.
             let requested = params.get("protocolVersion").and_then(Value::as_str).unwrap_or_default();
@@ -61,12 +62,12 @@ impl<B: Backend> Server<B> {
                     fields(json!({ "tools": tools::definitions(), "ttlMs": LIST_TTL_MS, "cacheScope": "public" })),
                 )
             }
-            "tools/call" => self.call(id, params).await,
+            "tools/call" => self.call(agent, id, params).await,
             _ => protocol::error(id, METHOD_NOT_FOUND, &format!("Method not found: {method}"), None),
         }
     }
 
-    async fn call(&self, id: &Value, params: &Map<String, Value>) -> Value {
+    async fn call(&self, agent: &str, id: &Value, params: &Map<String, Value>) -> Value {
         let Some(name) = params.get("name").and_then(Value::as_str) else {
             return protocol::error(id, INVALID_PARAMS, "Missing the tool's name", None);
         };
@@ -76,7 +77,8 @@ impl<B: Backend> Server<B> {
             Some(Value::Object(arguments)) => arguments,
             Some(_) => return protocol::error(id, INVALID_PARAMS, "\"arguments\" must be an object", None),
         };
-        let outcome = match tokio::time::timeout(TOOL_TIMEOUT, tools::call(&self.backend, name, arguments)).await {
+        let outcome = match tokio::time::timeout(TOOL_TIMEOUT, tools::call(&self.backend, agent, name, arguments)).await
+        {
             Ok(Some(outcome)) => outcome,
             Ok(None) => return protocol::error(id, INVALID_PARAMS, &format!("Unknown tool: {name}"), None),
             Err(_) => Err(anyhow::anyhow!("timed out after {} seconds", TOOL_TIMEOUT.as_secs())),

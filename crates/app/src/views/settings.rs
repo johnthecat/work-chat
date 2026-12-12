@@ -467,7 +467,7 @@ impl Render for SettingsDialog {
                             .child(self.toggle(
                                 "settings-ai-agents",
                                 "AI agents",
-                                "AI agents you approve, like Claude Code, can read your chats, messages and files, and open them here (MCP, on this computer only). They can’t send anything. What they read may go to the AI service behind them.",
+                                "AI agents you approve, like Claude Code, can read your chats, messages and files, and open them here (MCP, on this computer only). They send messages only if you let them, below. What they read may go to the AI service behind them.",
                                 ai_agents,
                                 |s| s.ai_agents = !s.ai_agents,
                             ))

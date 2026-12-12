@@ -254,7 +254,7 @@ async fn mcp<B: Backend>(State(shared): State<Arc<Shared<B>>>, headers: HeaderMa
             {
                 return reply(protocol::error(&id, HEADER_MISMATCH, &mismatch, None));
             }
-            reply(shared.server.request(&id, &method, &params).await)
+            reply(shared.server.request(&agent.name, &id, &method, &params).await)
         }
         // None are defined over HTTP in this revision; taken and dropped.
         Incoming::Notification { .. } => StatusCode::ACCEPTED.into_response(),

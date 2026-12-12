@@ -1,5 +1,6 @@
-//! The tools agents can call: everything Work Chat can read, and `open`,
-//! which shows something in the app. Their inputs and results are the
+//! The tools agents can call: everything Work Chat can read, `open`,
+//! which shows something in the app, and `send_message`, when the user
+//! allows it. Their inputs and results are the
 //! types in [`crate::types`], and the schemas agents see are derived from
 //! them.
 
@@ -37,6 +38,9 @@ pub trait Backend: Send + Sync + 'static {
     fn get_attachment(&self, input: AttachmentInput) -> impl Future<Output = Result<Attachment>> + Send;
     /// Show what `link` points at in the app, and bring the app forward.
     fn open(&self, link: &str) -> impl Future<Output = Result<Opened>> + Send;
+    /// Send a message for `agent` (the name the user approved it under),
+    /// labelled with that name.
+    fn send_message(&self, agent: &str, input: SendMessageInput) -> impl Future<Output = Result<SentMessage>> + Send;
 }
 
 /// Guidance for the model, sent with `server/discover`.
@@ -45,7 +49,8 @@ messages, threads, people and spaces, download files from messages, and open thi
 see. Rooms, people and messages are identified by Matrix links (https://matrix.to/#/...), the same links people \
 share in chats: every result includes one for each item, and the tools take such links back (or a matrix: URI, or \
 a bare ID). Start with list_rooms or search_rooms to find a room, then read_messages; follow `older` to page back. \
-Nothing here sends, joins, or marks anything as read.";
+send_message posts a message, labelled with your name, when the user has allowed agents to send in Work Chat's \
+settings; send only what the user asked for. Nothing here joins rooms or marks anything as read.";
 
 /// Most bytes `get_attachment` returns.
 pub const MAX_ATTACHMENT: usize = 10 * 1024 * 1024;
@@ -146,6 +151,18 @@ impl Check for AttachmentInput {
         check_link("message", &self.message)
     }
 }
+impl Check for SendMessageInput {
+    fn check(&self) -> Result<()> {
+        check_link("room", &self.room)?;
+        ensure!(!self.text.trim().is_empty(), "`text` is empty");
+        ensure!(self.text.chars().count() <= 10_000, "`text` is longer than 10000 characters");
+        if let Some(reply_to) = &self.reply_to {
+            check_link("reply_to", reply_to)?;
+        }
+        ensure!(self.in_thread != Some(true) || self.reply_to.is_some(), "`in_thread` needs `reply_to`");
+        Ok(())
+    }
+}
 impl Check for OpenInput {
     fn check(&self) -> Result<()> {
         check_link("link", &self.link)
@@ -161,6 +178,8 @@ enum Kind {
     ReadOpenWorld,
     /// Changes what the app shows (`open`).
     Show,
+    /// Posts to a room (`send_message`).
+    Send,
 }
 
 fn annotations(kind: Kind) -> Value {
@@ -169,6 +188,9 @@ fn annotations(kind: Kind) -> Value {
         Kind::ReadOpenWorld => json!({ "readOnlyHint": true, "openWorldHint": true }),
         Kind::Show => json!({
             "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false,
+        }),
+        Kind::Send => json!({
+            "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true,
         }),
     }
 }
@@ -344,6 +366,16 @@ pub fn definitions() -> Vec<Value> {
              to join; nothing is joined or sent.",
             Show,
         ),
+        tool::<SendMessageInput, SentMessage>(
+            "send_message",
+            "Send message",
+            "Post a message (Markdown) to a room the user is in, as the user, labelled as written by you: it \
+             starts with your name, and goes out as a notice, which clients show apart and which notifies no \
+             one. Optionally a reply to a message, or into its thread. Works only while the user allows agents \
+             to send messages in Work Chat's settings, and at most 10 a minute. Send only what the user asked \
+             for, to the room they meant.",
+            Send,
+        ),
     ]
 }
 
@@ -357,7 +389,13 @@ pub enum Output {
 
 /// Run tool `name`: `None` when there is no such tool, else its result, or
 /// why it failed (for the model to read and correct).
-pub async fn call<B: Backend>(backend: &B, name: &str, arguments: &Map<String, Value>) -> Option<Result<Output>> {
+/// `agent` is the name of the agent calling.
+pub async fn call<B: Backend>(
+    backend: &B,
+    agent: &str,
+    name: &str,
+    arguments: &Map<String, Value>,
+) -> Option<Result<Output>> {
     let b = backend;
     let result = match name {
         "get_current_user" => {
@@ -413,6 +451,7 @@ pub async fn call<B: Backend>(backend: &B, name: &str, arguments: &Map<String, V
         }
         "get_attachment" => return Some(attachment(b, arguments).await),
         "open" => run(arguments, |input: OpenInput| async move { b.open(input.link.trim()).await }).await,
+        "send_message" => run(arguments, |input| b.send_message(agent, input)).await,
         _ => return None,
     };
     Some(result.map(Output::Structured))
@@ -477,10 +516,10 @@ mod tests {
     fn tools_are_unique_and_well_formed() {
         let tools = definitions();
         let mut names: Vec<_> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-        assert_eq!(names.len(), 20);
+        assert_eq!(names.len(), 21);
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 20);
+        assert_eq!(names.len(), 21);
         for tool in &tools {
             let name = &tool["name"];
             assert_eq!(tool["inputSchema"]["type"], "object", "{name}");

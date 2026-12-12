@@ -27,6 +27,8 @@ use crate::{
 #[derive(Default)]
 struct Fake {
     opened: Mutex<Vec<String>>,
+    /// Each message sent: the agent's name and the text.
+    sent: Mutex<Vec<(String, String)>>,
 }
 
 const TIME: &str = "2026-12-11T10:00:00+01:00";
@@ -103,6 +105,7 @@ fn message(id: &str) -> Message {
         edited: true,
         seen_by: vec!["@bob:example.org".into()],
         warning: Some(Warning::SenderUnverified),
+        agent: Some("Claude Code".into()),
     }
 }
 
@@ -304,6 +307,15 @@ impl Backend for Fake {
             },
             uri: "mxc://example.org/abc".into(),
             bytes: if png { vec![0x89, b'P', b'N', b'G'] } else { b"text".to_vec() },
+        })
+    }
+
+    async fn send_message(&self, agent: &str, input: SendMessageInput) -> Result<SentMessage> {
+        self.sent.lock().unwrap().push((agent.to_owned(), input.text));
+        Ok(SentMessage {
+            room_id: "!design:example.org".into(),
+            event_id: "$sent".into(),
+            link: "https://matrix.to/#/!design:example.org/$sent?via=example.org".into(),
         })
     }
 
@@ -635,6 +647,7 @@ async fn every_tool_returns_what_its_schema_says() {
         ("list_devices", json!({})),
         ("get_attachment", json!({ "message": message })),
         ("open", json!({ "link": "https://matrix.to/#/@anna:example.org" })),
+        ("send_message", json!({ "room": room, "text": "Hello **team**", "reply_to": message, "in_thread": true })),
     ];
     let mut listed: Vec<_> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
     let mut called: Vec<_> = calls.iter().map(|(tool, _)| *tool).collect();
@@ -849,6 +862,30 @@ async fn websites_cant_reach_it() {
     assert_eq!(reply.status(), StatusCode::OK);
     let reply = h.http.get(&metadata).header(header::HOST, format!("localhost:{port}")).send().await.unwrap();
     assert_eq!(json_of(reply).await["issuer"], format!("http://localhost:{port}"));
+}
+
+#[tokio::test]
+async fn messages_go_out_under_the_name_the_user_approved() {
+    let h = start(Answer::Allow, MemoryVault::default()).await;
+    let token = h.sign_in().await.access;
+    let result = h.call(&token, 1, "send_message", json!({ "room": "!a:b", "text": "Status: done" })).await;
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(*h.server.backend().sent.lock().unwrap(), [("Test Agent".to_owned(), "Status: done".to_owned())]);
+
+    // What is sent is message content: the log keeps only its length.
+    let text = std::fs::read_to_string(h.log.path(&h.authority.agents()[0].id)).unwrap();
+    assert!(!text.contains("Status: done"), "{text}");
+    assert!(text.contains("[12 characters, not logged]"), "{text}");
+
+    for (id, arguments, says) in [
+        (2, json!({ "room": "!a:b", "text": "  " }), "`text` is empty"),
+        (3, json!({ "room": "!a:b", "text": "x".repeat(10_001) }), "longer than 10000"),
+        (4, json!({ "room": "!a:b", "text": "x", "in_thread": true }), "`in_thread` needs `reply_to`"),
+    ] {
+        let result = h.call(&token, id, "send_message", arguments).await;
+        assert_eq!(result["isError"], true);
+        assert!(result["content"][0]["text"].as_str().unwrap().contains(says), "{result}");
+    }
 }
 
 #[tokio::test]

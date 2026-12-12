@@ -1,8 +1,13 @@
 //! The tools over the signed-in account: what the app has synced, and what
-//! the homeserver tells. Nothing here sends anything to a room or marks
-//! anything read.
+//! the homeserver tells. Only `send_message` posts to a room, while the
+//! user allows it; nothing marks anything read.
 
-use std::{cmp::Reverse, collections::HashMap, time::Duration};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, VecDeque},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use matrix_sdk::{
@@ -12,6 +17,7 @@ use matrix_sdk::{
 use tokio::sync::{mpsc, watch};
 use work_chat_core::{
     OwnedRoomOrAliasId, OwnedUserId, Session,
+    agent_messages::{self, Placement},
     links::{Permalink, RoomTarget},
     media::MediaSize,
     room_settings, rooms, spaces, status,
@@ -34,20 +40,46 @@ const FIRST_VALUE: Duration = Duration::from_secs(10);
 /// The size thumbnails are asked for in.
 const THUMBNAIL: MediaSize = MediaSize::Thumbnail { width: 800, height: 800 };
 
+/// Most messages agents send in a minute, together.
+const MAX_SENT_A_MINUTE: usize = 10;
+
 /// The tools over whichever session is signed in (none while signed out).
-/// `open` hands the link to the app, which shows it.
+/// `open` hands the link to the app, which shows it; `sending` says
+/// whether the user lets agents send messages.
 pub struct SessionBackend {
     session: watch::Receiver<Option<Session>>,
     open: mpsc::UnboundedSender<Permalink>,
+    sending: watch::Receiver<bool>,
+    /// When the messages of the last minute were sent.
+    sent: Mutex<VecDeque<Instant>>,
 }
 
 impl SessionBackend {
-    pub fn new(session: watch::Receiver<Option<Session>>, open: mpsc::UnboundedSender<Permalink>) -> Self {
-        Self { session, open }
+    pub fn new(
+        session: watch::Receiver<Option<Session>>,
+        open: mpsc::UnboundedSender<Permalink>,
+        sending: watch::Receiver<bool>,
+    ) -> Self {
+        Self { session, open, sending, sent: Mutex::new(VecDeque::new()) }
     }
 
     fn session(&self) -> Result<Session> {
         self.session.borrow().clone().ok_or_else(|| anyhow!("Work Chat is not signed in"))
+    }
+
+    /// Count one more message sent, unless that makes too many this minute.
+    fn take_turn(&self) -> Result<()> {
+        let now = Instant::now();
+        let mut sent = self.sent.lock().unwrap();
+        while sent.front().is_some_and(|at| now.duration_since(*at) >= Duration::from_secs(60)) {
+            sent.pop_front();
+        }
+        if sent.len() >= MAX_SENT_A_MINUTE {
+            let wait = 60 - sent.front().map_or(0, |at| now.duration_since(*at).as_secs());
+            bail!("too many messages: agents may send {MAX_SENT_A_MINUTE} a minute; try again in {wait} seconds");
+        }
+        sent.push_back(now);
+        Ok(())
     }
 }
 
@@ -592,6 +624,35 @@ impl Backend for SessionBackend {
         self.open.send(permalink).map_err(|_| anyhow!("Work Chat has no window to show it in"))?;
         Ok(opened)
     }
+
+    async fn send_message(&self, agent: &str, input: SendMessageInput) -> Result<SentMessage> {
+        ensure!(
+            *self.sending.borrow(),
+            "the user hasn't let agents send messages; they can in Work Chat: Settings > Privacy and security > \
+             AI agents > Let agents send messages"
+        );
+        let session = self.session()?;
+        let room = match parse_link(input.room.trim())? {
+            Permalink::Room { room, event: None, .. } => joined_room(&session, &room).await?,
+            Permalink::Room { .. } => bail!("`room` is a message's link: give the room, and the message as `reply_to`"),
+            Permalink::User(_) => {
+                bail!("this is a person's link, not a room's: search_users gives your direct chat with them")
+            }
+        };
+        let placement = match (input.reply_to.as_deref(), input.in_thread == Some(true)) {
+            (None, _) => Placement::Room,
+            (Some(message), false) => Placement::ReplyTo(event_id(message)?),
+            (Some(message), true) => Placement::Thread(event_id(message)?),
+        };
+        self.take_turn()?;
+        let event_id = agent_messages::send(&room, agent, input.text.trim(), placement).await?;
+        let via = room.route().await.unwrap_or_default();
+        Ok(SentMessage {
+            room_id: room.room_id().to_string(),
+            link: event_link(room.room_id(), &event_id, &via),
+            event_id: event_id.to_string(),
+        })
+    }
 }
 
 /// The room ID a room link names, resolving an address.
@@ -927,6 +988,7 @@ fn message_of(entry: &EventEntry, room_id: &RoomId, via: &[OwnedServerName]) -> 
             .collect(),
         edited: entry.edited,
         seen_by: entry.seen_by.iter().map(ToString::to_string).collect(),
+        agent: entry.agent.clone(),
         warning: entry.shield.filter(|_| !matches!(kind, MessageKind::Redacted | MessageKind::Event)).map(|shield| {
             match shield.code {
                 ShieldCode::SentInClear => Warning::NotEncrypted,

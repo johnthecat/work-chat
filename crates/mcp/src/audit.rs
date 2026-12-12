@@ -100,6 +100,13 @@ fn insert_params(entry: &mut Map<String, Value>, params: &Map<String, Value>) {
     if let Some(client) = params.remove("_meta").and_then(|meta| meta.get(crate::protocol::META_CLIENT_INFO).cloned()) {
         entry.insert("client".into(), client);
     }
+    // A message an agent sends is message content: only its length is kept.
+    if params.get("name").and_then(Value::as_str) == Some("send_message")
+        && let Some(text) = params.get_mut("arguments").and_then(|arguments| arguments.get_mut("text"))
+        && let Some(length) = text.as_str().map(|text| text.chars().count())
+    {
+        *text = format!("[{length} characters, not logged]").into();
+    }
     if !params.is_empty() {
         entry.insert("params".into(), params.into());
     }

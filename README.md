@@ -224,8 +224,12 @@ AI agents, such as Claude Code, can use Work Chat through the
 [Model Context Protocol](https://modelcontextprotocol.io) (revision
 2026-07-28). They can read everything you can in Work Chat: your rooms,
 messages, threads and files, people, spaces and sessions. They can also
-open a room, a message or a profile in the app. They can't send messages,
-join rooms or mark anything as read.
+open a room, a message or a profile in the app. They can't join rooms or
+mark anything as read. They can send messages only if you also turn on
+**Let agents send messages**: each one is a notice (it notifies no one)
+that starts with the agent's name, so every Matrix client shows who wrote
+it, and Work Chat shows the name as a chip. Agents together may send 10 a
+minute.
 
 What an agent reads can leave your computer: an agent sends what it reads
 to the AI service behind it. Approve only agents your organization allows.

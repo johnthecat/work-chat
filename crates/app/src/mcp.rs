@@ -1,18 +1,21 @@
 //! AI agents (MCP clients such as Claude Code): the MCP server in
 //! crates/mcp, on 127.0.0.1 while the user allows it in Settings. Agents
 //! sign in with OAuth; the user approves each one here, in a dialog, and
-//! can let any of them go in Settings.
+//! can let any of them go in Settings. They send messages only while a
+//! second setting allows it.
 
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, AnyWindowHandle, App, ClipboardItem, Global, IntoElement as _, ParentElement as _, SharedString,
-    Styled as _, Task, WeakEntity, div, px,
+    AnyElement, AnyWindowHandle, App, ClickEvent, ClipboardItem, Global, InteractiveElement as _, IntoElement as _,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, div, px,
 };
 use gpui_component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
+    h_flex,
+    switch::Switch,
+    v_flex,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use work_chat_core::{Session, links::Permalink};
@@ -28,6 +31,8 @@ struct Agents {
     session: watch::Sender<Option<Session>>,
     /// Links the `open` tool asks to show.
     open: mpsc::UnboundedSender<Permalink>,
+    /// Whether agents may send messages, as the setting says.
+    sending: watch::Sender<bool>,
     /// Where links open, while signed in.
     main: Option<(WeakEntity<MainView>, AnyWindowHandle)>,
     /// The agents let in; loaded from the keychain the first time the
@@ -63,6 +68,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(Agents {
         session: watch::Sender::new(None),
         open,
+        sending: watch::Sender::new(false),
         main: None,
         authority: None,
         log: None,
@@ -88,6 +94,8 @@ pub fn signed_out(cx: &mut App) {
 
 /// Start or stop the server as the setting says.
 pub fn settings_changed(cx: &mut App) {
+    let sending = crate::settings::get(cx).ai_agents_send;
+    cx.global::<Agents>().sending.send_replace(sending);
     let wanted = crate::settings::get(cx).ai_agents;
     let running = cx.global::<Agents>().server.is_some();
     if wanted && !running {
@@ -140,7 +148,8 @@ fn start(cx: &mut App) {
     };
     cx.global_mut::<Agents>().log = log.clone();
     let agents = cx.global::<Agents>();
-    let backend = work_chat_mcp::SessionBackend::new(agents.session.subscribe(), agents.open.clone());
+    let backend =
+        work_chat_mcp::SessionBackend::new(agents.session.subscribe(), agents.open.clone(), agents.sending.subscribe());
     let server = Arc::new(work_chat_mcp::Server::new(backend));
     let serving = {
         let authority = authority.clone();
@@ -206,8 +215,9 @@ fn open_consent(request: ConsentRequest, done: oneshot::Sender<()>, cx: &mut App
         None => " Its name is not verified: allow it only if you are connecting it yourself right now.",
     };
     let description: SharedString = format!(
-        "{who} wants to read your chats, messages, files and people, and open them in Work Chat. It can't send \
-         anything, and what it reads may go to the AI service behind it.\
+        "{who} wants to read your chats, messages, files and people, and open them in Work Chat. What it reads \
+         may go to the AI service behind it. It can send messages, marked as its own, only while Settings allow \
+         agents to.\
          {caution}\n\nIts access goes to {}.",
         request.redirect_host
     )
@@ -329,13 +339,45 @@ fn prompt(port: u16) -> String {
          - Look up people: profiles, presence, roles.\n\
          - Preview public rooms and the rooms of a space, and list their signed-in sessions.\n\
          - Open a room, message or person in the Work Chat window.\n\
-         It can't send messages, join rooms or mark anything as read. Say that what you read from it goes \
+         - Send messages as the user (send_message), only if they turn on \"Let agents send messages\" under \
+         Settings → Privacy and security → AI agents. Each one starts with your name and goes out as a \
+         notice, which notifies no one. Send only what the user asks for.\n\
+         It can't join rooms or mark anything as read. Say that what you read from it goes \
          to the AI service you run on, and that the user can remove your access in Work Chat under \
          Settings → Privacy and security → AI agents.\n\
          \n\
          Rooms, messages and people are named by Matrix links (https://matrix.to/#/…). Every result carries \
          them; pass them back to other tools as they are."
     )
+}
+
+/// Whether agents may send messages: a row like the settings' own.
+fn send_toggle(checked: bool) -> AnyElement {
+    let flip = |settings: &mut work_chat_core::settings::Settings| settings.ai_agents_send = !settings.ai_agents_send;
+    h_flex()
+        .id("settings-ai-agents-send")
+        .gap_4()
+        .px_4()
+        .py_2()
+        .cursor_pointer()
+        .hover(|this| this.bg(theme::hover()))
+        .on_click(move |event: &ClickEvent, _, cx| {
+            if event.standard_click() {
+                crate::settings::update(cx, flip);
+            }
+        })
+        .child(v_flex().flex_1().min_w_0().child(div().child("Let agents send messages")).child(
+            div().text_small().text_color(theme::text_muted()).child(
+                "As you, in any room you’re in, marked as written by the agent. They go out as notices, which \
+                     notify no one. Up to 10 a minute.",
+            ),
+        ))
+        .child(
+            Switch::new("settings-ai-agents-send-switch")
+                .checked(checked)
+                .on_click(move |_, _, cx| crate::settings::update(cx, flip)),
+        )
+        .into_any_element()
 }
 
 /// Under the setting, while it is on: the address, the prompt to copy, and
@@ -371,6 +413,7 @@ pub fn settings_rows(cx: &App) -> Vec<AnyElement> {
             .push(div().px_4().py_1().text_small().text_color(theme::danger()).child(error.clone()).into_any_element()),
         (None, None) => {}
     }
+    rows.push(send_toggle(crate::settings::get(cx).ai_agents_send));
 
     let list: Vec<Agent> = agents.authority.as_ref().map(|authority| authority.agents()).unwrap_or_default();
     rows.push(

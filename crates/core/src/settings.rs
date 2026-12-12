@@ -65,11 +65,14 @@ pub struct Settings {
     /// fetches each linked page, so it (and the linked site) learns which
     /// links were read, including links from encrypted chats.
     pub link_previews: bool,
-    /// Let AI agents on this computer (MCP clients such as Claude Code)
-    /// look up chats and people and open them in the app. Off by default:
-    /// any program this user runs could then read the names of their
-    /// chats and contacts.
+    /// Let AI agents the user approves (MCP clients such as Claude Code,
+    /// on this computer) read their chats and open them in the app. Off by
+    /// default: what an agent reads can go to the AI service behind it.
     pub ai_agents: bool,
+    /// Let those agents also send messages, as notices labelled with the
+    /// agent's name. Off by default: an agent could otherwise post
+    /// anything it read to any room the user is in.
+    pub ai_agents_send: bool,
     /// The port the MCP server listens on (on 127.0.0.1), kept so agents
     /// set up once keep reaching it; picked when first turned on.
     pub ai_agents_port: Option<u16>,
@@ -104,6 +107,7 @@ impl Default for Settings {
             verified_sessions_only: true,
             link_previews: false,
             ai_agents: false,
+            ai_agents_send: false,
             ai_agents_port: None,
             theme: ThemeChoice::default(),
             check_for_updates: true,
