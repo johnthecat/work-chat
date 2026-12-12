@@ -6,6 +6,8 @@ mod apca;
 mod assets;
 mod audio;
 mod clipboard;
+#[cfg(feature = "demo")]
+mod demo;
 mod external;
 mod format;
 mod link_previews;
@@ -69,6 +71,10 @@ fn main() {
         }
     };
 
+    // The demo starts from the same state on every run.
+    #[cfg(feature = "demo")]
+    work_chat_core::demo::reset();
+
     // Decrypted files left over from a crash.
     work_chat_core::wipe_opened_files();
 
@@ -105,8 +111,12 @@ fn main() {
         // Narrow enough for one column beside the rail: the chat list, a
         // chat or its info (views::layout).
         let minimum = (480., 480.);
+        let bounds = window_place::initial(minimum, cx);
+        // Screenshots are all the same size.
+        #[cfg(feature = "demo")]
+        let bounds = demo::window_bounds(cx).unwrap_or(bounds);
         let options = WindowOptions {
-            window_bounds: Some(window_place::initial(minimum, cx)),
+            window_bounds: Some(bounds),
             // Off macOS, AppView draws the title bar and the window buttons.
             titlebar: Some(gpui::TitlebarOptions { title: Some(APP_NAME.into()), ..TitleBar::title_bar_options() }),
             app_id: Some(APP_ID.to_owned()),

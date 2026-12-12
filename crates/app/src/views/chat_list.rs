@@ -391,6 +391,11 @@ impl ChatList {
         &self.folder
     }
 
+    #[cfg(feature = "demo")]
+    pub fn room_count(&self) -> usize {
+        self.rooms.len()
+    }
+
     pub fn spaces(&self) -> &[SpaceEntry] {
         &self.spaces
     }

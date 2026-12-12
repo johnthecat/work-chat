@@ -11948,6 +11948,7 @@ dependencies = [
  "eyeball-im",
  "flate2",
  "futures-util",
+ "image",
  "imagesize",
  "imbl",
  "keyring-core",

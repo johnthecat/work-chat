@@ -22,7 +22,7 @@ mod layout;
 mod leave_space;
 mod live_share;
 mod login;
-mod main_view;
+pub(crate) mod main_view;
 mod message;
 mod modal;
 mod name;
@@ -203,7 +203,11 @@ enum Screen {
 
 impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        runtime::run_in(window, cx, Session::restore(), |this, result, window, cx| {
+        #[cfg(feature = "demo")]
+        let restore = work_chat_core::demo::start(crate::demo::shots_dir().is_none());
+        #[cfg(not(feature = "demo"))]
+        let restore = Session::restore();
+        runtime::run_in(window, cx, restore, |this, result, window, cx| {
             let session = result.unwrap_or_else(|error| {
                 tracing::error!("could not restore the session: {error:#}");
                 None
@@ -240,6 +244,10 @@ impl AppView {
     fn show_main(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
         crate::media::MediaCache::global(cx).update(cx, |cache, cx| cache.set_session(Some(session.clone()), cx));
         let main = cx.new(|cx| MainView::new(session.clone(), window, cx));
+        #[cfg(feature = "demo")]
+        if let Some(dir) = crate::demo::shots_dir() {
+            crate::demo::shoot(main.clone(), dir, window, cx);
+        }
         crate::mcp::signed_in(session, main.downgrade(), window.window_handle(), cx);
         cx.subscribe_in(&main, window, |this, _, SignedOut { notice }, window, cx| {
             this.show_login(notice.clone(), window, cx);

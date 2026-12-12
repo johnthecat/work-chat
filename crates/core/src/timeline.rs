@@ -120,6 +120,10 @@ pub enum ShieldCode {
 }
 
 fn shield(event: &EventTimelineItem) -> Option<Shield> {
+    // The demo server sends its encrypted rooms' messages in the clear.
+    if cfg!(feature = "demo") {
+        return None;
+    }
     use matrix_sdk_ui::timeline::{TimelineEventShieldState as State, TimelineEventShieldStateCode as Code};
     let (red, code) = match event.get_shield(false) {
         State::Red { code } => (true, code),

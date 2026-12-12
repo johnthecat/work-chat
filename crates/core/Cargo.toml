@@ -50,6 +50,22 @@ zbus-secret-service-keyring-store.workspace = true
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-native-keyring-store.workspace = true
 
+# A demo account on a local fake homeserver, for screenshots (demo.rs). Never
+# in a release: it signs in to invented chats instead of a real account.
+[features]
+demo = ["dep:wiremock", "dep:image"]
+
+[dependencies.wiremock]
+version = "=0.6.5"
+default-features = false
+optional = true
+
+[dependencies.image]
+version = "=0.25.10"
+default-features = false
+features = ["png", "webp"]
+optional = true
+
 [dev-dependencies]
 # Signing updates in tests.
 minisign = "=0.11.0"

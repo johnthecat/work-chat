@@ -147,6 +147,12 @@ impl Session {
     /// Whether this device is verified (signed by the account's identity),
     /// then every change. `None` while still unknown.
     pub fn device_verified(&self) -> Feed<Option<bool>> {
+        // The demo account has no keys to verify; it shows as a verified one.
+        if cfg!(feature = "demo") {
+            return Feed::spawn(|sender| async move {
+                let _ = sender.send(Some(true));
+            });
+        }
         let mut state = self.client().encryption().verification_state();
         Feed::spawn(move |sender| async move {
             let convert = |state: VerificationState| match state {

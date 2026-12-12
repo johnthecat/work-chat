@@ -29,8 +29,14 @@ use serde::{Deserialize, Serialize};
 
 /// The data and cache folders' name. A development (debug) build keeps its
 /// own, and its own keychain entry, so it runs beside an installed copy
-/// without sharing its lock, session or settings.
-pub(crate) const APP_DIR: &str = if cfg!(debug_assertions) { "work-chat-dev" } else { "work-chat" };
+/// without sharing its lock, session or settings; so does the demo.
+pub(crate) const APP_DIR: &str = if cfg!(feature = "demo") {
+    "work-chat-demo"
+} else if cfg!(debug_assertions) {
+    "work-chat-dev"
+} else {
+    "work-chat"
+};
 const KEYCHAIN_SERVICE: &str = APP_DIR;
 const KEYCHAIN_ACCOUNT: &str = "session";
 

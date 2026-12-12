@@ -8,6 +8,8 @@
 mod actions;
 pub mod alerts;
 pub mod call;
+#[cfg(feature = "demo")]
+pub mod demo;
 pub mod devices;
 mod feed;
 pub mod key_export;

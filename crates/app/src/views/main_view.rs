@@ -1814,3 +1814,37 @@ fn truncate(text: &str, max_chars: usize) -> String {
         None => text.to_owned(),
     }
 }
+
+/// What the screenshot run (crate::demo) needs to move between screens.
+#[cfg(feature = "demo")]
+impl MainView {
+    /// Every demo chat and the space folder have loaded.
+    pub(crate) fn demo_ready(&self, cx: &gpui::App) -> bool {
+        let list = self.chat_list.read(cx);
+        list.room_count() >= 13 && !list.spaces().is_empty()
+    }
+
+    /// Back to the chat list alone: no chat, panel or dialog open.
+    pub(crate) fn demo_reset(&mut self, cx: &mut Context<Self>) {
+        self.close_chat(cx);
+        self.scroll_spots.clear();
+        self.space_home = None;
+        self.preview = None;
+        self.profile = None;
+        self.settings = None;
+        self.chat_list.update(cx, |list, cx| list.set_folder(Folder::All, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn demo_open_room(&mut self, room_id: OwnedRoomId, cx: &mut Context<Self>) {
+        self.chat_list.update(cx, |list, cx| list.open_room(&room_id, cx));
+    }
+
+    pub(crate) fn demo_open_info(&mut self, room_id: OwnedRoomId, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_profile(ProfileTarget::Room(room_id), window, cx);
+    }
+
+    pub(crate) fn demo_open_space(&mut self, space: OwnedRoomId, cx: &mut Context<Self>) {
+        self.chat_list.update(cx, |list, cx| list.open_space(space, cx));
+    }
+}

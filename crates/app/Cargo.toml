@@ -84,6 +84,9 @@ windows = { version = "=0.62.2", features = ["Devices_Geolocation", "Foundation"
 # its tests there: `cargo test --features portable`. libopus needs CMake.
 [features]
 portable = ["dep:cpal", "dep:opus", "dep:zbus"]
+# Invented chats on a local fake homeserver, and the README screenshots
+# (scripts/screenshots.sh). Never in a release.
+demo = ["work-chat-core/demo"]
 
 [dependencies.cpal]
 version = "=0.18.2"

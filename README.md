@@ -1,33 +1,87 @@
-# Work Chat
+<h1 align="center">Work Chat</h1>
 
-A desktop [Matrix](https://matrix.org) client for work, written in Rust with
-[gpui](https://www.gpui.rs) and the
-[matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk).
+<p align="center">
+  <b>Team chat that stays inside your company.</b><br>
+  A fast, native desktop app for <a href="https://matrix.org">Matrix</a>, encrypted end to end.
+</p>
 
-It's built to keep company conversations on the company's devices and server:
+<p align="center">
+  <a href="https://github.com/johnthecat/work-chat/releases/latest"><b>Download</b></a>
+  for macOS, Linux and Windows
+  · <a href="#features">Features</a>
+  · <a href="#build-from-source">Build from source</a>
+</p>
 
-- Messages are end-to-end encrypted. Sign-in secrets are kept in the system
-  keychain, and everything else on disk is in the SDK's encrypted store.
-  Decrypted media stays in memory.
-- Nothing is sent or changed on your account unless you ask for it. Link
-  previews are off by default, and remote images in messages are blocked.
-- If the server signs this device out, its local data is wiped.
+<p align="center">
+  <img src="docs/screenshots/night-chat.png" alt="Work Chat: a design team's group chat with a shared palette, reactions and a mention, beside the chat list">
+</p>
+
+## Why Work Chat
+
+**Your conversations stay yours.** Messages are end-to-end encrypted. Sign-in
+secrets live in the system keychain, everything else on disk is in an
+encrypted store, and decrypted media stays in memory; a file you open in
+another app is deleted when you quit or sign out. If your server signs a
+device out, the app wipes that device's data.
+
+**Quiet by default.** Nothing is sent or changed on your account unless you
+ask for it. Link previews are off and remote images in messages are blocked,
+so a message can't make the app contact other websites.
+
+**Native, not a web page in a box.** Written in Rust and drawn on the GPU
+with [gpui](https://www.gpui.rs), the UI toolkit behind the Zed editor, on
+top of the [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk).
+
+**Your server, an open standard.** Work Chat speaks Matrix, so it runs
+against your company's own homeserver (one with sliding sync, such as a
+current Synapse), and it's open source under Apache-2.0.
 
 ## Features
 
-- **Sign-in and devices:** password, SSO or a QR code from a signed-in phone.
-  You can link new devices, verify them by QR code or emoji, and set up key
-  backup and recovery.
-- **Chats:** threads, replies (swipe left), reactions, edits, polls, spoilers,
-  files and media, and local full-text search across your encrypted history.
-- **Voice messages:** recording and playback with a waveform.
-- **Calls:** you can join Element Call (MatrixRTC) calls, and incoming calls ring.
+- **Everything a team chat needs:** threads, replies (swipe left),
+  reactions, edits, pinned messages, polls, spoilers, files and media.
+- **Search your whole history**, encrypted chats included, right on your
+  device.
+- **Voice messages** with a waveform, and **calls**: join Element Call
+  (MatrixRTC) calls and hear incoming ones ring.
 - **Live location:** share yours for a set time, and see other people's.
-- **Rooms and spaces:** create them, change their settings and roles, and
-  report messages or people to server admins.
-- **AI agents:** an optional MCP server lets agents you approve, such as
-  Claude Code, read your chats, messages and files and open them in the app
-  (see [below](#ai-agents-mcp)).
+- **Spaces and rooms:** create them, change their settings and roles, and report
+  messages or people to your server admins.
+- **Easy sign-in:** password, SSO or a QR code from a phone that's already
+  signed in. Verify new devices by QR code or emoji, with key backup and
+  recovery.
+- **AI agents, if you want them:** an optional MCP server lets agents you
+  approve, such as Claude Code, read your chats and open them in the app
+  (see [below](#ai-agents-mcp)). Off by default.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/night-group.png" alt="An engineering chat with a pinned checklist, a thread and code"></td>
+    <td width="50%"><img src="docs/screenshots/night-poll.png" alt="A launch chat with a press kit file and a poll"></td>
+  </tr>
+  <tr>
+    <td align="center">Threads, pinned messages and code</td>
+    <td align="center">Files and polls</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/night-voice.png" alt="A direct chat with a voice message"></td>
+    <td><img src="docs/screenshots/night-info.png" alt="A chat with its info panel open: description, encryption and members with their roles"></td>
+  </tr>
+  <tr>
+    <td align="center">Voice messages</td>
+    <td align="center">Chat info, members and roles</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/night-space.png" alt="A company space with its rooms, some to join"></td>
+    <td><img src="docs/screenshots/day-chat.png" alt="The same chat in the day look"></td>
+  </tr>
+  <tr>
+    <td align="center">Spaces for the whole company</td>
+    <td align="center">Night or day, or follow the system</td>
+  </tr>
+</table>
+
+Faces: AI-generated, from [Personified](https://allsvgicons.com/personified-free-avatars/) by All SVG Icons.
 
 What's planned next is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
@@ -253,6 +307,25 @@ cargo fmt --check
 CARGO_BUILD_WARNINGS=deny cargo clippy --all-targets
 cargo test
 ```
+
+### Screenshots
+
+The screenshots in this README come from a demo build: made-up people and
+chats on a fake homeserver that runs inside the app (`--features demo`),
+with no real account or data. The first run downloads the people's photos
+(AI-generated faces, not real people) into the demo's cache folder; their
+license doesn't allow sharing the files, so they aren't in the repository.
+To take them again after a design change, on macOS with the screen
+unlocked:
+
+```sh
+scripts/screenshots.sh
+```
+
+It builds the demo, opens a fixed series of screens in the day and night
+looks, and saves them to `docs/screenshots`. To use the demo yourself, with
+people typing and writing for a couple of minutes, open
+`target/demo/debug/Work Chat (demo).app` after the script has built it.
 
 Releases for all three systems are built by the release workflow, from
 `scripts/release-*`; see [docs/RELEASING.md](docs/RELEASING.md).

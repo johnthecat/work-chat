@@ -254,6 +254,12 @@ impl Session {
 
     /// Current state of encrypted-history access, then every change.
     pub fn recovery_status(&self) -> Feed<RecoveryStatus> {
+        // The demo account has no key backup; it shows as one that has.
+        if cfg!(feature = "demo") {
+            return Feed::spawn(|sender| async move {
+                let _ = sender.send(RecoveryStatus::Ready);
+            });
+        }
         let recovery = self.client().encryption().recovery();
         Feed::spawn(move |sender| async move {
             let _ = sender.send(recovery.state().into());
