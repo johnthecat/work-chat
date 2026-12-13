@@ -236,9 +236,11 @@ impl Playback {
 }
 
 /// Plays a WAV file from memory (16-bit PCM, as [`super::wav`] writes).
+/// The speaker stream runs only while playing, so a paused or finished
+/// player leaves the device idle.
 pub struct Player {
     playback: Arc<Playback>,
-    _stream: Stream,
+    stream: Stream,
 }
 
 impl Player {
@@ -259,16 +261,20 @@ impl Player {
             let playback = playback.clone();
             move |out| playback.fill(out, channels, device_rate)
         })?;
-        stream.play().map_err(|error| anyhow!("can\u{2019}t play this: {error}"))?;
-        Ok(Self { playback, _stream: stream })
+        Ok(Self { playback, stream })
     }
 
     pub fn play(&self) {
         self.playback.playing.store(true, Ordering::Relaxed);
+        if let Err(error) = self.stream.play() {
+            tracing::warn!(%error, "could not start the speakers");
+        }
     }
 
+    /// Pause, or after playing to the end, let the speakers go.
     pub fn pause(&self) {
         self.playback.playing.store(false, Ordering::Relaxed);
+        self.stream.pause().ok();
     }
 
     pub fn is_playing(&self) -> bool {

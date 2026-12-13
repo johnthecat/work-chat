@@ -78,11 +78,15 @@ pub fn slide_across(progress: f32, width: Pixels, from: f32, out: bool) -> f32 {
 }
 
 /// A slow, endless breathing of opacity: something is going on (recording,
-/// sending, typing).
+/// sending, typing). A slow fade needs few frames, and it can run for
+/// minutes in a busy room, so it is drawn at a capped rate.
 pub fn pulse<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, element: E) -> AnimationElement<E> {
     element.with_animation(
         id,
-        Animation::new(Duration::from_millis(1200)).repeat().with_easing(gpui::pulsating_between(0.35, 1.)),
+        Animation::new(Duration::from_millis(1200))
+            .repeat()
+            .with_max_fps(15.)
+            .with_easing(gpui::pulsating_between(0.35, 1.)),
         |element, delta| element.opacity(delta),
     )
 }

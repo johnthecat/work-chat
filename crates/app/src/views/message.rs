@@ -2248,7 +2248,7 @@ fn sticker(item: &MediaItem, cx: &mut App) -> AnyElement {
 /// A voice message: play button, loudness bars that fill as it plays, time.
 fn voice(key: &str, item: &MediaItem, waveform: &[f32], cx: &mut App) -> AnyElement {
     use crate::playback::{Playback, VoiceState};
-    const BARS: usize = 48;
+    const BARS: usize = crate::playback::WAVEFORM_BARS;
     const BAR_W: f32 = 3.;
     const GAP: f32 = 2.;
     let playback = Playback::global(cx);

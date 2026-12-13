@@ -12,8 +12,11 @@ use crate::{
     runtime,
 };
 
-/// How often the position redraws while playing.
+/// How often the position is checked while playing.
 const TICK: Duration = Duration::from_millis(100);
+
+/// How many bars a voice message's waveform is drawn with.
+pub const WAVEFORM_BARS: usize = 48;
 
 /// What the bubble of one voice message shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,11 +38,19 @@ pub fn played(position: f64, seconds: f64) -> f64 {
     if seconds > 0.0 { (position / seconds).clamp(0.0, 1.0) } else { 0.0 }
 }
 
+/// What a bubble shows of the position: the whole second and the bars
+/// played. Redrawing is needed only when this changes.
+fn shown(position: f64, seconds: f64) -> (u64, usize) {
+    (position.round() as u64, (played(position, seconds) * WAVEFORM_BARS as f64).round() as usize)
+}
+
 struct Current {
     key: String,
     player: Player,
     seconds: f64,
     paused: bool,
+    /// What the bubble showed when last drawn.
+    shown: (u64, usize),
 }
 
 pub struct Playback {
@@ -140,7 +151,7 @@ impl Playback {
                         this.waveforms.insert(key.clone(), waveform);
                         player.set_rate(this.rate);
                         player.play();
-                        this.current = Some(Current { key, player, seconds, paused: false });
+                        this.current = Some(Current { key, player, seconds, paused: false, shown: (0, 0) });
                         this.ensure_ticker(cx);
                     }
                     Err(error) => {
@@ -185,13 +196,19 @@ impl Playback {
                 cx.background_executor().timer(TICK).await;
                 let going = this
                     .update(cx, |this, cx| {
-                        let Some(current) = &this.current else { return false };
+                        let Some(current) = &mut this.current else { return false };
                         if !current.paused && !current.player.is_playing() {
                             // Played to the end.
                             this.current = None;
+                            cx.notify();
+                            return false;
                         }
-                        cx.notify();
-                        this.current.as_ref().is_some_and(|c| !c.paused)
+                        let shown = shown(current.player.position(), current.seconds);
+                        if shown != current.shown {
+                            current.shown = shown;
+                            cx.notify();
+                        }
+                        !current.paused
                     })
                     .unwrap_or(false);
                 if !going {
