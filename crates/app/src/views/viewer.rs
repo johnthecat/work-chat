@@ -52,9 +52,12 @@ const MAX_ZOOM: f32 = 8.;
 const CLICK_ZOOM: f32 = 2.5;
 /// Room left around fitted media.
 const STAGE_PADDING: f32 = 24.;
-/// How much of what is behind the viewer its black backdrop hides: the
-/// chat shows through, too dim to compete with the media or its text.
-const BACKDROP_OPACITY: f32 = 0.88;
+/// How much of what is behind the viewer its black backdrop hides: little,
+/// the chat shows through.
+const BACKDROP_OPACITY: f32 = 0.2;
+/// The bands under the header, the video controls and the caption: dark
+/// enough that their text reads over whatever shows through.
+const BAND_OPACITY: f32 = 0.6;
 
 /// A press on the stage, which becomes a click or a drag (pan).
 struct Drag {
@@ -544,7 +547,9 @@ impl MediaViewer {
                 .flex_none()
                 .gap_3()
                 .px_6()
+                .pt_3()
                 .pb_4()
+                .bg(theme::black().opacity(BAND_OPACITY))
                 .child(
                     icon_button("viewer-play", if player.is_playing() { Lucide::Pause } else { Lucide::Play })
                         .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
@@ -754,6 +759,7 @@ impl Render for MediaViewer {
                 h_flex()
                     .flex_none()
                     .h(px(56.))
+                    .bg(theme::black().opacity(BAND_OPACITY))
                     .px_4()
                     .gap_3()
                     .child(
@@ -853,13 +859,16 @@ impl Render for MediaViewer {
                     }),
             )
             .children(controls)
-            .children(
-                current
-                    .item
-                    .caption
-                    .clone()
-                    .map(|caption| div().flex_none().px_6().pb_4().text_center().child(caption)),
-            );
+            .children(current.item.caption.clone().map(|caption| {
+                div()
+                    .flex_none()
+                    .px_6()
+                    .pt_3()
+                    .pb_4()
+                    .text_center()
+                    .bg(theme::black().opacity(BAND_OPACITY))
+                    .child(caption)
+            }));
         viewer.text_color(night().text).into_any_element()
     }
 }
