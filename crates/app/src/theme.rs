@@ -97,6 +97,7 @@ impl Palette<Color> {
             ("panel", self.panel_bg),
             ("incoming bubble", self.bubble_in),
             ("own bubble", self.bubble_out),
+            ("selected row", self.selected),
         ] {
             pairs.push((leak(format!("link on {name}")), self.link, bg, CONTENT));
             pairs.push((leak(format!("danger on {name}")), self.danger, bg, CONTENT));
@@ -104,6 +105,7 @@ impl Palette<Color> {
         pairs.push(("muted text on own bubble", self.text_muted_out, self.bubble_out, CONTENT));
         pairs.push(("text on own quote", self.text, self.inset_out, CONTENT));
         pairs.push(("text on selected row", self.on_selected, self.selected, BODY));
+        pairs.push(("muted text on selected row", self.text_muted, self.selected, CONTENT));
         pairs.push(("text on accent", self.on_accent, self.accent, CONTENT));
         pairs.push(("text on badge", self.text, self.badge, CONTENT));
         for &peer in &self.peers {
@@ -125,10 +127,10 @@ impl Palette<Color> {
         for bg in backgrounds {
             self.text = apca::ensure(self.text, bg, BODY);
         }
-        for bg in [self.list_bg, self.chat_bg, self.panel_bg, self.bubble_in, self.hover, self.pill_bg] {
+        for bg in [self.list_bg, self.chat_bg, self.panel_bg, self.bubble_in, self.hover, self.pill_bg, self.selected] {
             self.text_muted = apca::ensure(self.text_muted, bg, CONTENT);
         }
-        for bg in [self.list_bg, self.panel_bg, self.bubble_in, self.bubble_out] {
+        for bg in [self.list_bg, self.panel_bg, self.bubble_in, self.bubble_out, self.selected] {
             self.link = apca::ensure(self.link, bg, CONTENT);
             self.danger = apca::ensure(self.danger, bg, CONTENT);
         }
@@ -188,22 +190,27 @@ fn leak(text: String) -> &'static str {
     text.leak()
 }
 
-/// The avatar colours (`avatar/bg/*` and `avatar/fg/*`),
-/// the same in every theme.
-// Design values; one lightness happens to be close to π/4.
-#[allow(clippy::approx_constant)]
+/// The avatar colours, the same in every theme: ten hues at one
+/// lightness, so no avatar sinks into a dark surface or punches a hole in a
+/// light one, each with white initials (Lc 70 and more).
 const AVATARS: [(Color, Color); 10] = [
-    (oklch(0.5413, 0.2466, 293.01), oklch(0.9433, 0.0284, 294.59)), // amethyst
-    (oklch(0.2573, 0.0861, 281.29), oklch(0.7853, 0.1041, 274.71)), // opal
-    (oklch(0.6089, 0.1109, 221.72), oklch(0.9563, 0.0443, 203.39)), // turquoise
-    (oklch(0.2795, 0.0368, 260.03), oklch(0.9276, 0.0058, 264.53)), // onyx
-    (oklch(0.2686, 0.0000, 0.00), oklch(0.9702, 0.0000, 0.00)),     // pearl
-    (oklch(0.3780, 0.0730, 168.94), oklch(0.9505, 0.0507, 163.05)), // emerald
-    (oklch(0.5679, 0.1623, 40.20), oklch(0.9542, 0.0372, 75.16)),   // topaz
-    (oklch(0.4546, 0.1713, 13.70), oklch(0.9414, 0.0298, 12.58)),   // ruby
-    (oklch(0.3791, 0.1378, 265.52), oklch(0.9319, 0.0316, 255.59)), // sapphire
-    (oklch(0.3958, 0.1331, 25.72), oklch(0.9356, 0.0309, 17.72)),   // garnet
+    (oklch(0.58, 0.15, 15.), WHITE),  // ruby
+    (oklch(0.58, 0.15, 45.), WHITE),  // topaz
+    (oklch(0.58, 0.12, 105.), WHITE), // olive: as vivid as sRGB goes there
+    (oklch(0.58, 0.15, 145.), WHITE), // jade
+    (oklch(0.58, 0.15, 175.), WHITE), // emerald
+    (oklch(0.58, 0.15, 215.), WHITE), // turquoise
+    (oklch(0.58, 0.15, 255.), WHITE), // sapphire
+    (oklch(0.58, 0.15, 285.), WHITE), // indigo
+    (oklch(0.58, 0.15, 315.), WHITE), // amethyst
+    (oklch(0.58, 0.15, 345.), WHITE), // rose
 ];
+
+/// The one accent, the same in both themes: primary buttons, unread counts,
+/// own reactions, the voted poll answer. White on it reads at Lc 75.
+const ACCENT: Color = oklch(0.58, 0.19, 259.);
+const ACCENT_HOVER: Color = oklch(0.64, 0.17, 259.);
+const ACCENT_ACTIVE: Color = oklch(0.53, 0.19, 259.);
 
 /// The design tokens that the palette takes, resolved and in OkLCH.
 struct Tokens {
@@ -215,17 +222,18 @@ struct Tokens {
     hover: Color,    // bg/selection/container-hover or bg/action/tertiary
     selected: Color, // a step above hover: stroke/primary on light themes
     on_selected: Color,
+    /// Own messages: a tint of the accent.
     bubble_out: Color,
     inset_out: Color,
     primary: Color,   // fg/primary
     secondary: Color, // fg/secondary
-    action: Color,    // bg/action/primary or bg/accent
-    action_hover: Color,
-    action_active: Color,
-    on_action: Color,
+    /// Times and ticks on own messages.
+    secondary_out: Color,
     link: Color,  // fg/link
     badge: Color, // bg/action/secondary
     error: Color, // fg/error
+    /// Sender names' lightness and chroma; the hue is their avatar's.
+    names: (f32, f32),
 }
 
 fn design_system(dark: bool, t: Tokens) -> Palette<Color> {
@@ -246,75 +254,79 @@ fn design_system(dark: bool, t: Tokens) -> Palette<Color> {
         inset_out: t.inset_out,
         text: t.primary,
         text_muted: t.secondary,
-        text_muted_out: t.secondary,
-        accent: t.action,
-        accent_hover: t.action_hover,
-        accent_active: t.action_active,
-        on_accent: t.on_action,
+        text_muted_out: t.secondary_out,
+        accent: ACCENT,
+        accent_hover: ACCENT_HOVER,
+        accent_active: ACCENT_ACTIVE,
+        on_accent: WHITE,
         link: t.link,
         badge: t.badge,
         danger: t.error,
         pill_bg: t.nested,
-        // Names take their avatar's hue.
-        peers: avatars.iter().map(|&(bg, _)| bg).collect(),
+        // Names take their avatar's hue, at one lightness per theme, so
+        // they differ by hue alone and none reads as plain text.
+        peers: avatars
+            .iter()
+            .map(|&(bg, _)| {
+                let [_, _, hue] = bg.components;
+                let (lightness, vivid) = t.names;
+                oklch::with_lightness(oklch(lightness, vivid, hue), lightness)
+            })
+            .collect(),
         avatars,
     }
 }
 
-/// The dark palette.
+/// The dark palette. Secondary text, links and warnings are designed above
+/// their floors (Lc 60) rather than raised to them.
 fn night() -> Palette<Color> {
     design_system(
         true,
         Tokens {
-            main: oklch(0.1546, 0.0066, 270.96),
+            main: oklch(0.16, 0.007, 271.),
             container: oklch(0.2232, 0.0098, 276.61),
             nested: oklch(0.2645, 0.0098, 268.31),
             stroke: oklch(0.2645, 0.0098, 268.31),
             stroke_secondary: oklch(0.3798, 0.0122, 273.09),
             hover: oklch(0.2645, 0.0098, 268.31),
-            selected: oklch(0.3798, 0.0122, 273.09),
+            selected: oklch(0.33, 0.012, 273.),
             on_selected: oklch(0.9674, 0.0013, 286.38),
-            bubble_out: oklch(0.3016, 0.0112, 271.03),
-            inset_out: oklch(0.3798, 0.0122, 273.09),
+            bubble_out: oklch(0.31, 0.055, 262.),
+            inset_out: oklch(0.39, 0.07, 262.),
             primary: oklch(0.9674, 0.0013, 286.38),
-            secondary: oklch(0.6504, 0.0138, 271.20),
-            // Night's primary action is near-white; the blue accent reads as
-            // a highlight on dark surfaces instead.
-            action: oklch(0.6582, 0.1819, 260.95),
-            action_hover: oklch(0.7365, 0.1360, 261.08),
-            action_active: oklch(0.5718, 0.1977, 261.75),
-            on_action: WHITE,
-            link: oklch(0.6582, 0.1819, 260.95),
+            secondary: oklch(0.80, 0.012, 271.),
+            secondary_out: oklch(0.85, 0.035, 262.),
+            link: oklch(0.81, 0.11, 255.),
             badge: oklch(0.3798, 0.0122, 273.09),
-            error: oklch(0.5861, 0.1989, 23.53),
+            error: oklch(0.82, 0.12, 22.),
+            names: (0.82, 0.11),
         },
     )
 }
 
-/// The light palette.
+/// The light palette. The chat is a step darker than its bubbles, so they
+/// have an edge.
 fn day() -> Palette<Color> {
     design_system(
         false,
         Tokens {
-            main: oklch(0.9764, 0.0013, 286.38),
+            main: oklch(0.955, 0.004, 275.),
             container: WHITE,
             nested: WHITE,
-            stroke: oklch(0.8921, 0.0069, 277.15),
-            stroke_secondary: oklch(0.8400, 0.0084, 278.61),
-            hover: oklch(0.9674, 0.0013, 286.38),
-            selected: oklch(0.8921, 0.0069, 277.15),
+            stroke: oklch(0.915, 0.007, 277.),
+            stroke_secondary: oklch(0.86, 0.008, 278.),
+            hover: oklch(0.965, 0.002, 286.),
+            selected: oklch(0.915, 0.007, 277.),
             on_selected: oklch(0.1546, 0.0066, 270.96),
-            bubble_out: oklch(0.8921, 0.0069, 277.15),
-            inset_out: oklch(0.8400, 0.0084, 278.61),
+            bubble_out: oklch(0.925, 0.04, 258.),
+            inset_out: oklch(0.875, 0.055, 258.),
             primary: oklch(0.1546, 0.0066, 270.96),
             secondary: oklch(0.4710, 0.0119, 267.26),
-            action: oklch(0.1546, 0.0066, 270.96),
-            action_hover: oklch(0.2645, 0.0098, 268.31),
-            action_active: oklch(0.3798, 0.0122, 273.09),
-            on_action: WHITE,
-            link: oklch(0.5718, 0.1977, 261.75),
-            badge: oklch(0.8400, 0.0084, 278.61),
-            error: oklch(0.5861, 0.1989, 23.53),
+            secondary_out: oklch(0.44, 0.05, 258.),
+            link: oklch(0.49, 0.19, 260.),
+            badge: oklch(0.86, 0.008, 278.),
+            error: oklch(0.51, 0.19, 25.),
+            names: (0.53, 0.15),
         },
     )
 }
@@ -641,7 +653,29 @@ mod tests {
         let day = defined(Look::Day);
         assert_eq!(day.text, oklch(0.1546, 0.0066, 270.96));
         assert_eq!(day.text_muted, oklch(0.4710, 0.0119, 267.26));
-        assert_eq!(day.chat_bg, oklch(0.9764, 0.0013, 286.38));
+        assert_eq!(day.chat_bg, oklch(0.955, 0.004, 275.));
+        let night = defined(Look::Night);
+        assert_eq!(night.text_muted, oklch(0.80, 0.012, 271.));
+        assert_eq!(night.link, oklch(0.81, 0.11, 255.));
+    }
+
+    /// Every sender name has a colour of its own: none so grey it reads as
+    /// the message's text, no two of one hue.
+    #[test]
+    fn sender_names_are_coloured() {
+        for look in Look::ALL {
+            let peers = &defined(look).peers;
+            for peer in peers {
+                let [_, chroma, _] = peer.components;
+                assert!(chroma > 0.08, "{}: a grey name, chroma {chroma}", look.name());
+            }
+            for (i, a) in peers.iter().enumerate() {
+                for b in &peers[i + 1..] {
+                    let gap = (a.components[2] - b.components[2]).rem_euclid(360.);
+                    assert!(gap.min(360. - gap) > 20., "{}: two names of one hue", look.name());
+                }
+            }
+        }
     }
 
     /// The table behind the floors, for tuning: `cargo test -p work-chat

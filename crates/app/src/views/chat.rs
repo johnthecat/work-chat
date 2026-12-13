@@ -3200,11 +3200,7 @@ impl ChatView {
                         .border_color(theme::accent())
                         .pl_2()
                         .child(
-                            div()
-                                .text_small()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::accent())
-                                .child(title),
+                            div().text_small().font_weight(FontWeight::SEMIBOLD).text_color(theme::link()).child(title),
                         )
                         .child(div().text_small().truncate().child(text)),
                 )
@@ -3222,6 +3218,37 @@ impl ChatView {
                         })),
                 ),
         )
+    }
+
+    /// The header's menu in a narrow window: jump to a date, the threads.
+    fn more_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        let button = Button::new("chat-more")
+            .ghost()
+            .icon(Icon::new(Lucide::Ellipsis))
+            .selected(self.calendar.is_some() || self.thread_list.is_some())
+            .on_hover(super::float::tip("More"));
+        super::float::dropdown("chat-more-menu", button, false, move |menu, _, _| {
+            let (calendar, threads) = (view.clone(), view.clone());
+            menu.item(PopupMenuItem::new("Jump to Date…").icon(Lucide::CalendarDays).on_click(move |_, window, cx| {
+                calendar
+                    .update(cx, |this, cx| {
+                        this.thread_list = None;
+                        this.toggle_calendar(window, cx);
+                    })
+                    .ok();
+            }))
+            .item(PopupMenuItem::new("Threads").icon(Lucide::MessagesSquare).on_click(
+                move |_, _, cx| {
+                    threads
+                        .update(cx, |this, cx| {
+                            this.calendar = None;
+                            this.toggle_thread_list(cx);
+                        })
+                        .ok();
+                },
+            ))
+        })
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3329,30 +3356,35 @@ impl ChatView {
                         this.toggle_find(window, cx);
                     })),
             )
-            .child(
-                Button::new("open-calendar")
-                    .ghost()
-                    .icon(Icon::new(Lucide::CalendarDays))
-                    .on_hover(super::float::tip("Jump to date"))
-                    .selected(self.calendar.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.thread_list = None;
-                        this.toggle_calendar(window, cx);
-                    })),
-            )
-            .child(
-                Button::new("open-thread-list")
-                    .ghost()
-                    .icon(Icon::new(Lucide::MessagesSquare))
-                    .on_hover(super::float::tip("Threads"))
-                    .selected(self.thread_list.is_some())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.calendar = None;
-                        this.toggle_thread_list(cx);
-                    })),
-            )
+            // Alone in a narrow window, the rarer two wait in a menu, so the
+            // chat's name has room.
+            .when(self.back, |this| this.child(self.more_menu(cx)))
+            .when(!self.back, |this| {
+                this.child(
+                    Button::new("open-calendar")
+                        .ghost()
+                        .icon(Icon::new(Lucide::CalendarDays))
+                        .on_hover(super::float::tip("Jump to date"))
+                        .selected(self.calendar.is_some())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.thread_list = None;
+                            this.toggle_calendar(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("open-thread-list")
+                        .ghost()
+                        .icon(Icon::new(Lucide::MessagesSquare))
+                        .on_hover(super::float::tip("Threads"))
+                        .selected(self.thread_list.is_some())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.calendar = None;
+                            this.toggle_thread_list(cx);
+                        })),
+                )
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, _| this.header_press = Some(window.bounds().origin)),
@@ -3509,10 +3541,14 @@ impl Render for ChatView {
             .when_some(self.error.clone().filter(|_| self.timeline.is_some()), |this, error| {
                 this.child(div().px_4().py_1().text_small().text_color(theme::danger()).child(error))
             })
+            // A panel as the header is, set off from the timeline.
             .child(
                 v_flex()
                     .flex_none()
                     .relative()
+                    .bg(theme::panel_bg())
+                    .border_t_1()
+                    .border_color(theme::divider())
                     .children(self.identity_banner(cx))
                     .children(banner.map(|banner| motion::rise_in("compose-banner", div().child(banner))))
                     .children(strip.map(|strip| motion::rise_in("attachment-strip", div().child(strip))))
@@ -3603,7 +3639,7 @@ impl Render for ChatView {
                                         },
                                     ))
                                 })
-                                // Plain text on the chat background, no field frame.
+                                // Plain text on the panel, no field frame.
                                 .child(
                                     div()
                                         .flex_1()

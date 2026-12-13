@@ -1921,7 +1921,10 @@ impl MainView {
         self.preview = None;
         self.profile = None;
         self.close_settings(cx);
-        self.chat_list.update(cx, |list, cx| list.set_folder(Folder::All, cx));
+        self.chat_list.update(cx, |list, cx| {
+            list.clear_selection(cx);
+            list.set_folder(Folder::All, cx);
+        });
         cx.notify();
     }
 

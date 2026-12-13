@@ -17,6 +17,10 @@ use crate::views::main_view::MainView;
 /// a Retina display).
 const SHOT_SIZE: (f32, f32) = (1280., 820.);
 
+/// A window too narrow for the list and a chat side by side: the app's
+/// smallest width, one column at a time.
+const NARROW_SIZE: (f32, f32) = (480., 820.);
+
 /// How long a screen gets to settle (load pictures, scroll, fade in)
 /// before its screenshot.
 const SETTLE: Duration = Duration::from_millis(2500);
@@ -38,9 +42,14 @@ enum Screen {
     Info(&'static str),
     Space(&'static str),
     Settings,
+    /// A screen in a narrow window.
+    Narrow(&'static Screen),
+    /// The chat list alone.
+    List,
 }
 
 const SHOTS: &[(&str, Screen)] = &[
+    ("home", Screen::List),
     ("chat", Screen::Chat("design")),
     ("group", Screen::Chat("engineering")),
     ("poll", Screen::Chat("launch")),
@@ -48,6 +57,9 @@ const SHOTS: &[(&str, Screen)] = &[
     ("info", Screen::Info("design")),
     ("space", Screen::Space("acme")),
     ("settings", Screen::Settings),
+    ("narrow-list", Screen::Narrow(&Screen::List)),
+    ("narrow-chat", Screen::Narrow(&Screen::Chat("design"))),
+    ("narrow-info", Screen::Narrow(&Screen::Info("design"))),
 ];
 
 fn room(slug: &str) -> OwnedRoomId {
@@ -78,7 +90,12 @@ async fn run(main: &Entity<MainView>, dir: &std::path::Path, cx: &mut AsyncWindo
     }
     for (look, choice) in [("night", ThemeChoice::Night), ("day", ThemeChoice::Day)] {
         for (name, screen) in SHOTS {
+            let (screen, (width, height)) = match screen {
+                Screen::Narrow(screen) => (*screen, NARROW_SIZE),
+                screen => (screen, SHOT_SIZE),
+            };
             main.update_in(cx, |main, window, cx| {
+                window.resize(size(px(width), px(height)));
                 // Saved as the choice too, so the settings screen shows it.
                 crate::settings::update(cx, |settings| settings.theme = choice);
                 crate::theme::apply(choice, cx);
@@ -88,6 +105,7 @@ async fn run(main: &Entity<MainView>, dir: &std::path::Path, cx: &mut AsyncWindo
                     Screen::Info(slug) => main.demo_open_room(room(slug), cx),
                     Screen::Space(slug) => main.demo_open_space(room(slug), cx),
                     Screen::Settings => main.open_settings(window, cx),
+                    Screen::List | Screen::Narrow(_) => {}
                 }
                 // In front and focused, so the window buttons show in colour.
                 cx.activate(true);

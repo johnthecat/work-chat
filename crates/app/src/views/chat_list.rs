@@ -1230,8 +1230,16 @@ impl ChatList {
                         cx.notify();
                     }))
                 })
+                // A filled field, not a framed one: it sits in the header
+                // as the chat's composer sits in its panel.
                 .child(
-                    div().flex_1().min_w_0().child(Input::new(&self.search).prefix(IconName::Search).cleanable(true)),
+                    div().flex_1().min_w_0().child(
+                        Input::new(&self.search)
+                            .prefix(IconName::Search)
+                            .cleanable(true)
+                            .bordered(false)
+                            .bg(theme::hover()),
+                    ),
                 )
                 .child(self.new_chat_button(cx));
         }
@@ -1278,8 +1286,9 @@ impl ChatList {
 }
 
 fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui::App) -> gpui::Div {
-    let muted = if selected { theme::on_selected() } else { theme::text_muted() };
-    let strong = if selected { theme::on_selected() } else { theme::text() };
+    // A selected row is a shade of grey: every colour reads on it as on the list.
+    let muted = theme::text_muted();
+    let strong = theme::text();
     // In a group the sender has a line of their own over one line of the
     // message; elsewhere the message gets both lines.
     let (sender, text): (Option<SharedString>, SharedString) = match &room.last_message {
@@ -1306,16 +1315,14 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
     .map(|delivery| {
         let (icon, color) = match delivery {
             Delivery::Sending => (Lucide::Clock, muted),
-            Delivery::Failed => (Lucide::CircleAlert, if selected { muted } else { theme::danger() }),
+            Delivery::Failed => (Lucide::CircleAlert, theme::danger()),
             Delivery::Sent => (Lucide::Check, muted),
-            Delivery::Seen => (Lucide::CheckCheck, if selected { muted } else { theme::accent() }),
+            Delivery::Seen => (Lucide::CheckCheck, theme::link()),
         };
         Icon::new(icon).flex_none().size(px(14.)).text_color(color)
     });
     let badge = has_unread(room).then(|| {
-        let (bg, fg) = if selected {
-            (theme::on_selected(), theme::selected())
-        } else if (room.is_muted || room.is_mentions_only) && room.mentions == 0 {
+        let (bg, fg) = if (room.is_muted || room.is_mentions_only) && room.mentions == 0 {
             (theme::badge(), theme::text())
         } else {
             (theme::accent(), theme::on_accent())
@@ -1351,10 +1358,7 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
         (Some(draft), _) => preview.child(div().line_clamp(2).text_ellipsis().text_color(muted).child(
             gpui::StyledText::new(format!("Draft: {}", crate::format::one_line(draft))).with_highlights([(
                 0.."Draft:".len(),
-                gpui::HighlightStyle {
-                    color: Some(if selected { theme::on_selected() } else { theme::danger() }),
-                    ..Default::default()
-                },
+                gpui::HighlightStyle { color: Some(theme::danger()), ..Default::default() },
             )]),
         )),
         (None, Some(sender)) => preview
@@ -1427,7 +1431,7 @@ fn others_row(count: usize, collapsed: bool) -> gpui::Div {
 
 /// A room of the space the user is not in yet.
 fn unjoined_row(child: &SpaceChild, selected: bool, cx: &mut gpui::App) -> gpui::Div {
-    let muted = if selected { theme::on_selected() } else { theme::text_muted() };
+    let muted = theme::text_muted();
     let about = match &child.topic {
         Some(topic) => crate::format::one_line(topic),
         None => format!("{} members", child.members),

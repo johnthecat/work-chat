@@ -370,7 +370,8 @@ impl SettingsView {
             .py_1p5()
             .rounded_lg()
             .cursor_pointer()
-            .when(selected, |this| this.bg(theme::accent()).text_color(theme::on_accent()))
+            // Selected as a chat in the list is: the accent is for actions.
+            .when(selected, |this| this.bg(theme::selected()).text_color(theme::on_selected()))
             .when(!selected, |this| this.hover(|this| this.bg(theme::hover())))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show(section, cx)))
     }
@@ -381,11 +382,9 @@ impl SettingsView {
 
     /// The user, standing for the Account section.
     fn account_item(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = self.section == Section::Account;
         let user_id = self.session.user_id();
         let name = self.name_and_status().map_or_else(|| user_id.localpart().to_owned(), |(name, _)| name);
         let photo = self.profile.as_ref().and_then(|p| p.avatar.clone());
-        let detail = if selected { theme::on_accent().opacity(0.8) } else { theme::text_muted() };
         self.nav_row(Section::Account, cx)
             .py_2()
             .child(avatar(user_id.as_str(), &name, photo.as_ref(), px(36.), cx))
@@ -394,7 +393,7 @@ impl SettingsView {
                     .flex_1()
                     .min_w_0()
                     .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
-                    .child(div().truncate().text_small().text_color(detail).child(user_id.to_string())),
+                    .child(div().truncate().text_small().text_color(theme::text_muted()).child(user_id.to_string())),
             )
     }
 
@@ -844,7 +843,12 @@ fn toggle(
         .child(
             Switch::new(SharedString::from(format!("{id}-switch")))
                 .checked(checked)
-                .on_click(move |_, _, cx| crate::settings::update(cx, flip)),
+                // The click is the row's too: flipped there as well, the
+                // setting would end where it started.
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    crate::settings::update(cx, flip);
+                }),
         )
         .into_any_element()
 }

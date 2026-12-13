@@ -12,6 +12,7 @@ gpui_kit_assets::icon_assets!(
         Bell,
         BellOff,
         CheckCheck,
+        Ellipsis,
         ChevronDown,
         ChevronLeft,
         ChevronRight,

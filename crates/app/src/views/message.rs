@@ -2075,7 +2075,7 @@ fn link_preview_card(key: &str, url: &str, chat: WeakEntity<ChatView>, cx: &mut 
                     .flex_1()
                     .min_w_0()
                     .children(preview.site.map(|site| {
-                        div().text_small().font_weight(FontWeight::SEMIBOLD).text_color(theme::accent()).child(site)
+                        div().text_small().font_weight(FontWeight::SEMIBOLD).text_color(theme::link()).child(site)
                     }))
                     .children(
                         preview.title.map(|title| div().font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(title)),
