@@ -2,7 +2,7 @@
 
 use gpui::{
     Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::{
     Icon, IconName,
@@ -55,7 +55,8 @@ pub enum ProfileEvent {
     Report(OwnedUserId),
 }
 
-/// Members listed before "Show all".
+/// Members listed in the panel; "Show all" lists every one on its own,
+/// drawing only the rows on screen.
 const MEMBERS_SHOWN: usize = 50;
 
 enum Loaded {
@@ -77,6 +78,7 @@ pub struct ProfilePanel {
     direct_chat: Option<RoomDetails>,
     /// A room's members, once loaded.
     members: Option<Vec<Person>>,
+    /// The panel shows the room's members alone, all of them.
     show_all_members: bool,
     /// It takes the window, in place of the chat, which doesn't fit beside
     /// it: closing it goes back to the chat.
@@ -363,40 +365,7 @@ impl ProfilePanel {
         v_flex()
             .gap_1()
             .child(section_title(format!("{} members", members.len())))
-            .children(members.iter().take(shown).enumerate().map(|(ix, person)| {
-                let target = ProfileTarget::User { user_id: person.user_id.clone(), room_id: Some(room_id.clone()) };
-                h_flex()
-                    .id(("member", ix))
-                    .gap_3()
-                    .px_2()
-                    .py_1p5()
-                    .rounded_lg()
-                    .cursor_pointer()
-                    .hover(|this| this.bg(theme::hover()))
-                    .child(avatar(person.user_id.as_str(), person.display_name(), person.avatar.as_ref(), px(32.), cx))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_body()
-                                    .truncate()
-                                    .child(super::name::label(person.display_name(), theme::text_muted())),
-                            )
-                            .child(
-                                div()
-                                    .text_small()
-                                    .truncate()
-                                    .text_color(theme::text_muted())
-                                    .child(person.user_id.to_string()),
-                            ),
-                    )
-                    .when_some(person.power_level.filter(|level| *level >= 50), |this, level| {
-                        this.child(div().text_small().text_color(theme::text_muted()).child(role(level)))
-                    })
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ProfileEvent::Open(target.clone()))))
-            }))
+            .children(members.iter().take(shown).enumerate().map(|(ix, person)| member_row(person, room_id, ix, cx)))
             .when(hidden > 0, |this| {
                 this.child(Button::new("show-all-members").ghost().label(format!("Show all ({hidden} more)")).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -406,6 +375,55 @@ impl ProfilePanel {
                 ))
             })
     }
+
+    /// Every member of the room, filling the panel; only the rows on
+    /// screen are built.
+    fn all_members(&self, room_id: &OwnedRoomId, count: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let room_id = room_id.clone();
+        uniform_list(
+            "all-members",
+            count,
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let members = this.members.as_deref().unwrap_or_default();
+                range.filter_map(|ix| Some(member_row(members.get(ix)?, &room_id, ix, cx))).collect::<Vec<_>>()
+            }),
+        )
+        .flex_1()
+        .px_4()
+        .py_2()
+    }
+}
+
+/// A member of the room: opens their profile.
+fn member_row(
+    person: &Person,
+    room_id: &OwnedRoomId,
+    ix: usize,
+    cx: &mut Context<ProfilePanel>,
+) -> gpui::Stateful<gpui::Div> {
+    let target = ProfileTarget::User { user_id: person.user_id.clone(), room_id: Some(room_id.clone()) };
+    h_flex()
+        .id(("member", ix))
+        .gap_3()
+        .px_2()
+        .py_1p5()
+        .rounded_lg()
+        .cursor_pointer()
+        .hover(|this| this.bg(theme::hover()))
+        .child(avatar(person.user_id.as_str(), person.display_name(), person.avatar.as_ref(), px(32.), cx))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div().text_body().truncate().child(super::name::label(person.display_name(), theme::text_muted())),
+                )
+                .child(div().text_small().truncate().text_color(theme::text_muted()).child(person.user_id.to_string())),
+        )
+        .when_some(person.power_level.filter(|level| *level >= 50), |this, level| {
+            this.child(div().text_small().text_color(theme::text_muted()).child(role(level)))
+        })
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(ProfileEvent::Open(target.clone()))))
 }
 
 fn section_title(text: String) -> impl IntoElement {
@@ -444,8 +462,14 @@ impl ProfilePanel {
 
 impl Render for ProfilePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Every member, in place of the room's details.
+        let all_members = match (&self.loaded, &self.members) {
+            (Loaded::Room(room), Some(members)) if self.show_all_members => Some((room.id.clone(), members.len())),
+            _ => None,
+        };
         // A direct chat loads as the person.
         let title = match (&self.loaded, &self.target) {
+            _ if all_members.is_some() => "Members",
             (Loaded::User(_), _) | (_, ProfileTarget::User { .. }) => "User info",
             _ => "Chat info",
         };
@@ -461,7 +485,14 @@ impl Render for ProfilePanel {
             .border_color(theme::divider())
             .map(|this| {
                 let title = div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title);
-                if self.fills {
+                if all_members.is_some() {
+                    let back =
+                        super::layout::back_button("profile-members-back").on_click(cx.listener(|this, _, _, cx| {
+                            this.show_all_members = false;
+                            cx.notify();
+                        }));
+                    this.pl_2().gap_1().child(back).child(title)
+                } else if self.fills {
                     let back = super::layout::back_button("profile-back")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ProfileEvent::Close)));
                     this.pl_2().gap_1().child(back).child(title)
@@ -621,6 +652,12 @@ impl Render for ProfilePanel {
         };
 
         let scroll = div().id("profile-scroll").flex_1().overflow_y_scroll();
+        let body = match all_members {
+            Some((room_id, count)) => self.all_members(&room_id, count, cx).into_any_element(),
+            None => scroll
+                .child(div().w_full().when(self.fills, |this| this.max_w(px(560.)).mx_auto()).child(content))
+                .into_any_element(),
+        };
         v_flex()
             .h_full()
             .bg(theme::panel_bg())
@@ -629,7 +666,7 @@ impl Render for ProfilePanel {
             .map(|this| if self.fills { this.flex_1().min_w_0() } else { this.w(px(PROFILE_WIDTH)).flex_none() })
             .child(header)
             // Filling the window, the content keeps to a readable width.
-            .child(scroll.child(div().w_full().when(self.fills, |this| this.max_w(px(560.)).mx_auto()).child(content)))
+            .child(body)
     }
 }
 

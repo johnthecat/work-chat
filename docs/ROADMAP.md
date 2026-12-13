@@ -18,8 +18,6 @@ Ground rules for everything here:
   has MSC4108 turned off.
 - [ ] **Sign the apps:** an Apple Developer ID (signed and notarized DMG) and
   Windows code signing.
-- [ ] **Members list in big rooms:** draw only the rows on screen ("Show all"
-  in the profile panel builds every row).
 
 ## Done
 
