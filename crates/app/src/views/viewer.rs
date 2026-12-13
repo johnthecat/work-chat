@@ -14,8 +14,8 @@ use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
     ParentElement as _, PinchEvent, Pixels, Point, Render, ScrollEvent, SharedString, Size,
-    StatefulInteractiveElement as _, Styled, StyledImage as _, Task, Window, WindowBounds, WindowOptions, canvas, div,
-    img, point, prelude::FluentBuilder as _, px, size,
+    StatefulInteractiveElement as _, Styled, StyledImage as _, Task, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions, canvas, div, img, point, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::{Icon, h_flex, spinner::Spinner, v_flex};
 use gpui_kit_assets::IconName as Lucide;
@@ -52,6 +52,9 @@ const MAX_ZOOM: f32 = 8.;
 const CLICK_ZOOM: f32 = 2.5;
 /// Room left around fitted media.
 const STAGE_PADDING: f32 = 24.;
+/// How much of what is behind the viewer its black backdrop hides: the
+/// chat shows through, too dim to compete with the media or its text.
+const BACKDROP_OPACITY: f32 = 0.88;
 
 /// A press on the stage, which becomes a click or a drag (pan).
 struct Drag {
@@ -686,6 +689,8 @@ pub fn window_options(parent: &Window, cx: &App) -> WindowOptions {
         is_movable: false,
         display_id: display.map(|display| display.id()),
         app_id: Some(crate::APP_ID.to_owned()),
+        // What is behind shows through the backdrop, dimmed.
+        window_background: WindowBackgroundAppearance::Transparent,
         ..Default::default()
     }
 }
@@ -743,7 +748,7 @@ impl Render for MediaViewer {
             .id("viewer")
             .track_focus(&self.focus)
             .size_full()
-            .bg(theme::black())
+            .bg(theme::black().opacity(BACKDROP_OPACITY))
             .on_key_down(cx.listener(Self::on_key))
             .child(
                 h_flex()

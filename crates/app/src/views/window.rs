@@ -59,9 +59,15 @@ pub fn open<V: Render + 'static>(
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
     cx: &mut App,
 ) -> Task<anyhow::Result<WindowHandle<Root>>> {
+    let see_through = options.window_background != gpui::WindowBackgroundAppearance::Opaque;
     cx.open_window(options, move |window, cx| {
         let view = build(window, cx);
-        cx.new(|cx| root(view, window, cx))
+        cx.new(|cx| {
+            let root = root(view, window, cx);
+            // The library's root paints the theme's background over what a
+            // see-through window would show.
+            if see_through { root.bg(gpui::transparent_black()) } else { root }
+        })
     })
 }
 
