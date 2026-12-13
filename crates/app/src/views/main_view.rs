@@ -1298,7 +1298,9 @@ impl MainView {
         .detach();
     }
 
-    /// Close the photo or video viewer, if open.
+    /// Close the photo or video viewer, if open: the window was closed
+    /// but the app goes on (macOS).
+    #[cfg(target_os = "macos")]
     pub fn close_viewer(&mut self, cx: &mut Context<Self>) {
         if self.viewer.take().is_some() {
             cx.notify();
