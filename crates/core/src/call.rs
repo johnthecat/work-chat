@@ -286,11 +286,7 @@ impl Session {
                     if until <= now {
                         return;
                     }
-                    let caller_name = match room.get_member_no_sync(&event.sender).await {
-                        Ok(Some(member)) => crate::rooms::member_name(&member),
-                        _ => None,
-                    }
-                    .unwrap_or_else(|| event.sender.localpart().to_owned());
+                    let caller_name = crate::rooms::name_in(&room, &event.sender).await;
                     let room_name =
                         room.cached_display_name().map(|name| name.to_string()).unwrap_or_else(|| caller_name.clone());
                     let _ = sender.send(IncomingCall {

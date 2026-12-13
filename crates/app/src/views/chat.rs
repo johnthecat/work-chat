@@ -2845,15 +2845,12 @@ impl ChatView {
             (state.value().to_string(), state.cursor())
         };
         let end = cursor.min(text.len()).max(query.start);
-        let inserted = format!("@{name} ");
-        let new_text = format!("{}{}{}", &text[..query.start], inserted, &text[end..]);
-        let new_cursor = query.start + inserted.len();
+        let label = format!("@{name}");
         self.mention_query = None;
         self.mentions.retain(|m| m.user_id != person.user_id);
         // As a chip, the same text in one block: it goes whole or not at all.
-        let chip = crate::settings::get(cx)
-            .mention_chips
-            .then(|| InlineToken::new(person.user_id.to_string(), format!("@{name}")));
+        let chip =
+            crate::settings::get(cx).mention_chips.then(|| InlineToken::new(person.user_id.to_string(), label.clone()));
         self.mentions.push(Mention { name, user_id: person.user_id.clone() });
         self.composer.update(cx, |state, cx| {
             if let Some(chip) = chip
@@ -2862,6 +2859,8 @@ impl ChatView {
                 state.insert(" ", window, cx);
                 return;
             }
+            let new_text = format!("{}{label} {}", &text[..query.start], &text[end..]);
+            let new_cursor = query.start + label.len() + 1;
             state.set_value(new_text.clone(), window, cx);
             let line = new_text[..new_cursor].matches('\n').count();
             let column = new_text[..new_cursor].rsplit('\n').next().map(|line| line.chars().count()).unwrap_or(0);

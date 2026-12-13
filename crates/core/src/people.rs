@@ -299,11 +299,7 @@ async fn find_direct_chat(client: &Client, started: &StartedChats, user_id: &Use
 async fn typing_names(room: &matrix_sdk::Room, user_ids: Vec<OwnedUserId>, own: &UserId) -> Vec<String> {
     let mut names = Vec::new();
     for user_id in user_ids.into_iter().filter(|id| id != own) {
-        let name = match room.get_member_no_sync(&user_id).await {
-            Ok(Some(member)) => crate::rooms::member_name(&member),
-            _ => None,
-        };
-        names.push(name.unwrap_or_else(|| user_id.to_string()));
+        names.push(crate::rooms::name_in(room, &user_id).await);
     }
     names
 }

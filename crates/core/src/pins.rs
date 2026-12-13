@@ -8,10 +8,7 @@ use futures_util::StreamExt as _;
 use matrix_sdk::{
     Room,
     deserialized_responses::TimelineEvent,
-    ruma::{
-        EventId, OwnedEventId, RoomId,
-        events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent},
-    },
+    ruma::{EventId, OwnedEventId, RoomId, events::AnySyncTimelineEvent},
 };
 
 use crate::{Feed, Session};
@@ -82,26 +79,17 @@ async fn describe(room: &Room, event_id: &EventId) -> PinnedMessage {
     };
     let Ok(event) = room.load_or_fetch_event(event_id, None).await else { return unknown() };
     let Some((sender, text)) = summarize(&event) else { return unknown() };
-    let sender_name = match room.get_member_no_sync(&sender).await {
-        Ok(Some(member)) => crate::rooms::member_name(&member),
-        _ => None,
-    }
-    .unwrap_or_else(|| sender.localpart().to_owned());
+    let sender_name = crate::rooms::name_in(room, &sender).await;
     PinnedMessage { event_id: event_id.to_owned(), sender_name, text }
 }
 
 pub(crate) fn summarize(event: &TimelineEvent) -> Option<(matrix_sdk::ruma::OwnedUserId, String)> {
     let event = event.raw().deserialize().ok()?;
     let sender = event.sender().to_owned();
-    let text = match event {
-        AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(
-            message,
-        ))) => {
-            crate::timeline::message_summary(&message.content.msgtype).split_whitespace().collect::<Vec<_>>().join(" ")
-        }
-        AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomEncrypted(_)) => "Encrypted message".to_owned(),
-        AnySyncTimelineEvent::MessageLike(other) if other.original_content().is_none() => "Message deleted".to_owned(),
-        _ => "Message".to_owned(),
-    };
-    Some((sender, text))
+    let text = match &event {
+        AnySyncTimelineEvent::MessageLike(event) => crate::timeline::event_summary(event),
+        _ => None,
+    }
+    .unwrap_or_else(|| "Message".to_owned());
+    Some((sender, text.split_whitespace().collect::<Vec<_>>().join(" ")))
 }

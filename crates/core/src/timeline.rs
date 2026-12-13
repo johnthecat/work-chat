@@ -1165,6 +1165,28 @@ pub(crate) fn message_summary(msgtype: &MessageType) -> String {
     }
 }
 
+/// What an event straight from the server is, worded as
+/// [`content_summary`] words a timeline item; `None` for events that are
+/// no message, such as reactions.
+pub(crate) fn event_summary(event: &matrix_sdk::ruma::events::AnySyncMessageLikeEvent) -> Option<String> {
+    use matrix_sdk::ruma::events::AnySyncMessageLikeEvent as Event;
+    if event.original_content().is_none() {
+        return Some("Message deleted".to_owned());
+    }
+    Some(match event {
+        Event::RoomMessage(message) => message_summary(&message.as_original()?.content.msgtype),
+        Event::Sticker(_) => "Sticker".to_owned(),
+        Event::UnstablePollStart(_) | Event::PollStart(_) => "📊 Poll".to_owned(),
+        Event::RoomEncrypted(_) => "🔒 Encrypted message".to_owned(),
+        _ => return None,
+    })
+}
+
+/// The first line of [`message_summary`], for one-line previews.
+pub(crate) fn message_line(msgtype: &MessageType) -> String {
+    message_summary(msgtype).lines().next().unwrap_or_default().to_owned()
+}
+
 pub(crate) fn content_summary(content: &TimelineItemContent) -> String {
     if let Some(text) = service_text(content, "", None) {
         return text.trim().to_owned();
@@ -1174,9 +1196,7 @@ pub(crate) fn content_summary(content: &TimelineItemContent) -> String {
     }
     let Some(msglike) = content.as_msglike() else { return "Unsupported event".to_owned() };
     match &msglike.kind {
-        MsgLikeKind::Message(message) => {
-            message_summary(message.msgtype()).lines().next().unwrap_or_default().to_owned()
-        }
+        MsgLikeKind::Message(message) => message_line(message.msgtype()),
         MsgLikeKind::Sticker(_) => "Sticker".to_owned(),
         MsgLikeKind::Poll(_) => "📊 Poll".to_owned(),
         MsgLikeKind::LiveLocation(state) if state.is_live() => "📍 Live location".to_owned(),
@@ -1506,6 +1526,37 @@ mod tests {
             "formatted_body": "hides <span data-mx-spoiler>the ending</span>",
         }));
         assert_eq!(message_summary(&emote), "* hides [Spoiler]");
+    }
+
+    #[test]
+    fn events_from_the_server_read_like_the_timeline() {
+        let summary = |kind: &str, content: serde_json::Value| {
+            let event = serde_json::json!({
+                "type": kind, "event_id": "$1", "sender": "@a:b.c", "origin_server_ts": 1, "content": content,
+            });
+            event_summary(&serde_json::from_value(event).unwrap())
+        };
+        let voice = serde_json::json!({
+            "msgtype": "m.audio", "body": "Voice message", "url": "mxc://a.b/c", "org.matrix.msc3245.voice": {},
+        });
+        assert_eq!(summary("m.room.message", voice).as_deref(), Some("🎤 Voice message"));
+        let sticker = serde_json::json!({ "body": "cat", "url": "mxc://a.b/c", "info": {} });
+        assert_eq!(summary("m.sticker", sticker).as_deref(), Some("Sticker"));
+        let encrypted = serde_json::json!({
+            "algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "x", "session_id": "s", "device_id": "D", "sender_key": "k",
+        });
+        assert_eq!(summary("m.room.encrypted", encrypted).as_deref(), Some("🔒 Encrypted message"));
+        let deleted = serde_json::json!({
+            "type": "m.room.message", "event_id": "$1", "sender": "@a:b.c", "origin_server_ts": 1, "content": {},
+            "unsigned": { "redacted_because": {
+                "type": "m.room.redaction", "event_id": "$2", "sender": "@a:b.c", "origin_server_ts": 2,
+                "redacts": "$1", "content": {},
+            } },
+        });
+        assert_eq!(event_summary(&serde_json::from_value(deleted).unwrap()).as_deref(), Some("Message deleted"));
+        let reaction =
+            serde_json::json!({ "m.relates_to": { "rel_type": "m.annotation", "event_id": "$0", "key": "👍" } });
+        assert_eq!(summary("m.reaction", reaction), None);
     }
 
     fn mention(name: &str, id: &str) -> Mention {

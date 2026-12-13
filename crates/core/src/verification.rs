@@ -474,12 +474,8 @@ impl Session {
                         IdentityState::VerificationViolation => true,
                         _ => continue,
                     };
-                    let name = match room.get_member_no_sync(&change.user_id).await {
-                        Ok(Some(member)) => crate::rooms::member_name(&member),
-                        _ => None,
-                    };
                     warnings.push(IdentityWarning {
-                        name: name.unwrap_or_else(|| change.user_id.to_string()),
+                        name: crate::rooms::name_in(&room, &change.user_id).await,
                         user_id: change.user_id,
                         was_verified,
                     });

@@ -36,8 +36,9 @@ pub struct GalleryItem {
 
 pub enum ViewerEvent {
     Close,
-    /// Hand the file to the default app (no built-in player here).
-    OpenExternally(MediaItem),
+    /// Hand the file to the default app (no built-in player here): the
+    /// copy already decrypted into the private temp folder, if there is one.
+    OpenExternally(MediaItem, Option<PathBuf>),
 }
 
 /// Most the media can be magnified, relative to fitting the stage.
@@ -184,19 +185,14 @@ impl MediaViewer {
         };
     }
 
-    /// Off macOS the system player plays it: the copy just decrypted, so it
-    /// isn't decrypted twice. A type that could run code goes the way of
-    /// any such file, through a confirmation.
+    /// Off macOS the system player plays it, from the copy just
+    /// decrypted, so it isn't decrypted twice.
     #[cfg(not(target_os = "macos"))]
     fn video_ready(&mut self, path: anyhow::Result<PathBuf>, item: MediaItem, cx: &mut Context<Self>) {
         match path {
             Ok(path) => {
                 self.video = Video::None;
-                if work_chat_core::media::opens_safely(&item.filename) {
-                    crate::external::open_file(&path);
-                } else {
-                    cx.emit(ViewerEvent::OpenExternally(item));
-                }
+                cx.emit(ViewerEvent::OpenExternally(item, Some(path)));
             }
             Err(error) => {
                 tracing::warn!("could not load video: {error:#}");
@@ -488,7 +484,7 @@ impl MediaViewer {
                                 .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
                                     cx.stop_propagation();
                                     if event.standard_click() {
-                                        cx.emit(ViewerEvent::OpenExternally(item.clone()));
+                                        cx.emit(ViewerEvent::OpenExternally(item.clone(), None));
                                     }
                                 })),
                         )

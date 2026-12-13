@@ -55,8 +55,7 @@ pub enum ProfileEvent {
     Report(OwnedUserId),
 }
 
-/// Members listed in the panel; "Show all" lists every one on its own,
-/// drawing only the rows on screen.
+/// Members listed before "Show all".
 const MEMBERS_SHOWN: usize = 50;
 
 enum Loaded {
@@ -360,7 +359,7 @@ impl ProfilePanel {
                 .child(section_title("Members".to_owned()))
                 .child(h_flex().justify_center().py_2().child(Spinner::new()));
         };
-        let shown = if self.show_all_members { members.len() } else { members.len().min(MEMBERS_SHOWN) };
+        let shown = members.len().min(MEMBERS_SHOWN);
         let hidden = members.len() - shown;
         v_flex()
             .gap_1()
@@ -378,11 +377,11 @@ impl ProfilePanel {
 
     /// Every member of the room, filling the panel; only the rows on
     /// screen are built.
-    fn all_members(&self, room_id: &OwnedRoomId, count: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn all_members(&self, room_id: &OwnedRoomId, cx: &mut Context<Self>) -> impl IntoElement {
         let room_id = room_id.clone();
         uniform_list(
             "all-members",
-            count,
+            self.members.as_ref().map_or(0, Vec::len),
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 let members = this.members.as_deref().unwrap_or_default();
                 range.filter_map(|ix| Some(member_row(members.get(ix)?, &room_id, ix, cx))).collect::<Vec<_>>()
@@ -463,8 +462,8 @@ impl ProfilePanel {
 impl Render for ProfilePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Every member, in place of the room's details.
-        let all_members = match (&self.loaded, &self.members) {
-            (Loaded::Room(room), Some(members)) if self.show_all_members => Some((room.id.clone(), members.len())),
+        let all_members = match &self.loaded {
+            Loaded::Room(room) if self.show_all_members && self.members.is_some() => Some(room.id.clone()),
             _ => None,
         };
         // A direct chat loads as the person.
@@ -485,16 +484,20 @@ impl Render for ProfilePanel {
             .border_color(theme::divider())
             .map(|this| {
                 let title = div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title);
-                if all_members.is_some() {
-                    let back =
-                        super::layout::back_button("profile-members-back").on_click(cx.listener(|this, _, _, cx| {
-                            this.show_all_members = false;
-                            cx.notify();
-                        }));
-                    this.pl_2().gap_1().child(back).child(title)
+                let back = if all_members.is_some() {
+                    Some(super::layout::back_button("profile-members-back").on_click(cx.listener(|this, _, _, cx| {
+                        this.show_all_members = false;
+                        cx.notify();
+                    })))
                 } else if self.fills {
-                    let back = super::layout::back_button("profile-back")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ProfileEvent::Close)));
+                    Some(
+                        super::layout::back_button("profile-back")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ProfileEvent::Close))),
+                    )
+                } else {
+                    None
+                };
+                if let Some(back) = back {
                     this.pl_2().gap_1().child(back).child(title)
                 } else {
                     let close = div()
@@ -507,156 +510,174 @@ impl Render for ProfilePanel {
                 }
             });
 
-        let direct = self.direct_chat.is_some();
-        let chat_encryption = self.direct_chat.as_ref().map(|room| encryption(room.is_encrypted));
-        let content = match &self.loaded {
-            Loaded::Loading => div().p_8().flex().justify_center().child(Spinner::new()).into_any_element(),
-            Loaded::Failed(error) => div().p_4().text_color(theme::danger()).child(error.clone()).into_any_element(),
-            Loaded::User(user) => {
-                let name = user.display_name().to_owned();
-                v_flex()
-                    .gap_4()
-                    .p_4()
-                    .child(
+        // The room's details are built only when they show.
+        let body = if let Some(room_id) = all_members {
+            self.all_members(&room_id, cx).into_any_element()
+        } else {
+            let direct = self.direct_chat.is_some();
+            let chat_encryption = self.direct_chat.as_ref().map(|room| encryption(room.is_encrypted));
+            let content =
+                match &self.loaded {
+                    Loaded::Loading => div().p_8().flex().justify_center().child(Spinner::new()).into_any_element(),
+                    Loaded::Failed(error) => {
+                        div().p_4().text_color(theme::danger()).child(error.clone()).into_any_element()
+                    }
+                    Loaded::User(user) => {
+                        let name = user.display_name().to_owned();
                         v_flex()
-                            .items_center()
-                            .gap_2()
-                            .py_4()
-                            .child(avatar(user.id.as_str(), &name, user.avatar.as_ref(), px(110.), cx))
+                            .gap_4()
+                            .p_4()
                             .child(
-                                div().text_heading().font_weight(FontWeight::SEMIBOLD).child(super::name::short(&name)),
+                                v_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .py_4()
+                                    .child(avatar(user.id.as_str(), &name, user.avatar.as_ref(), px(110.), cx))
+                                    .child(
+                                        div()
+                                            .text_heading()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(super::name::short(&name)),
+                                    )
+                                    .children(super::name::status(&name).map(|status| {
+                                        div().text_body().text_color(theme::text_muted()).child(status.to_owned())
+                                    })),
                             )
-                            .children(super::name::status(&name).map(|status| {
-                                div().text_body().text_color(theme::text_muted()).child(status.to_owned())
-                            })),
-                    )
-                    .child(field("Matrix ID", user.id.to_string()))
-                    // Roles mean nothing between two people.
-                    .when_some(user.power_level.filter(|_| !direct), |this, level| {
-                        this.child(field("Role in this chat", format!("{} ({level})", role(level))))
-                    })
-                    .when(!user.roles.is_empty() && !direct, |this| this.child(self.role_menu(user, cx)))
-                    .child(field(
-                        "Identity",
-                        match user.is_verified {
-                            Some(true) => "Verified",
-                            Some(false) => "Not verified",
-                            None => "Unknown (no cross-signing keys)",
-                        },
-                    ))
-                    .when_some(chat_encryption, |this, encryption| this.child(field("Chat", encryption)))
-                    // Already in the chat with them.
-                    .when(user.id != self.own_user && !direct, |this| {
-                        let user_id = user.id.clone();
-                        this.child(
-                            Button::new("message-user")
-                                .primary()
-                                .icon(Lucide::MessageSquare)
-                                .label("Send message")
-                                .on_click(
-                                    cx.listener(move |_, _, _, cx| cx.emit(ProfileEvent::Message(user_id.clone()))),
+                            .child(field("Matrix ID", user.id.to_string()))
+                            // Roles mean nothing between two people.
+                            .when_some(user.power_level.filter(|_| !direct), |this, level| {
+                                this.child(field("Role in this chat", format!("{} ({level})", role(level))))
+                            })
+                            .when(!user.roles.is_empty() && !direct, |this| this.child(self.role_menu(user, cx)))
+                            .child(field(
+                                "Identity",
+                                match user.is_verified {
+                                    Some(true) => "Verified",
+                                    Some(false) => "Not verified",
+                                    None => "Unknown (no cross-signing keys)",
+                                },
+                            ))
+                            .when_some(chat_encryption, |this, encryption| this.child(field("Chat", encryption)))
+                            // Already in the chat with them.
+                            .when(user.id != self.own_user && !direct, |this| {
+                                let user_id = user.id.clone();
+                                this.child(
+                                    Button::new("message-user")
+                                        .primary()
+                                        .icon(Lucide::MessageSquare)
+                                        .label("Send message")
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(ProfileEvent::Message(user_id.clone()))
+                                        })),
+                                )
+                            })
+                            .when(user.is_verified == Some(false), |this| {
+                                let user_id = user.id.clone();
+                                this.child(
+                                    Button::new("verify-user")
+                                        .outline()
+                                        .icon(Lucide::ShieldCheck)
+                                        .label("Verify")
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(ProfileEvent::Verify(user_id.clone()))
+                                        })),
+                                )
+                            })
+                            .when(user.id != self.own_user, |this| this.child(self.moderation(user, cx)))
+                            .when_some(self.error.clone(), |this, error| {
+                                this.child(div().text_small().text_color(theme::danger()).child(error))
+                            })
+                            .into_any_element()
+                    }
+                    Loaded::Room(room) => v_flex()
+                        .gap_4()
+                        .p_4()
+                        .child(
+                            v_flex()
+                                .items_center()
+                                .gap_2()
+                                .py_4()
+                                .child(avatar(room.id.as_str(), &room.name, room.avatar.as_ref(), px(110.), cx))
+                                .child(div().text_heading().font_weight(FontWeight::SEMIBOLD).child(room.name.clone()))
+                                .child(
+                                    div()
+                                        .text_small()
+                                        .text_color(theme::text_muted())
+                                        .child(format!("{} members", room.member_count)),
                                 ),
                         )
-                    })
-                    .when(user.is_verified == Some(false), |this| {
-                        let user_id = user.id.clone();
-                        this.child(
-                            Button::new("verify-user").outline().icon(Lucide::ShieldCheck).label("Verify").on_click(
-                                cx.listener(move |_, _, _, cx| cx.emit(ProfileEvent::Verify(user_id.clone()))),
-                            ),
-                        )
-                    })
-                    .when(user.id != self.own_user, |this| this.child(self.moderation(user, cx)))
-                    .when_some(self.error.clone(), |this, error| {
-                        this.child(div().text_small().text_color(theme::danger()).child(error))
-                    })
-                    .into_any_element()
-            }
-            Loaded::Room(room) => v_flex()
-                .gap_4()
-                .p_4()
-                .child(
-                    v_flex()
-                        .items_center()
-                        .gap_2()
-                        .py_4()
-                        .child(avatar(room.id.as_str(), &room.name, room.avatar.as_ref(), px(110.), cx))
-                        .child(div().text_heading().font_weight(FontWeight::SEMIBOLD).child(room.name.clone()))
-                        .child(
-                            div()
-                                .text_small()
-                                .text_color(theme::text_muted())
-                                .child(format!("{} members", room.member_count)),
-                        ),
-                )
-                .when_some(room.topic.clone(), |this, topic| this.child(field("Description", topic)))
-                .when_some(room.alias.clone(), |this, alias| this.child(field("Address", alias)))
-                .child(field("Encryption", encryption(room.is_encrypted)))
-                .child(field("Room ID", room.id.to_string()))
-                .when(!room.is_direct, |this| {
-                    let room_id = room.id.clone();
-                    let room_name = room.name.clone();
-                    this.child(
-                        Button::new("invite-people")
-                            .outline()
-                            .icon(Icon::new(Lucide::Mail))
-                            .label("Invite people")
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(ProfileEvent::Invite { room_id: room_id.clone(), room_name: room_name.clone() })
-                            })),
-                    )
-                })
-                .when(room.can_change_photo && !room.is_direct, |this| {
-                    let photo_room = room.id.clone();
-                    this.child(
-                        Button::new("room-photo")
-                            .outline()
-                            .icon(Icon::new(Lucide::Camera))
-                            .label("Change photo")
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(ProfileEvent::ChangePhoto(Some(photo_room.clone())))
-                            })),
-                    )
-                })
-                .when(room.can_edit && !room.is_direct, |this| {
-                    let (room_id, name, topic) =
-                        (room.id.clone(), room.name.clone(), room.topic.clone().unwrap_or_default());
-                    this.child(
-                        Button::new("edit-room")
-                            .outline()
-                            .icon(Icon::new(Lucide::Pencil))
-                            .label("Edit name and description")
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(ProfileEvent::EditRoom {
-                                    room_id: room_id.clone(),
-                                    name: name.clone(),
-                                    topic: topic.clone(),
-                                })
-                            })),
-                    )
-                })
-                .when(!room.is_direct, |this| {
-                    let room_id = room.id.clone();
-                    this.child(
-                        Button::new("room-settings")
-                            .outline()
-                            .icon(Icon::new(Lucide::Settings))
-                            .label("Room settings")
-                            .on_click(
-                                cx.listener(move |_, _, _, cx| cx.emit(ProfileEvent::RoomSettings(room_id.clone()))),
-                            ),
-                    )
-                })
-                .child(self.members_section(&room.id, cx))
-                .into_any_element(),
-        };
+                        .when_some(room.topic.clone(), |this, topic| this.child(field("Description", topic)))
+                        .when_some(room.alias.clone(), |this, alias| this.child(field("Address", alias)))
+                        .child(field("Encryption", encryption(room.is_encrypted)))
+                        .child(field("Room ID", room.id.to_string()))
+                        .when(!room.is_direct, |this| {
+                            let room_id = room.id.clone();
+                            let room_name = room.name.clone();
+                            this.child(
+                                Button::new("invite-people")
+                                    .outline()
+                                    .icon(Icon::new(Lucide::Mail))
+                                    .label("Invite people")
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(ProfileEvent::Invite {
+                                            room_id: room_id.clone(),
+                                            room_name: room_name.clone(),
+                                        })
+                                    })),
+                            )
+                        })
+                        .when(room.can_change_photo && !room.is_direct, |this| {
+                            let photo_room = room.id.clone();
+                            this.child(
+                                Button::new("room-photo")
+                                    .outline()
+                                    .icon(Icon::new(Lucide::Camera))
+                                    .label("Change photo")
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(ProfileEvent::ChangePhoto(Some(photo_room.clone())))
+                                    })),
+                            )
+                        })
+                        .when(room.can_edit && !room.is_direct, |this| {
+                            let (room_id, name, topic) =
+                                (room.id.clone(), room.name.clone(), room.topic.clone().unwrap_or_default());
+                            this.child(
+                                Button::new("edit-room")
+                                    .outline()
+                                    .icon(Icon::new(Lucide::Pencil))
+                                    .label("Edit name and description")
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(ProfileEvent::EditRoom {
+                                            room_id: room_id.clone(),
+                                            name: name.clone(),
+                                            topic: topic.clone(),
+                                        })
+                                    })),
+                            )
+                        })
+                        .when(!room.is_direct, |this| {
+                            let room_id = room.id.clone();
+                            this.child(
+                                Button::new("room-settings")
+                                    .outline()
+                                    .icon(Icon::new(Lucide::Settings))
+                                    .label("Room settings")
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(ProfileEvent::RoomSettings(room_id.clone()))
+                                    })),
+                            )
+                        })
+                        .child(self.members_section(&room.id, cx))
+                        .into_any_element(),
+                };
 
-        let scroll = div().id("profile-scroll").flex_1().overflow_y_scroll();
-        let body = match all_members {
-            Some((room_id, count)) => self.all_members(&room_id, count, cx).into_any_element(),
-            None => scroll
+            // Filling the window, the content keeps to a readable width.
+            div()
+                .id("profile-scroll")
+                .flex_1()
+                .overflow_y_scroll()
                 .child(div().w_full().when(self.fills, |this| this.max_w(px(560.)).mx_auto()).child(content))
-                .into_any_element(),
+                .into_any_element()
         };
         v_flex()
             .h_full()
@@ -665,7 +686,6 @@ impl Render for ProfilePanel {
             .border_color(theme::divider())
             .map(|this| if self.fills { this.flex_1().min_w_0() } else { this.w(px(PROFILE_WIDTH)).flex_none() })
             .child(header)
-            // Filling the window, the content keeps to a readable width.
             .child(body)
     }
 }

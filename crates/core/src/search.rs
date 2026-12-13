@@ -197,11 +197,7 @@ impl RoomNames {
         if let Some(name) = self.members.get(user) {
             return name.clone();
         }
-        let name = match room.get_member_no_sync(user).await {
-            Ok(Some(member)) => crate::rooms::member_name(&member),
-            _ => None,
-        }
-        .unwrap_or_else(|| user.localpart().to_owned());
+        let name = crate::rooms::name_in(room, user).await;
         self.members.insert(user.clone(), name.clone());
         name
     }

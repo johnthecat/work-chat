@@ -944,13 +944,15 @@ impl MainView {
                         }
                         cx.notify();
                     }
-                    ViewerEvent::OpenExternally(item) => this.open_externally(item.clone(), window, cx),
+                    ViewerEvent::OpenExternally(item, decrypted) => {
+                        this.open_externally(item.clone(), decrypted.clone(), window, cx)
+                    }
                 })
                 .detach();
                 self.viewer = Some(viewer);
                 cx.notify();
             }
-            ChatEvent::OpenFile(item) => self.open_externally(item.clone(), window, cx),
+            ChatEvent::OpenFile(item) => self.open_externally(item.clone(), None, window, cx),
             ChatEvent::VerifyUser(user_id) => self.verify_user(user_id.clone(), cx),
             ChatEvent::Report(event_id) => {
                 let room_id = chat.read(cx).room.id.clone();
@@ -1238,11 +1240,18 @@ impl MainView {
         cx.notify();
     }
 
-    /// Open a received file in the default app for its type. Types that
+    /// Open a received file in the default app for its type, from its
+    /// copy in the private temp folder if `decrypted` names one. Types that
     /// could run code (programs, scripts, shortcuts…) need a confirmation.
-    fn open_externally(&mut self, item: MediaItem, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_externally(
+        &mut self,
+        item: MediaItem,
+        decrypted: Option<std::path::PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if work_chat_core::media::opens_safely(&item.filename) {
-            self.decrypt_and_open(item, cx);
+            self.decrypt_and_open(item, decrypted, cx);
             return;
         }
         let title = format!("Open \u{201c}{}\u{201d}?", crate::format::one_line(&item.filename));
@@ -1250,12 +1259,17 @@ impl MainView {
                     trust the sender and were expecting this file.";
         let view = cx.entity().downgrade();
         super::confirm(window, cx, view, title, text, "Open anyway", true, move |this, _, cx| {
-            this.decrypt_and_open(item.clone(), cx)
+            this.decrypt_and_open(item.clone(), decrypted.clone(), cx)
         });
     }
 
-    /// Decrypt a file into the private temp folder and hand it to the OS.
-    fn decrypt_and_open(&mut self, item: MediaItem, cx: &mut Context<Self>) {
+    /// Decrypt a file into the private temp folder, unless it already is
+    /// there, and hand it to the OS.
+    fn decrypt_and_open(&mut self, item: MediaItem, decrypted: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
+        if let Some(path) = decrypted {
+            crate::external::open_file(&path);
+            return;
+        }
         let session = self.session.clone();
         let decrypt = async move { session.decrypt_to_private_file(&item.media, &item.filename).await };
         runtime::run(cx, decrypt, |_, result, _| match result {

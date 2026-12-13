@@ -122,11 +122,7 @@ async fn to_alert(notification: Notification, room: Room, client: &Client) -> Op
             return None;
         }
     }
-    let sender_name = match room.get_member_no_sync(&sender).await {
-        Ok(Some(member)) => crate::rooms::member_name(&member),
-        _ => None,
-    }
-    .unwrap_or_else(|| sender.localpart().to_owned());
+    let sender_name = crate::rooms::name_in(&room, &sender).await;
 
     Some(Alert {
         room_id: room.room_id().to_owned(),
@@ -144,21 +140,20 @@ async fn to_alert(notification: Notification, room: Room, client: &Client) -> Op
 /// `Some(None)` for messages whose content could not be read.
 fn message_text(event: &AnySyncTimelineEvent) -> Option<Option<String>> {
     let AnySyncTimelineEvent::MessageLike(event) = event else { return None };
-    let text = match event {
+    match event {
         AnySyncMessageLikeEvent::RoomMessage(message) => {
             let content = &message.as_original()?.content;
-            if matches!(content.relates_to, Some(Relation::Replacement(_))) {
+            if matches!(content.relates_to, Some(Relation::Replacement(_)))
+                || matches!(content.msgtype, MessageType::VerificationRequest(_))
+            {
                 return None;
             }
-            if let MessageType::VerificationRequest(_) = &content.msgtype {
-                return None;
-            }
-            crate::timeline::message_summary(&content.msgtype).lines().next().unwrap_or_default().to_owned()
         }
-        AnySyncMessageLikeEvent::Sticker(_) => "Sticker".to_owned(),
-        AnySyncMessageLikeEvent::UnstablePollStart(_) | AnySyncMessageLikeEvent::PollStart(_) => "📊 Poll".to_owned(),
         AnySyncMessageLikeEvent::RoomEncrypted(_) => return Some(None),
-        _ => return None,
-    };
-    Some(Some(text))
+        // A deleted message alerts no one.
+        other if other.original_content().is_none() => return None,
+        _ => {}
+    }
+    let text = crate::timeline::event_summary(event)?;
+    Some(Some(text.lines().next().unwrap_or_default().to_owned()))
 }

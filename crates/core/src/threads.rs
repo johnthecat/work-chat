@@ -59,7 +59,7 @@ impl Session {
                 sender_name: member
                     .as_ref()
                     .and_then(crate::rooms::member_name)
-                    .unwrap_or_else(|| sender_id.localpart().to_owned()),
+                    .unwrap_or_else(|| sender_id.to_string()),
                 sender_avatar: member
                     .as_ref()
                     .and_then(|member| member.avatar_url())

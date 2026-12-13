@@ -596,7 +596,7 @@ pub(crate) fn profile_name(profile: &TimelineDetails<matrix_sdk_ui::timeline::Pr
         TimelineDetails::Ready(profile) => match &profile.display_name {
             Some(name) if profile.display_name_ambiguous => disambiguated(name, user_id),
             Some(name) => name.clone(),
-            None => user_id.localpart().to_owned(),
+            None => user_id.to_string(),
         },
         _ => user_id.localpart().to_owned(),
     }
@@ -607,6 +607,16 @@ pub(crate) fn profile_name(profile: &TimelineDetails<matrix_sdk_ui::timeline::Pr
 pub(crate) fn member_name(member: &matrix_sdk::room::RoomMember) -> Option<String> {
     let name = member.display_name()?;
     Some(if member.name_ambiguous() { disambiguated(name, member.user_id()) } else { name.to_owned() })
+}
+
+/// What to call a member of `room` so nobody can pass as another:
+/// [`member_name`], or the user ID when they have no name.
+pub(crate) async fn name_in(room: &Room, user_id: &UserId) -> String {
+    match room.get_member_no_sync(user_id).await {
+        Ok(Some(member)) => member_name(&member),
+        _ => None,
+    }
+    .unwrap_or_else(|| user_id.to_string())
 }
 
 fn disambiguated(name: &str, user_id: &UserId) -> String {
