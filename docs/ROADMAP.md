@@ -26,8 +26,6 @@ Ground rules for everything here:
   hand it to the system player, which decrypts a second copy. Open the first.
 - [ ] **Members list in big rooms:** draw only the rows on screen ("Show all"
   in the profile panel builds every row).
-- [ ] **One summary wording:** notifications (`alerts.rs`) and pins
-  (`pins.rs`) say "🎵 Audio" for a voice message; use `content_summary`.
 - [ ] **Typing indicator:** add the user ID when two members share a name
   (`member_name`), so nobody can pass as someone else.
 

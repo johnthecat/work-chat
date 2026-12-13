@@ -10,7 +10,7 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     ruma::{
         EventId, OwnedEventId, RoomId,
-        events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent, room::message::MessageType},
+        events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent},
     },
 };
 
@@ -96,14 +96,9 @@ pub(crate) fn summarize(event: &TimelineEvent) -> Option<(matrix_sdk::ruma::Owne
     let text = match event {
         AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(
             message,
-        ))) => match &message.content.msgtype {
-            MessageType::Image(_) => "🖼 Photo".to_owned(),
-            MessageType::Video(_) => "🎬 Video".to_owned(),
-            MessageType::Audio(_) => "🎵 Audio".to_owned(),
-            MessageType::File(file) => format!("📎 {}", file.filename()),
-            MessageType::Location(_) => "📍 Location".to_owned(),
-            other => crate::timeline::preview_body(other).split_whitespace().collect::<Vec<_>>().join(" "),
-        },
+        ))) => {
+            crate::timeline::message_summary(&message.content.msgtype).split_whitespace().collect::<Vec<_>>().join(" ")
+        }
         AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomEncrypted(_)) => "Encrypted message".to_owned(),
         AnySyncTimelineEvent::MessageLike(other) if other.original_content().is_none() => "Message deleted".to_owned(),
         _ => "Message".to_owned(),

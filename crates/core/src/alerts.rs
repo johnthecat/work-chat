@@ -150,16 +150,10 @@ fn message_text(event: &AnySyncTimelineEvent) -> Option<Option<String>> {
             if matches!(content.relates_to, Some(Relation::Replacement(_))) {
                 return None;
             }
-            match &content.msgtype {
-                MessageType::Image(_) => "🖼 Photo".to_owned(),
-                MessageType::Video(_) => "🎬 Video".to_owned(),
-                MessageType::Audio(_) => "🎵 Audio".to_owned(),
-                MessageType::File(file) => format!("📎 {}", file.filename()),
-                MessageType::Location(_) => "📍 Location".to_owned(),
-                MessageType::Emote(emote) => format!("* {}", emote.body),
-                MessageType::VerificationRequest(_) => return None,
-                other => crate::timeline::preview_body(other).lines().next().unwrap_or_default().to_owned(),
+            if let MessageType::VerificationRequest(_) = &content.msgtype {
+                return None;
             }
+            crate::timeline::message_summary(&content.msgtype).lines().next().unwrap_or_default().to_owned()
         }
         AnySyncMessageLikeEvent::Sticker(_) => "Sticker".to_owned(),
         AnySyncMessageLikeEvent::UnstablePollStart(_) | AnySyncMessageLikeEvent::PollStart(_) => "📊 Poll".to_owned(),

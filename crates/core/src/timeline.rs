@@ -1150,6 +1150,21 @@ fn html_without_spoilers(html: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// What a message is: its text (spoilers hidden), or what kind of file it
+/// is. The one wording of the chat list, notifications and pins.
+pub(crate) fn message_summary(msgtype: &MessageType) -> String {
+    match msgtype {
+        MessageType::Image(_) => "🖼 Photo".to_owned(),
+        MessageType::Video(_) => "🎬 Video".to_owned(),
+        MessageType::Audio(audio) if audio.voice.is_some() => "🎤 Voice message".to_owned(),
+        MessageType::Audio(_) => "🎵 Audio".to_owned(),
+        MessageType::File(file) => format!("📎 {}", file.filename()),
+        MessageType::Location(_) => "📍 Location".to_owned(),
+        MessageType::Emote(_) => format!("* {}", preview_body(msgtype)),
+        other => preview_body(other),
+    }
+}
+
 pub(crate) fn content_summary(content: &TimelineItemContent) -> String {
     if let Some(text) = service_text(content, "", None) {
         return text.trim().to_owned();
@@ -1159,16 +1174,9 @@ pub(crate) fn content_summary(content: &TimelineItemContent) -> String {
     }
     let Some(msglike) = content.as_msglike() else { return "Unsupported event".to_owned() };
     match &msglike.kind {
-        MsgLikeKind::Message(message) => match message.msgtype() {
-            MessageType::Image(_) => "🖼 Photo".to_owned(),
-            MessageType::Video(_) => "🎬 Video".to_owned(),
-            MessageType::Audio(audio) if audio.voice.is_some() => "🎤 Voice message".to_owned(),
-            MessageType::Audio(_) => "🎵 Audio".to_owned(),
-            MessageType::File(file) => format!("📎 {}", file.filename()),
-            MessageType::Location(_) => "📍 Location".to_owned(),
-            MessageType::Emote(emote) => format!("* {}", emote.body),
-            other => preview_body(other).lines().next().unwrap_or_default().to_owned(),
-        },
+        MsgLikeKind::Message(message) => {
+            message_summary(message.msgtype()).lines().next().unwrap_or_default().to_owned()
+        }
         MsgLikeKind::Sticker(_) => "Sticker".to_owned(),
         MsgLikeKind::Poll(_) => "📊 Poll".to_owned(),
         MsgLikeKind::LiveLocation(state) if state.is_live() => "📍 Live location".to_owned(),
@@ -1480,6 +1488,24 @@ mod tests {
         assert_eq!(preview_body(&content.msgtype), "plot: [Spoiler] & more");
         let plain = RoomMessageEventContentWithoutRelation::text_html("hi", "<b>hi</b>");
         assert_eq!(preview_body(&plain.msgtype), "hi");
+    }
+
+    #[test]
+    fn a_voice_message_reads_the_same_everywhere() {
+        let message = |json: serde_json::Value| serde_json::from_value::<MessageType>(json).unwrap();
+        let voice = message(serde_json::json!({
+            "msgtype": "m.audio", "body": "Voice message", "url": "mxc://a.b/c",
+            "org.matrix.msc3245.voice": {},
+        }));
+        assert_eq!(message_summary(&voice), "🎤 Voice message");
+        let song = message(serde_json::json!({ "msgtype": "m.audio", "body": "song.mp3", "url": "mxc://a.b/d" }));
+        assert_eq!(message_summary(&song), "🎵 Audio");
+        // An emote's spoiler stays hidden too.
+        let emote = message(serde_json::json!({
+            "msgtype": "m.emote", "body": "hides the ending", "format": "org.matrix.custom.html",
+            "formatted_body": "hides <span data-mx-spoiler>the ending</span>",
+        }));
+        assert_eq!(message_summary(&emote), "* hides [Spoiler]");
     }
 
     fn mention(name: &str, id: &str) -> Mention {
