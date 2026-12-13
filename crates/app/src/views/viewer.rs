@@ -54,7 +54,7 @@ const CLICK_ZOOM: f32 = 2.5;
 const STAGE_PADDING: f32 = 24.;
 /// How much of what is behind the viewer its black backdrop hides: little,
 /// the chat shows through.
-const BACKDROP_OPACITY: f32 = 0.2;
+const BACKDROP_OPACITY: f32 = 0.4;
 /// The bands under the header, the video controls and the caption: dark
 /// enough that their text reads over whatever shows through.
 const BAND_OPACITY: f32 = 0.6;
