@@ -12,8 +12,10 @@ use crate::{
 /// A round avatar: the image when available, else coloured initials.
 pub fn avatar(id: &str, name: &str, media: Option<&Media>, size: Pixels, cx: &mut App) -> impl IntoElement {
     let image = media.and_then(|media| {
-        // Twice the display size, for high-DPI screens.
-        let px = (f32::from(size) * 2.0) as u32;
+        // At least twice the display size, for high-DPI screens, from two
+        // sizes servers commonly keep ready: one download, cache entry and
+        // decoded picture per person, whatever size it shows at.
+        let px = if f32::from(size) * 2.0 <= 96.0 { 96 } else { 320 };
         let state = MediaCache::global(cx).update(cx, |cache, cx| cache.image(media, MediaSize::Square(px), cx));
         match state {
             MediaState::Ready(image) => Some(image),

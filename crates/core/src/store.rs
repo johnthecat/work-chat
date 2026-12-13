@@ -485,16 +485,8 @@ fn keychain_delete() -> Result<()> {
 /// Write a file readable only by the current user.
 pub(crate) fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
-    // A fresh name per write, so two writes of the same file at once
-    // can't interleave in one temporary file.
-    let name = path.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", random_string(8)));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let (tmp, mut file) = create_private_temp(path)?;
     let written = (|| {
-        let mut file = options.open(&tmp)?;
         file.write_all(contents)?;
         file.sync_all()?;
         std::fs::rename(&tmp, path)
@@ -503,6 +495,20 @@ pub(crate) fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()>
         let _ = std::fs::remove_file(&tmp);
     }
     written
+}
+
+/// A new file beside `path`, readable only by the current user, to be
+/// renamed over `path` once complete. A fresh name each time, so two
+/// writes of the same file at once can't interleave in one file.
+pub(crate) fn create_private_temp(path: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let name = path.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", random_string(8)));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(&tmp)?;
+    Ok((tmp, file))
 }
 
 fn random_string(len: usize) -> String {

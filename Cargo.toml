@@ -27,7 +27,7 @@ gpui-kit-assets = { version = "=0.13.0" }
 # needing the Xcode Metal compiler at build time.
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
 
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
 futures-util = "=0.3.34"
 eyeball-im = "=0.9.1"
 imbl = "7"

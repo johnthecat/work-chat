@@ -14,7 +14,8 @@ use work_chat_core::{
 
 use crate::runtime;
 
-/// Rough upper bound on encoded bytes kept in memory.
+/// Rough upper bound on the memory images take: the file, and the pixels
+/// gpui decodes it to once drawn, which are usually far bigger.
 const MAX_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -30,7 +31,7 @@ pub struct MediaCache {
     session: Option<Session>,
     /// By media, then size: a lookup needs no copy of the media.
     entries: HashMap<Media, HashMap<MediaSize, MediaState>>,
-    /// Ready entries, oldest first, with their size.
+    /// Ready entries, oldest first, with their size (see [`footprint`]).
     order: VecDeque<(Key, usize)>,
     total: usize,
 }
@@ -85,7 +86,7 @@ impl MediaCache {
             let state = match result {
                 Ok(bytes) => match sniff_format(&bytes) {
                     Some(format) => {
-                        let len = bytes.len();
+                        let len = footprint(&bytes);
                         this.order.push_back((key.clone(), len));
                         this.total += len;
                         MediaState::Ready(Arc::new(Image::from_bytes(format, bytes)))
@@ -121,6 +122,13 @@ impl MediaCache {
             self.total -= len;
         }
     }
+}
+
+/// What an image costs in memory: its file, plus 4 bytes a pixel once
+/// decoded (one frame; an animation takes more).
+fn footprint(bytes: &[u8]) -> usize {
+    let pixels = imagesize::blob_size(bytes).map_or(0, |size| size.width * size.height);
+    bytes.len() + pixels * 4
 }
 
 /// gpui keeps every decoded image it has drawn until told otherwise: drop

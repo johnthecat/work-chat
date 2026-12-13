@@ -14,7 +14,7 @@ use matrix_sdk::{
 
 use crate::{
     Session,
-    store::{create_private_dir, open_dir, write_private},
+    store::{create_private_dir, create_private_temp, open_dir},
 };
 
 /// A piece of media on the homeserver, possibly end-to-end encrypted.
@@ -62,8 +62,8 @@ impl Hash for Media {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MediaSize {
     /// A server-side thumbnail scaled to fit these pixel dimensions. Only
-    /// possible for unencrypted media; encrypted media falls back to the
-    /// original file.
+    /// possible for unencrypted media; encrypted media is downloaded whole
+    /// and scaled here.
     Thumbnail {
         width: u32,
         height: u32,
@@ -77,6 +77,14 @@ pub enum MediaSize {
 impl Session {
     /// Download (and decrypt) media into memory.
     pub async fn fetch_media(&self, media: &Media, size: MediaSize) -> Result<Vec<u8>> {
+        let bytes = self.fetch_rendition(media, size).await?;
+        if media.is_encrypted() && size != MediaSize::Original {
+            return tokio::task::spawn_blocking(move || shrink(bytes, size)).await.context("scaling an image");
+        }
+        Ok(bytes)
+    }
+
+    async fn fetch_rendition(&self, media: &Media, size: MediaSize) -> Result<Vec<u8>> {
         let format = match (size, &media.source) {
             (MediaSize::Thumbnail { width, height }, MediaSource::Plain(_)) => {
                 MediaFormat::Thumbnail(MediaThumbnailSettings::new(UInt::from(width), UInt::from(height)))
@@ -94,6 +102,31 @@ impl Session {
     /// `max` bytes, whatever size its sender gave; not cached. For files
     /// someone else picks, such as an AI agent.
     pub async fn fetch_media_at_most(&self, media: &Media, size: MediaSize, max: usize) -> Result<Vec<u8>> {
+        let mut response = self.download(media, size).await?;
+        let too_big = || anyhow::anyhow!("the file is over {max} bytes");
+        if response.content_length().is_some_and(|length| length > max as u64) {
+            return Err(too_big());
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.context("downloading media")? {
+            if bytes.len() + chunk.len() > max {
+                return Err(too_big());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let MediaSource::Encrypted(file) = &media.source else { return Ok(bytes) };
+        let mut decrypted = Vec::with_capacity(bytes.len());
+        let mut encrypted = std::io::Cursor::new(bytes);
+        let mut reader =
+            matrix_sdk_base::crypto::AttachmentDecryptor::new(&mut encrypted, file.as_ref().clone().into())
+                .context("decrypting media")?;
+        std::io::Read::read_to_end(&mut reader, &mut decrypted).context("decrypting media")?;
+        Ok(decrypted)
+    }
+
+    /// Start a download straight from the homeserver, past the SDK's cache,
+    /// for reading in chunks. Encrypted media arrives still encrypted.
+    async fn download(&self, media: &Media, size: MediaSize) -> Result<reqwest::Response> {
         let client = self.client();
         let uri = match &media.source {
             MediaSource::Plain(uri) => uri,
@@ -131,44 +164,143 @@ impl Session {
             response = Some(reply.error_for_status().context("downloading media")?);
             break;
         }
-        let mut response = response.context("downloading media")?;
-        let too_big = || anyhow::anyhow!("the file is over {max} bytes");
-        if response.content_length().is_some_and(|length| length > max as u64) {
-            return Err(too_big());
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.context("downloading media")? {
-            if bytes.len() + chunk.len() > max {
-                return Err(too_big());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        let MediaSource::Encrypted(file) = &media.source else { return Ok(bytes) };
-        let mut decrypted = Vec::with_capacity(bytes.len());
-        let mut encrypted = std::io::Cursor::new(bytes);
-        let mut reader =
-            matrix_sdk_base::crypto::AttachmentDecryptor::new(&mut encrypted, file.as_ref().clone().into())
-                .context("decrypting media")?;
-        std::io::Read::read_to_end(&mut reader, &mut decrypted).context("decrypting media")?;
-        Ok(decrypted)
+        response.context("downloading media")
     }
 
     /// Decrypt a file into the private "opened files" folder, for the video
     /// player or another app that needs a path. The folder is wiped at
-    /// start, sign-out and exit.
+    /// start, sign-out and exit; until then, opening the file again reuses
+    /// it. The download streams to disk, so a big video never sits whole
+    /// in memory.
     pub async fn decrypt_to_private_file(&self, media: &Media, filename: &str) -> Result<PathBuf> {
-        let bytes = self.fetch_media(media, MediaSize::Original).await?;
-        // Written under the session's end lock: once signed out (and the
-        // folder wiped), nothing decrypted lands there again.
-        let ended = crate::session::lock_ended(self.ended());
-        anyhow::ensure!(!*ended, "signed out");
+        use tokio::io::AsyncWriteExt as _;
         let dir = open_dir()?.join(folder_name(media.uri()));
-        create_private_dir(&dir)?;
         let path = dir.join(sanitize(filename));
-        write_private(&path, &bytes).context("writing file for external app")?;
-        mark_downloaded(&path);
-        drop(ended);
+        if path.exists() {
+            return Ok(path);
+        }
+        create_private_dir(&dir)?;
+        let (part, file) = create_private_temp(&path)?;
+        let downloaded = async {
+            let mut response = self.download(media, MediaSize::Original).await?;
+            let mut file = tokio::fs::File::from_std(file);
+            while let Some(chunk) = response.chunk().await.context("downloading media")? {
+                file.write_all(&chunk).await?;
+            }
+            file.flush().await?;
+            anyhow::Ok(())
+        }
+        .await;
+        let finished = tokio::task::spawn_blocking({
+            let (ended, source, part, path) = (self.ended().clone(), media.source.clone(), part.clone(), path.clone());
+            move || {
+                downloaded?;
+                // Under the session's end lock: once signed out (and the
+                // folder wiped), nothing decrypted lands there again.
+                let ended = crate::session::lock_ended(&ended);
+                anyhow::ensure!(!*ended, "signed out");
+                match &source {
+                    MediaSource::Encrypted(file) => decrypt_file(&part, &path, file.as_ref().clone().into())?,
+                    MediaSource::Plain(_) => std::fs::rename(&part, &path)?,
+                }
+                mark_downloaded(&path);
+                Ok(())
+            }
+        })
+        .await;
+        std::fs::remove_file(&part).ok();
+        finished.context("writing file for external app")??;
         Ok(path)
+    }
+}
+
+/// Decrypt the file at `from` into a new private file at `to`. The
+/// decryptor checks the file's hash at the end, so a tampered or cut-short
+/// download leaves nothing at `to`.
+fn decrypt_file(from: &Path, to: &Path, info: matrix_sdk_base::crypto::MediaEncryptionInfo) -> Result<()> {
+    let mut encrypted = std::io::BufReader::new(std::fs::File::open(from)?);
+    let (tmp, mut out) = create_private_temp(to)?;
+    let decrypted = (|| {
+        let mut reader = matrix_sdk_base::crypto::AttachmentDecryptor::new(&mut encrypted, info)?;
+        std::io::copy(&mut reader, &mut out)?;
+        out.sync_all()?;
+        std::fs::rename(&tmp, to)?;
+        anyhow::Ok(())
+    })();
+    if decrypted.is_err() {
+        std::fs::remove_file(&tmp).ok();
+    }
+    decrypted.context("decrypting media")
+}
+
+/// Encrypted media has no server-side thumbnails, so a small rendition is
+/// made here from the original: a preview then keeps a small picture
+/// decoded in memory rather than a full-size photo. Only JPEG and PNG
+/// photos are scaled (animations stay as they are); anything that can't
+/// be is kept whole.
+fn shrink(bytes: Vec<u8>, size: MediaSize) -> Vec<u8> {
+    use image::{DynamicImage, ImageDecoder as _, ImageFormat, imageops::FilterType};
+    let (width, height) = match size {
+        MediaSize::Thumbnail { width, height } => (width, height),
+        MediaSize::Square(side) => (side, side),
+        MediaSize::Original => return bytes,
+    };
+    let big =
+        imagesize::blob_size(&bytes).is_ok_and(|found| found.width.max(found.height) > width.max(height) as usize);
+    if !big {
+        return bytes;
+    }
+    let shrunk = (|| {
+        let reader = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()?;
+        anyhow::ensure!(matches!(reader.format(), Some(ImageFormat::Jpeg | ImageFormat::Png)), "not a photo");
+        let mut decoder = reader.into_decoder()?;
+        let orientation = decoder.orientation()?;
+        let mut image = DynamicImage::from_decoder(decoder)?;
+        image.apply_orientation(orientation);
+        let image = match size {
+            MediaSize::Square(side) => image.resize_to_fill(side, side, FilterType::Triangle),
+            _ => image.thumbnail(width, height),
+        };
+        let mut out = std::io::Cursor::new(Vec::new());
+        if image.color().has_alpha() {
+            image.write_to(&mut out, ImageFormat::Png)?;
+        } else {
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88).encode_image(&image.to_rgb8())?;
+        }
+        anyhow::Ok(out.into_inner())
+    })();
+    shrunk.unwrap_or_else(|error| {
+        tracing::debug!(%error, "kept an image at full size");
+        bytes
+    })
+}
+
+#[cfg(test)]
+mod shrink_tests {
+    use super::*;
+
+    fn jpeg(width: u32, height: u32) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(width, height).write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn big_photos_shrink_to_the_size_asked() {
+        let small = shrink(jpeg(2000, 1000), MediaSize::Thumbnail { width: 800, height: 600 });
+        let found = imagesize::blob_size(&small).unwrap();
+        assert_eq!((found.width, found.height), (800, 400));
+        let square = shrink(jpeg(2000, 1000), MediaSize::Square(96));
+        let found = imagesize::blob_size(&square).unwrap();
+        assert_eq!((found.width, found.height), (96, 96));
+    }
+
+    #[test]
+    fn small_pictures_and_other_files_stay_as_they_are() {
+        let photo = jpeg(300, 200);
+        assert_eq!(shrink(photo.clone(), MediaSize::Thumbnail { width: 800, height: 600 }), photo);
+        let gif = b"GIF89a\x00\x10\x00\x10".to_vec();
+        assert_eq!(shrink(gif.clone(), MediaSize::Square(8)), gif);
     }
 }
 

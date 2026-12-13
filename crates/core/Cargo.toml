@@ -53,18 +53,18 @@ windows-native-keyring-store.workspace = true
 # A demo account on a local fake homeserver, for screenshots (demo.rs). Never
 # in a release: it signs in to invented chats instead of a real account.
 [features]
-demo = ["dep:wiremock", "dep:image"]
+demo = ["dep:wiremock", "image/webp"]
 
 [dependencies.wiremock]
 version = "=0.6.5"
 default-features = false
 optional = true
 
+# Small renditions of encrypted photos, which have no server thumbnails.
 [dependencies.image]
 version = "=0.25.10"
 default-features = false
-features = ["png", "webp"]
-optional = true
+features = ["jpeg", "png"]
 
 [dev-dependencies]
 # Signing updates in tests.
