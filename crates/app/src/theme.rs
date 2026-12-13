@@ -63,96 +63,152 @@ pub mod floor {
     pub const LARGE: f32 = 45.;
 }
 
-impl Palette<Color> {
-    /// The text roles and the backgrounds each is drawn on, with the Lc
-    /// each must reach. Tests check every palette against this.
+/// A colour of the palette, by role.
+#[derive(Clone, Copy, Debug)]
+enum Role {
+    ListBg,
+    ChatBg,
+    PanelBg,
+    BubbleIn,
+    BubbleOut,
+    InsetOut,
+    Hover,
+    Selected,
+    PillBg,
+    Accent,
+    Badge,
+    Text,
+    TextMuted,
+    TextMutedOut,
+    OnAccent,
+    Link,
+    Danger,
+    Peer(usize),
+    Avatar(usize),
+    Initials(usize),
+}
+
+impl Role {
+    /// What the contrast tests call it.
     #[cfg(test)]
-    pub fn text_pairs(&self) -> Vec<(&'static str, Color, Color, f32)> {
-        use floor::*;
+    fn name(self) -> &'static str {
+        match self {
+            Self::ListBg => "list",
+            Self::ChatBg => "chat",
+            Self::PanelBg => "panel",
+            Self::BubbleIn => "incoming bubble",
+            Self::BubbleOut => "own bubble",
+            Self::InsetOut => "own quote",
+            Self::Hover => "hover",
+            Self::Selected => "selected row",
+            Self::PillBg => "pill",
+            Self::Accent => "accent",
+            Self::Badge => "badge",
+            Self::Text | Self::OnAccent => "text",
+            Self::TextMuted | Self::TextMutedOut => "muted text",
+            Self::Link => "link",
+            Self::Danger => "danger",
+            Self::Peer(_) => "sender name",
+            Self::Avatar(_) => "avatar",
+            Self::Initials(_) => "initials",
+        }
+    }
+}
+
+/// Which colour of a pair moves when the pair falls short of its floor.
+#[derive(Clone, Copy, Debug)]
+enum Moves {
+    /// The text, lighter or darker, keeping its hue.
+    Text,
+    /// The background: for text that is already white or black.
+    Background,
+}
+
+/// Text and a background it is drawn on, with the Lc it must reach.
+#[derive(Clone, Copy, Debug)]
+struct Pair {
+    text: Role,
+    background: Role,
+    floor: f32,
+    moves: Moves,
+}
+
+impl Palette<Color> {
+    /// Every text role and the backgrounds it is drawn on: the one table
+    /// `readable` raises colours by and the tests check palettes against.
+    fn pairs(&self) -> Vec<Pair> {
+        use {Role::*, floor::*};
         let mut pairs = Vec::new();
-        for (name, bg) in [
-            ("list", self.list_bg),
-            ("chat", self.chat_bg),
-            ("panel", self.panel_bg),
-            ("incoming bubble", self.bubble_in),
-            ("own bubble", self.bubble_out),
-            ("hover", self.hover),
-            ("pill", self.pill_bg),
-            ("selected row", self.selected),
-        ] {
-            pairs.push((leak(format!("text on {name}")), self.text, bg, BODY));
+        let mut add = |text: Role, backgrounds: &[Role], floor: f32, moves: Moves| {
+            pairs.extend(backgrounds.iter().map(|&background| Pair { text, background, floor, moves }));
+        };
+        add(Text, &[ListBg, ChatBg, PanelBg, BubbleIn, BubbleOut, Hover, PillBg, Selected], BODY, Moves::Text);
+        add(TextMuted, &[ListBg, ChatBg, PanelBg, BubbleIn, Hover, PillBg, Selected], CONTENT, Moves::Text);
+        add(Link, &[ListBg, PanelBg, BubbleIn, BubbleOut, Selected], CONTENT, Moves::Text);
+        add(Danger, &[ListBg, PanelBg, BubbleIn, BubbleOut, Selected], CONTENT, Moves::Text);
+        add(TextMutedOut, &[BubbleOut], CONTENT, Moves::Text);
+        for i in 0..self.peers.len() {
+            add(Peer(i), &[BubbleIn], CONTENT, Moves::Text);
         }
-        for (name, bg) in [
-            ("list", self.list_bg),
-            ("chat", self.chat_bg),
-            ("panel", self.panel_bg),
-            ("incoming bubble", self.bubble_in),
-            ("hover", self.hover),
-            ("pill", self.pill_bg),
-        ] {
-            pairs.push((leak(format!("muted text on {name}")), self.text_muted, bg, CONTENT));
-        }
-        for (name, bg) in [
-            ("list", self.list_bg),
-            ("panel", self.panel_bg),
-            ("incoming bubble", self.bubble_in),
-            ("own bubble", self.bubble_out),
-            ("selected row", self.selected),
-        ] {
-            pairs.push((leak(format!("link on {name}")), self.link, bg, CONTENT));
-            pairs.push((leak(format!("danger on {name}")), self.danger, bg, CONTENT));
-        }
-        pairs.push(("muted text on own bubble", self.text_muted_out, self.bubble_out, CONTENT));
-        pairs.push(("text on own quote", self.text, self.inset_out, CONTENT));
-        pairs.push(("muted text on selected row", self.text_muted, self.selected, CONTENT));
-        pairs.push(("text on accent", self.on_accent, self.accent, CONTENT));
-        pairs.push(("text on badge", self.text, self.badge, CONTENT));
-        for &peer in &self.peers {
-            pairs.push(("sender name on incoming bubble", peer, self.bubble_in, CONTENT));
-        }
-        for &(bg, fg) in &self.avatars {
-            pairs.push(("avatar initials", fg, bg, LARGE));
+        // Text already at white or black: the colour behind moves.
+        add(Text, &[InsetOut, Badge], CONTENT, Moves::Background);
+        add(OnAccent, &[Accent], CONTENT, Moves::Background);
+        for i in 0..self.avatars.len() {
+            add(Initials(i), &[Avatar(i)], LARGE, Moves::Background);
         }
         pairs
     }
 
-    /// Raise every text colour that falls short of its floor: text gets
-    /// lighter or darker in OkLCH, keeping its hue; where text is already white or
-    /// black (on accent, on badges) the background moves instead.
+    fn color(&mut self, role: Role) -> &mut Color {
+        match role {
+            Role::ListBg => &mut self.list_bg,
+            Role::ChatBg => &mut self.chat_bg,
+            Role::PanelBg => &mut self.panel_bg,
+            Role::BubbleIn => &mut self.bubble_in,
+            Role::BubbleOut => &mut self.bubble_out,
+            Role::InsetOut => &mut self.inset_out,
+            Role::Hover => &mut self.hover,
+            Role::Selected => &mut self.selected,
+            Role::PillBg => &mut self.pill_bg,
+            Role::Accent => &mut self.accent,
+            Role::Badge => &mut self.badge,
+            Role::Text => &mut self.text,
+            Role::TextMuted => &mut self.text_muted,
+            Role::TextMutedOut => &mut self.text_muted_out,
+            Role::OnAccent => &mut self.on_accent,
+            Role::Link => &mut self.link,
+            Role::Danger => &mut self.danger,
+            Role::Peer(i) => &mut self.peers[i],
+            Role::Avatar(i) => &mut self.avatars[i].0,
+            Role::Initials(i) => &mut self.avatars[i].1,
+        }
+    }
+
+    /// Each pair's name, text, background and floor, for the tests.
+    #[cfg(test)]
+    pub fn text_pairs(&self) -> Vec<(String, Color, Color, f32)> {
+        let mut palette = self.clone();
+        self.pairs()
+            .into_iter()
+            .map(|pair| {
+                let name = format!("{} on {}", pair.text.name(), pair.background.name());
+                (name, *palette.color(pair.text), *palette.color(pair.background), pair.floor)
+            })
+            .collect()
+    }
+
+    /// Raise every pair that falls short of its floor, moving the colour
+    /// the pair says. Text pairs come first, so a background that moves
+    /// does so against the text's final colour.
     fn readable(mut self) -> Self {
-        use floor::*;
-        let backgrounds = [
-            self.list_bg,
-            self.chat_bg,
-            self.panel_bg,
-            self.bubble_in,
-            self.bubble_out,
-            self.hover,
-            self.pill_bg,
-            self.selected,
-        ];
-        for bg in backgrounds {
-            self.text = apca::ensure(self.text, bg, BODY);
-        }
-        for bg in [self.list_bg, self.chat_bg, self.panel_bg, self.bubble_in, self.hover, self.pill_bg, self.selected] {
-            self.text_muted = apca::ensure(self.text_muted, bg, CONTENT);
-        }
-        for bg in [self.list_bg, self.panel_bg, self.bubble_in, self.bubble_out, self.selected] {
-            self.link = apca::ensure(self.link, bg, CONTENT);
-            self.danger = apca::ensure(self.danger, bg, CONTENT);
-        }
-        self.text_muted_out = apca::ensure(self.text_muted_out, self.bubble_out, CONTENT);
-        self.inset_out = apca::ensure_background(self.inset_out, self.text, CONTENT);
-        self.accent = apca::ensure_background(self.accent, self.on_accent, CONTENT);
-        self.badge = apca::ensure_background(self.badge, self.text, CONTENT);
-        let bubble = self.bubble_in;
-        for peer in &mut self.peers {
-            *peer = apca::ensure(*peer, bubble, CONTENT);
-        }
-        for (bg, fg) in &mut self.avatars {
-            *fg = apca::ensure(*fg, *bg, LARGE);
-            // White initials cannot get whiter: darken the colour behind.
-            *bg = apca::ensure_background(*bg, *fg, LARGE);
+        for pair in self.pairs() {
+            let (text, background) = (*self.color(pair.text), *self.color(pair.background));
+            match pair.moves {
+                Moves::Text => *self.color(pair.text) = apca::ensure(text, background, pair.floor),
+                Moves::Background => {
+                    *self.color(pair.background) = apca::ensure_background(background, text, pair.floor);
+                }
+            }
         }
         self
     }
@@ -188,11 +244,6 @@ impl Palette<Color> {
             avatars: self.avatars.iter().map(|&(bg, fg)| (h(bg), h(fg))).collect(),
         }
     }
-}
-
-#[cfg(test)]
-fn leak(text: String) -> &'static str {
-    text.leak()
 }
 
 /// The avatar colours, the same in every theme: ten hues at one
