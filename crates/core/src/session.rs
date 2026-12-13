@@ -115,6 +115,10 @@ pub(crate) fn client_builder(store_path: &Path, passphrase: &str) -> ClientBuild
         .with_room_key_recipient_strategy(recipients)
         .with_decryption_settings(DecryptionSettings { sender_device_trust_requirement: sender_trust })
         .sqlite_store_with_config_and_cache_path(store_config(store_path, passphrase), None::<&Path>)
+        // Only this process opens the store (see `lock_single_instance`), so
+        // skip the SDK's cross-process locks: held, they rewrite a lease row
+        // in SQLite every 50 ms, keeping an idle app busy with disk writes.
+        .cross_process_store_config(matrix_sdk::cross_process_lock::CrossProcessLockConfig::SingleProcess)
         // Message search: the index is encrypted with a key derived from the
         // store passphrase, and lives in the store folder so sign-out wipes it.
         .search_index_store(SearchIndexStoreKind::EncryptedDirectory(
