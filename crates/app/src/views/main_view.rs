@@ -137,6 +137,8 @@ pub struct MainView {
     forward: Option<(Entity<ForwardDialog>, OwnedEventId, Option<OwnedEventId>)>,
     /// New message, new group, or invite.
     picker: Option<Entity<PeoplePicker>>,
+    /// A chat to pick for something other than forwarding ([`Self::pick_chats`]).
+    chat_picker: Option<Entity<ForwardDialog>>,
     verify_busy: bool,
     last_alert: HashMap<OwnedRoomId, Instant>,
     /// Where each chat left was scrolled to, while this session lasts.
@@ -268,6 +270,7 @@ impl MainView {
             edit: None,
             forward: None,
             picker: None,
+            chat_picker: None,
             verify_busy: false,
             last_alert: HashMap::new(),
             scroll_spots: HashMap::new(),
@@ -1026,6 +1029,32 @@ impl MainView {
         cx.notify();
     }
 
+    /// Ask for chats (the ones `keep` keeps, no spaces or invitations),
+    /// ticked, then confirmed with `confirm`, over everything, Settings
+    /// included; `on_pick` gets them.
+    pub fn pick_chats(
+        &mut self,
+        title: &'static str,
+        confirm: &'static str,
+        keep: impl Fn(&work_chat_core::rooms::RoomEntry) -> bool,
+        on_pick: impl Fn(&[work_chat_core::rooms::RoomEntry], &mut gpui::App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rooms = self.chat_list.read(cx).forward_targets(false).into_iter().filter(|room| keep(room)).collect();
+        let dialog = cx.new(|cx| ForwardDialog::new(rooms, false, window, cx).title(title).pick_many(confirm));
+        cx.subscribe(&dialog, move |this, _, event: &ForwardEvent, cx| {
+            this.chat_picker = None;
+            if let ForwardEvent::PickMany(rooms) = event {
+                on_pick(rooms, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        self.chat_picker = Some(dialog);
+        cx.notify();
+    }
+
     fn on_forward_event(&mut self, event: &ForwardEvent, cx: &mut Context<Self>) {
         let Some((_, event_id, thread)) = self.forward.take() else { return };
         cx.notify();
@@ -1759,6 +1788,7 @@ impl Render for MainView {
             .children(forward)
             .children(picker)
             .children(self.settings.clone())
+            .children(self.chat_picker.clone())
             .children(verification)
             .children(self.devices.clone())
             .children(self.link_device.clone().map(|panel| {

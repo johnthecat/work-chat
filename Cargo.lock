@@ -11988,6 +11988,8 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "futures-util",
+ "hyper",
+ "hyper-util",
  "matrix-sdk",
  "rand 0.9.5",
  "reqwest",

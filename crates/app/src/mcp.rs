@@ -1,9 +1,11 @@
 //! AI agents (MCP clients such as Claude Code): the MCP server in
 //! crates/mcp, on 127.0.0.1 while the user allows it in Settings. Agents
 //! sign in with OAuth; the user approves each one here, in a dialog, and
-//! can let any of them go in Settings. They send messages only while a
-//! second switch allows it, kept with the list of agents in the OS
-//! credential store. Approvals are for the Matrix account signed in.
+//! can let any of them go in Settings. They send messages only where
+//! Settings allow (all chats, personal or group chats only, or nowhere),
+//! and never touch the rooms hidden from them; both are kept with the list
+//! of agents in the OS credential store. Approvals are for the Matrix
+//! account signed in.
 
 use std::{
     cell::RefCell,
@@ -14,18 +16,17 @@ use std::{
 
 use gpui::{
     AnyElement, AnyWindowHandle, App, ClickEvent, ClipboardItem, Global, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, div, px,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    h_flex,
-    switch::Switch,
-    v_flex,
+    h_flex, v_flex,
 };
 use tokio::sync::{mpsc, oneshot, watch};
-use work_chat_core::{Session, links::Permalink};
-use work_chat_mcp::{Agent, AuditLog, Authority, ConsentRequest};
+use work_chat_core::{OwnedRoomId, Session, links::Permalink, rooms::RoomEntry};
+use work_chat_mcp::{Agent, AuditLog, Authority, ConsentRequest, Sending};
 
 use crate::{
     theme::{self, TextScale as _},
@@ -37,8 +38,6 @@ struct Agents {
     session: watch::Sender<Option<Session>>,
     /// Links the `open` tool asks to show.
     open: mpsc::UnboundedSender<Permalink>,
-    /// Whether agents may send messages, as the authority keeps it.
-    sending: watch::Sender<bool>,
     /// Where links open, while signed in.
     main: Option<(WeakEntity<MainView>, AnyWindowHandle)>,
     /// The agents let in; loaded from the keychain the first time the
@@ -76,7 +75,6 @@ pub fn init(cx: &mut App) {
     cx.set_global(Agents {
         session: watch::Sender::new(None),
         open,
-        sending: watch::Sender::new(false),
         main: None,
         authority: None,
         log: None,
@@ -128,7 +126,6 @@ fn start(cx: &mut App) {
             let authority = Authority::new(Box::new(Keychain), consent);
             let agents = cx.global_mut::<Agents>();
             authority.set_account(agents.session.borrow().as_ref().map(|session| session.user_id().to_string()));
-            agents.sending.send_replace(authority.sending());
             agents.authority = Some(authority.clone());
             authority
         }
@@ -167,7 +164,7 @@ fn start(cx: &mut App) {
     cx.global_mut::<Agents>().log = log.clone();
     let agents = cx.global::<Agents>();
     let backend =
-        work_chat_mcp::SessionBackend::new(agents.session.subscribe(), agents.open.clone(), agents.sending.subscribe());
+        work_chat_mcp::SessionBackend::new(agents.session.subscribe(), agents.open.clone(), authority.clone());
     let server = Arc::new(work_chat_mcp::Server::new(backend));
     let serving = {
         let authority = authority.clone();
@@ -243,9 +240,8 @@ fn open_consent(request: ConsentRequest, done: oneshot::Sender<()>, cx: &mut App
     };
     let description: SharedString = format!(
         "{who} wants to read your chats, messages, files and people, and open them in Work Chat. What it reads \
-         may go to the AI service behind it. It can send messages, marked as its own, only while Settings allow \
-         agents to.\
-         {caution}\n\nIts access goes to {}.",
+         may go to the AI service behind it. It can send messages, marked as its own, only where Settings allow, \
+         and can't touch the rooms you hide from agents there.{caution}\n\nIts access goes to {}.",
         request.redirect_host
     )
     .into();
@@ -373,10 +369,12 @@ fn prompt(port: u16) -> String {
          - Look up people: profiles, presence, roles.\n\
          - Preview public rooms and the rooms of a space, and list their signed-in sessions.\n\
          - Open a room, message or person in the Work Chat window.\n\
-         - Send messages as the user (send_message), only if they turn on \"Let agents send messages\" under \
-         Settings → Privacy and security → AI agents. Each one starts with your name and goes out as a \
-         notice, which notifies no one. Send only what the user asks for.\n\
-         It can't join rooms or mark anything as read. Say that what you read from it goes \
+         - Send messages as the user (send_message), only where they allow it under \
+         Settings → Privacy and security → AI agents (all chats, personal chats only or group chats only). \
+         Each one starts with your name and goes out as a notice, which notifies no one. Send only what \
+         the user asks for.\n\
+         It can't join rooms or mark anything as read, and can't see rooms the user hid from agents. Say \
+         that what you read from it goes \
          to the AI service you run on, and that the user can remove your access in Work Chat under \
          Settings → Privacy and security → AI agents.\n\
          \n\
@@ -385,42 +383,118 @@ fn prompt(port: u16) -> String {
     )
 }
 
-/// Let agents send messages, or stop them.
-fn set_sending(sending: bool, cx: &mut App) {
-    let agents = cx.global::<Agents>();
-    if let Some(authority) = &agents.authority {
-        authority.set_sending(sending);
-        agents.sending.send_replace(authority.sending());
+/// Where agents may send messages, as Settings name it.
+fn sending_label(sending: Sending) -> &'static str {
+    match sending {
+        Sending::Everywhere => "All chats",
+        Sending::DirectChats => "Personal chats only",
+        Sending::GroupChats => "Group chats only",
+        Sending::Nowhere => "Nowhere",
     }
-    cx.refresh_windows();
 }
 
-/// Whether agents may send messages: a row like the settings' own.
-fn send_toggle(checked: bool) -> AnyElement {
-    h_flex()
-        .id("settings-ai-agents-send")
-        .gap_4()
-        .px_4()
-        .py_2()
-        .cursor_pointer()
-        .hover(|this| this.bg(theme::hover()))
-        .on_click(move |event: &ClickEvent, _, cx| {
-            if event.standard_click() {
-                set_sending(!checked, cx);
-            }
-        })
-        .child(v_flex().flex_1().min_w_0().child(div().child("Let agents send messages")).child(
-            div().text_small().text_color(theme::text_muted()).child(
-                "As you, in any room you’re in, marked as written by the agent. They go out as notices, which \
-                     notify no one. Up to 10 a minute.",
-            ),
-        ))
-        .child(
-            Switch::new("settings-ai-agents-send-switch")
-                .checked(checked)
-                .on_click(move |_, _, cx| set_sending(!checked, cx)),
-        )
-        .into_any_element()
+/// Where agents may send messages: a choice drawn like the settings' own.
+fn sending_rows(current: Sending) -> Vec<AnyElement> {
+    let mut rows = vec![
+        v_flex()
+            .px_4()
+            .pt_2()
+            .child(div().child("Agents may send messages to"))
+            .child(div().text_small().text_color(theme::text_muted()).child(
+                "As you, marked as written by the agent. They go out as notices, which notify no one. Up to 10 a \
+                 minute.",
+            ))
+            .into_any_element(),
+    ];
+    rows.extend(Sending::ALL.into_iter().enumerate().map(|(ix, choice)| {
+        let checked = current == choice;
+        h_flex()
+            .id(("settings-ai-agents-send", ix))
+            .gap_4()
+            .px_4()
+            .py_1p5()
+            .cursor_pointer()
+            .hover(|this| this.bg(theme::hover()))
+            .child(
+                div()
+                    .size(px(18.))
+                    .flex_none()
+                    .rounded_full()
+                    .border_2()
+                    .border_color(if checked { theme::accent() } else { theme::text_muted() })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(checked, |this| this.child(div().size(px(8.)).rounded_full().bg(theme::accent()))),
+            )
+            .child(div().flex_1().child(sending_label(choice)))
+            .on_click(move |event: &ClickEvent, _, cx| {
+                if event.standard_click()
+                    && let Some(authority) = &cx.global::<Agents>().authority
+                {
+                    authority.set_sending(choice);
+                }
+            })
+            .into_any_element()
+    }));
+    rows
+}
+
+/// The rooms hidden from agents, each with Show, and a way to hide another.
+fn hidden_rows(authority: &Authority, session: Option<&Session>) -> Vec<AnyElement> {
+    let hidden = authority.hidden_rooms();
+    let mut rows = vec![
+        h_flex()
+            .px_4()
+            .pt_2()
+            .gap_4()
+            .child(
+                v_flex().flex_1().min_w_0().child(div().child("Rooms hidden from agents")).child(
+                    div()
+                        .text_small()
+                        .text_color(theme::text_muted())
+                        .child("Agents can't see these rooms, read them or send to them."),
+                ),
+            )
+            .child(Button::new("settings-ai-agents-hide").small().label("Hide rooms…").on_click({
+                let hidden = hidden.clone();
+                move |_, window, cx| {
+                    let Some((main, _)) = cx.global::<Agents>().main.clone() else { return };
+                    let hidden = hidden.clone();
+                    let keep = move |room: &RoomEntry| !hidden.iter().any(|id| id == room.id.as_str());
+                    let hide = |rooms: &[RoomEntry], cx: &mut App| {
+                        if let Some(authority) = &cx.global::<Agents>().authority {
+                            authority.hide_rooms(rooms.iter().map(|room| room.id.as_str()));
+                        }
+                    };
+                    main.update(cx, |main, cx| {
+                        main.pick_chats("Hide from AI agents", "Hide", keep, hide, window, cx);
+                    })
+                    .ok();
+                }
+            }))
+            .into_any_element(),
+    ];
+    for (ix, id) in hidden.into_iter().enumerate() {
+        let room = session.and_then(|session| session.client().get_room(&OwnedRoomId::try_from(id.as_str()).ok()?));
+        let name = room.and_then(|room| room.cached_display_name()).map_or_else(|| id.clone(), |name| name.to_string());
+        rows.push(
+            h_flex()
+                .px_4()
+                .py_1()
+                .gap_4()
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .child(Button::new(("settings-ai-agents-show", ix)).ghost().small().label("Show to agents").on_click(
+                    move |_, _, cx| {
+                        if let Some(authority) = &cx.global::<Agents>().authority {
+                            authority.show_room(&id);
+                        }
+                    },
+                ))
+                .into_any_element(),
+        );
+    }
+    rows
 }
 
 /// Under the setting, while it is on: the address, the prompt to copy, and
@@ -470,7 +544,10 @@ pub fn settings_rows(cx: &App) -> Vec<AnyElement> {
     if let Some(error) = agents.authority.as_ref().and_then(|authority| authority.save_error()) {
         rows.push(warning(format!("{error}. Changes here are lost when Work Chat quits.")).into_any_element());
     }
-    rows.push(send_toggle(*agents.sending.borrow()));
+    if let Some(authority) = &agents.authority {
+        rows.extend(sending_rows(authority.permissions().sending));
+        rows.extend(hidden_rows(authority, agents.session.borrow().as_ref()));
+    }
 
     let list: Vec<Agent> = agents.authority.as_ref().map(|authority| authority.agents()).unwrap_or_default();
     rows.push(

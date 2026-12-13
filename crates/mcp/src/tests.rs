@@ -16,16 +16,18 @@ use url::Url;
 use crate::{
     audit::AuditLog,
     http,
-    oauth::{Authority, ConsentRequest, Vault, pkce_challenge},
+    oauth::{Agent, Authority, ConsentRequest, Vault, pkce_challenge},
+    permissions::Sending,
     protocol::PROTOCOL_VERSION,
     server::Server,
     tools::Backend,
     types::*,
 };
 
-/// A backend with one of everything.
-#[derive(Default)]
+/// A backend with one of everything; it sends where `authority` lets
+/// agents send (rooms whose ID starts with `!dm` are direct chats).
 struct Fake {
+    authority: Arc<Authority>,
     opened: Mutex<Vec<String>>,
     /// Each message sent: the agent's name and the text.
     sent: Mutex<Vec<(String, String)>>,
@@ -121,26 +123,28 @@ fn page() -> MessagePage {
 }
 
 impl Backend for Fake {
-    async fn current_user(&self) -> Result<CurrentUser> {
-        Ok(CurrentUser {
+    async fn get_current_user(&self, _: NoInput) -> Result<CurrentUserResult> {
+        let user = CurrentUser {
             user_id: "@me:example.org".into(),
             display_name: Some("Me".into()),
             status: Some("OOO".into()),
             homeserver: "https://example.org/".into(),
             device_id: Some("DEVICE".into()),
             link: "https://matrix.to/#/@me:example.org".into(),
-        })
+        };
+        Ok(CurrentUserResult { user })
     }
 
     async fn list_rooms(&self, input: ListRoomsInput) -> Result<RoomList> {
         Ok(RoomList { rooms: vec![room(); input.limit.unwrap_or(1) as usize], total: 7, next_offset: Some(1) })
     }
 
-    async fn search_rooms(&self, query: &str, limit: usize) -> Result<Vec<Room>> {
-        Ok(std::iter::repeat_n(room(), limit).filter(|_| query == "design").collect())
+    async fn search_rooms(&self, input: SearchInput) -> Result<RoomsResult> {
+        let limit = input.limit.unwrap_or(10) as usize;
+        Ok(RoomsResult { rooms: std::iter::repeat_n(room(), limit).filter(|_| input.query == "design").collect() })
     }
 
-    async fn get_room(&self, _: &str) -> Result<RoomDetails> {
+    async fn get_room(&self, _: RoomInput) -> Result<RoomDetails> {
         Ok(RoomDetails {
             room: room(),
             access: Some(Access::SpaceMembers),
@@ -158,7 +162,7 @@ impl Backend for Fake {
         })
     }
 
-    async fn room_members(&self, _: MembersInput) -> Result<MembersResult> {
+    async fn get_room_members(&self, _: MembersInput) -> Result<MembersResult> {
         Ok(MembersResult {
             room_id: "!design:example.org".into(),
             total: 1,
@@ -173,14 +177,15 @@ impl Backend for Fake {
         })
     }
 
-    async fn search_users(&self, _: &str, _: usize) -> Result<Vec<User>> {
-        Ok(vec![User {
+    async fn search_users(&self, _: SearchInput) -> Result<UsersResult> {
+        let users = vec![User {
             user_id: "@anna:example.org".into(),
             display_name: Some("Anna".into()),
             status: None,
             direct_room_id: None,
             link: "https://matrix.to/#/@anna:example.org".into(),
-        }])
+        }];
+        Ok(UsersResult { users })
     }
 
     async fn get_user(&self, _: UserInput) -> Result<UserDetails> {
@@ -222,7 +227,7 @@ impl Backend for Fake {
         })
     }
 
-    async fn get_message(&self, _: &str) -> Result<MessageDetails> {
+    async fn get_message(&self, _: MessageInput) -> Result<MessageDetails> {
         Ok(MessageDetails {
             room_id: "!design:example.org".into(),
             message: message("$one"),
@@ -231,8 +236,8 @@ impl Backend for Fake {
         })
     }
 
-    async fn search_messages(&self, _: SearchMessagesInput) -> Result<Vec<MessageHit>> {
-        Ok(vec![MessageHit {
+    async fn search_messages(&self, _: SearchMessagesInput) -> Result<MessageHits> {
+        let messages = vec![MessageHit {
             room_id: "!design:example.org".into(),
             room_name: "Design".into(),
             event_id: "$one".into(),
@@ -242,10 +247,11 @@ impl Backend for Fake {
             sender_name: "Anna".into(),
             text: "the mockup".into(),
             time: TIME.into(),
-        }])
+        }];
+        Ok(MessageHits { messages })
     }
 
-    async fn pinned_messages(&self, _: &str) -> Result<PinnedMessages> {
+    async fn get_pinned_messages(&self, _: RoomInput) -> Result<PinnedMessages> {
         Ok(PinnedMessages {
             room_id: "!design:example.org".into(),
             messages: vec![PinnedMessage {
@@ -257,39 +263,41 @@ impl Backend for Fake {
         })
     }
 
-    async fn list_spaces(&self) -> Result<Vec<Space>> {
-        Ok(vec![Space {
+    async fn list_spaces(&self, _: NoInput) -> Result<SpacesResult> {
+        let spaces = vec![Space {
             room_id: "!space:example.org".into(),
             name: "Company".into(),
             rooms: 4,
             link: "https://matrix.to/#/!space:example.org".into(),
-        }])
+        }];
+        Ok(SpacesResult { spaces })
     }
 
-    async fn get_space(&self, _: &str) -> Result<SpaceDetails> {
+    async fn get_space(&self, _: RoomInput) -> Result<SpaceDetails> {
         Ok(SpaceDetails {
             space: RoomCard { is_space: true, depth: 0, parent: None, ..card() },
             children: vec![card()],
         })
     }
 
-    async fn preview_room(&self, _: &str) -> Result<RoomCard> {
-        Ok(RoomCard { joined: false, ..card() })
+    async fn preview_room(&self, _: RoomInput) -> Result<RoomPreview> {
+        Ok(RoomPreview { room: RoomCard { joined: false, ..card() } })
     }
 
-    async fn search_public_rooms(&self, _: &str, _: usize) -> Result<Vec<RoomCard>> {
-        Ok(vec![card()])
+    async fn search_public_rooms(&self, _: PublicRoomsInput) -> Result<PublicRooms> {
+        Ok(PublicRooms { rooms: vec![card()] })
     }
 
-    async fn list_devices(&self) -> Result<Vec<Device>> {
-        Ok(vec![Device {
+    async fn list_devices(&self, _: NoInput) -> Result<DevicesResult> {
+        let devices = vec![Device {
             device_id: "DEVICE".into(),
             name: Some("Work Chat (desktop)".into()),
             last_seen: Some(TIME.into()),
             last_seen_ip: None,
             current: true,
             verified: Some(true),
-        }])
+        }];
+        Ok(DevicesResult { devices })
     }
 
     async fn get_attachment(&self, input: AttachmentInput) -> Result<Attachment> {
@@ -310,8 +318,11 @@ impl Backend for Fake {
         })
     }
 
-    async fn send_message(&self, agent: &str, input: SendMessageInput) -> Result<SentMessage> {
-        self.sent.lock().unwrap().push((agent.to_owned(), input.text));
+    async fn send_message(&self, agent: &Agent, input: SendMessageInput) -> Result<SentMessage> {
+        // The room's link is its ID here.
+        let direct = input.room.starts_with("!dm");
+        self.authority.permissions().may_send(&input.room, direct).map_err(anyhow::Error::msg)?;
+        self.sent.lock().unwrap().push((agent.name.clone(), input.text));
         Ok(SentMessage {
             room_id: "!design:example.org".into(),
             event_id: "$sent".into(),
@@ -319,8 +330,8 @@ impl Backend for Fake {
         })
     }
 
-    async fn open(&self, link: &str) -> Result<Opened> {
-        self.opened.lock().unwrap().push(link.to_owned());
+    async fn open(&self, input: OpenInput) -> Result<Opened> {
+        self.opened.lock().unwrap().push(input.link);
         Ok(Opened {
             opened: OpenedKind::Profile,
             room_id: None,
@@ -374,7 +385,8 @@ async fn start(answer: Answer, vault: impl Vault) -> Harness {
     });
     let authority = Authority::new(Box::new(vault), consent);
     authority.set_account(Some(ME.into()));
-    let server = Arc::new(Server::new(Fake::default()));
+    let fake = Fake { authority: authority.clone(), opened: Mutex::default(), sent: Mutex::default() };
+    let server = Arc::new(Server::new(fake));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let base = format!("http://127.0.0.1:{port}");
@@ -622,6 +634,7 @@ async fn an_agent_finds_how_to_sign_in_and_does() {
 #[tokio::test]
 async fn every_tool_returns_what_its_schema_says() {
     let h = start(Answer::Allow, MemoryVault::default()).await;
+    h.authority.set_sending(Sending::Everywhere);
     let token = h.sign_in().await.access;
     let (_, list) = h.rpc(&token, 1, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap().clone();
@@ -893,12 +906,12 @@ async fn refresh_tokens_rotate_and_a_copied_one_ends_access() {
     assert_eq!(h.rpc(&second_access, 1, "tools/list", json!({})).await.0, StatusCode::OK);
 
     // The list outlives the app: another instance with the same vault has it.
-    h.authority.set_sending(true);
+    h.authority.set_sending(Sending::Everywhere);
     let restarted = Authority::new(Box::new(vault.clone()), mpsc::unbounded_channel().0);
     restarted.set_account(Some(ME.into()));
     assert_eq!(restarted.agents().len(), 1);
     // So does whether agents may send.
-    assert!(restarted.sending());
+    assert_eq!(restarted.permissions().sending, Sending::Everywhere);
 
     // The first refresh token, used again: it was copied. Access ends.
     let (status, reply) = h.refresh(&first.refresh, &first.client_id).await;
@@ -944,6 +957,7 @@ async fn websites_cant_reach_it() {
 #[tokio::test]
 async fn messages_go_out_under_the_name_the_user_approved() {
     let h = start(Answer::Allow, MemoryVault::default()).await;
+    h.authority.set_sending(Sending::Everywhere);
     let token = h.sign_in().await.access;
     let result = h.call(&token, 1, "send_message", json!({ "room": "!a:b", "text": "Status: done" })).await;
     assert_eq!(result["isError"], false, "{result}");
@@ -1013,4 +1027,85 @@ async fn files_come_as_content_blocks() {
     assert_eq!(image["content"][1], json!({ "type": "image", "data": "iVBORw==", "mimeType": "image/png" }));
     let text = h.call(&token, 2, "get_attachment", json!({ "message": message, "thumbnail": true })).await;
     assert_eq!(text["content"][1], json!({ "type": "text", "text": "text" }));
+}
+
+#[tokio::test]
+async fn agents_send_only_where_the_user_lets_them() {
+    let vault = MemoryVault::default();
+    let h = start(Answer::Allow, vault.clone()).await;
+    let token = h.sign_in().await.access;
+    let send = async |id: i64, room: &str| {
+        let result = h.call(&token, id, "send_message", json!({ "room": room, "text": "hi" })).await;
+        result["content"][0]["text"].as_str().filter(|_| result["isError"] == true).map(ToOwned::to_owned)
+    };
+    // Nowhere, at first.
+    assert!(send(1, "!team:b").await.unwrap().contains("Settings > Privacy and security > AI agents"));
+    h.authority.set_sending(Sending::DirectChats);
+    assert!(send(2, "!team:b").await.unwrap().contains("direct chats only"));
+    assert_eq!(send(3, "!dm:b").await, None);
+    h.authority.set_sending(Sending::GroupChats);
+    assert!(send(4, "!dm:b").await.unwrap().contains("group chats only"));
+    assert_eq!(send(5, "!team:b").await, None);
+    h.authority.set_sending(Sending::Everywhere);
+    assert_eq!(send(6, "!dm:b").await, None);
+    // A hidden room: never.
+    h.authority.hide_rooms(["!team:b", "!dm:b", "!team:b"]);
+    assert!(send(7, "!team:b").await.unwrap().contains("hidden this room"));
+    assert!(send(8, "!dm:b").await.unwrap().contains("hidden this room"));
+    assert_eq!(h.server.backend().sent.lock().unwrap().len(), 3);
+    // Nobody was asked anything past the sign-in.
+    assert_eq!(h.asked.lock().unwrap().len(), 1);
+
+    // Both are kept with the list.
+    let restarted = Authority::new(Box::new(vault.clone()), mpsc::unbounded_channel().0);
+    assert_eq!(restarted.permissions().sending, Sending::Everywhere);
+    assert_eq!(restarted.hidden_rooms(), ["!team:b", "!dm:b"]);
+    restarted.show_room("!team:b");
+    assert_eq!(restarted.hidden_rooms(), ["!dm:b"]);
+}
+
+#[tokio::test]
+async fn no_program_can_hold_every_connection() {
+    let h = start(Answer::Allow, MemoryVault::default()).await;
+    let address = h.base.trim_start_matches("http://").to_owned();
+    // Whether the server closes `stream` within 20 seconds.
+    let closed = async |stream: &tokio::net::TcpStream| {
+        let read = async {
+            loop {
+                stream.readable().await.unwrap();
+                match stream.try_read(&mut [0u8; 1]) {
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => continue,
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), read).await.is_ok()
+    };
+    // Connections that send nothing take every slot; the next is closed.
+    let mut idle = Vec::new();
+    for _ in 0..32 {
+        idle.push(tokio::net::TcpStream::connect(&address).await.unwrap());
+    }
+    let extra = tokio::net::TcpStream::connect(&address).await.unwrap();
+    assert!(closed(&extra).await);
+    // Gone, they free their slots.
+    drop(idle);
+    let metadata = format!("{}/.well-known/oauth-authorization-server", h.base);
+    let mut answered = false;
+    for _ in 0..100 {
+        if h.http.get(&metadata).send().await.is_ok_and(|reply| reply.status() == StatusCode::OK) {
+            answered = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(answered);
+
+    // Headers sent a little at a time: the connection ends after a while.
+    let slow = tokio::net::TcpStream::connect(&address).await.unwrap();
+    slow.writable().await.unwrap();
+    slow.try_write(b"GET /.well-known/oauth-authorization-server HTTP/1.1\r\n").unwrap();
+    tokio::time::pause();
+    assert!(closed(&slow).await);
 }

@@ -9,9 +9,10 @@
 //!   server ([`crate::oauth`]).
 //!
 //! Requests must name this server as their host, and may come from no web
-//! page but its own: a website can't reach it by DNS rebinding.
+//! page but its own: a website can't reach it by DNS rebinding. Connections
+//! are few and short, so no program can hold them all.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
@@ -23,8 +24,13 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::{sync::Semaphore, task::JoinSet};
 
 use crate::{
     audit::AuditLog,
@@ -36,6 +42,15 @@ use crate::{
 
 /// Largest request body taken.
 const MAX_BODY: usize = 1024 * 1024;
+/// Connections open at once; more are closed as they come.
+const MAX_CONNECTIONS: usize = 32;
+/// How long a client has to send a request's headers.
+const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a request may take, its body and the answer included (a tool
+/// has 30 seconds).
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a connection stays open, busy or idle.
+const CONNECTION_LIFETIME: Duration = Duration::from_secs(10 * 60);
 const HEADER_MISMATCH: i64 = -32020;
 
 struct Shared<B> {
@@ -65,11 +80,13 @@ fn router<B: Backend>(
         .route("/token", post(token::<B>))
         .route("/revoke", post(revoke::<B>))
         .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(middleware::from_fn(time_limit))
         .layer(middleware::from_fn_with_state(port, local_only))
         .with_state(shared)
 }
 
-/// Serve on `listener` (bound to 127.0.0.1) until the future is dropped.
+/// Serve on `listener` (bound to 127.0.0.1) until the future is dropped,
+/// which ends every connection.
 pub async fn serve<B: Backend>(
     listener: tokio::net::TcpListener,
     server: Arc<Server<B>>,
@@ -78,7 +95,42 @@ pub async fn serve<B: Backend>(
 ) -> std::io::Result<()> {
     let port = listener.local_addr()?.port();
     tracing::info!(port, "AI agents can connect");
-    axum::serve(listener, router(server, authority, log, port)).await
+    let router = router(server, authority, log, port);
+    let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut connections = JoinSet::new();
+    loop {
+        let stream = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => stream,
+                Err(error) => {
+                    // Out of file descriptors, say: wait for some to close.
+                    tracing::debug!(%error, "AI agents: a connection could not be accepted");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+            Some(_) = connections.join_next() => continue,
+        };
+        // All taken: closed rather than kept waiting.
+        let Ok(slot) = slots.clone().try_acquire_owned() else { continue };
+        let service = TowerToHyperService::new(router.clone());
+        connections.spawn(async move {
+            let connection = hyper::server::conn::http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(HEADER_TIMEOUT)
+                .serve_connection(TokioIo::new(stream), service);
+            tokio::time::timeout(CONNECTION_LIFETIME, connection).await.ok();
+            drop(slot);
+        });
+    }
+}
+
+/// A request taking too long (a body sent a byte at a time) is cut off.
+async fn time_limit(request: Request, next: Next) -> Response {
+    match tokio::time::timeout(REQUEST_TIMEOUT, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => (StatusCode::REQUEST_TIMEOUT, "Request timeout").into_response(),
+    }
 }
 
 /// The ways this server is addressed: its host as clients write it.
@@ -261,7 +313,7 @@ async fn mcp<B: Backend>(State(shared): State<Arc<Shared<B>>>, headers: HeaderMa
             {
                 return reply(protocol::error(&id, HEADER_MISMATCH, &mismatch, None));
             }
-            reply(shared.server.request(&agent.name, &id, &method, &params).await)
+            reply(shared.server.request(&agent, &id, &method, &params).await)
         }
         // None are defined over HTTP in this revision; taken and dropped.
         Incoming::Notification { .. } => StatusCode::ACCEPTED.into_response(),

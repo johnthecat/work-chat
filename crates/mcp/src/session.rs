@@ -1,18 +1,26 @@
 //! The tools over the signed-in account: what the app has synced, and what
-//! the homeserver tells. Only `send_message` posts to a room, while the
-//! user allows it; nothing marks anything read.
+//! the homeserver tells. Only `send_message` posts to a room, where the
+//! user allows it; nothing marks anything read. Rooms the user hid from
+//! agents are left out of everything, as if the user weren't in them.
+//!
+//! Agents' lookups go to the user's homeserver and no further: about rooms
+//! the app knows, people the user shares a room with, or rooms and people
+//! on the user's own server. Otherwise the homeserver would ask any server
+//! an agent names, and the room address or user ID it asks about could
+//! carry whatever the agent read there, even with sending off.
 
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet, VecDeque},
-    sync::Mutex,
+    ops::Deref,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use matrix_sdk::{
     RoomState,
-    ruma::{EventId, OwnedEventId, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomId},
+    ruma::{EventId, OwnedEventId, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomId, UserId},
 };
 use tokio::sync::{mpsc, watch};
 use work_chat_core::{
@@ -25,6 +33,8 @@ use work_chat_core::{
 };
 
 use crate::{
+    oauth::{Agent, Authority},
+    permissions::{HIDDEN, Permissions},
     tools::{Backend, MAX_ATTACHMENT, limit},
     types::*,
 };
@@ -44,27 +54,54 @@ const THUMBNAIL: MediaSize = MediaSize::Thumbnail { width: 800, height: 800 };
 const MAX_SENT_A_MINUTE: usize = 10;
 
 /// The tools over whichever session is signed in (none while signed out).
-/// `open` hands the link to the app, which shows it; `sending` says
-/// whether the user lets agents send messages.
+/// `open` hands the link to the app, which shows it; `authority` keeps
+/// what the user lets agents do.
 pub struct SessionBackend {
     session: watch::Receiver<Option<Session>>,
     open: mpsc::UnboundedSender<Permalink>,
-    sending: watch::Receiver<bool>,
+    authority: Arc<Authority>,
     /// When the messages of the last minute were sent.
     sent: Mutex<VecDeque<Instant>>,
+}
+
+/// The signed-in session as agents may see it: without the rooms the user
+/// hid from them.
+struct View {
+    session: Session,
+    permissions: Permissions,
+}
+
+impl Deref for View {
+    type Target = Session;
+
+    fn deref(&self) -> &Session {
+        &self.session
+    }
+}
+
+impl View {
+    fn shows(&self, room_id: &RoomId) -> bool {
+        !self.permissions.hides(room_id.as_str())
+    }
+
+    fn check(&self, room_id: &RoomId) -> Result<()> {
+        ensure!(self.shows(room_id), HIDDEN);
+        Ok(())
+    }
 }
 
 impl SessionBackend {
     pub fn new(
         session: watch::Receiver<Option<Session>>,
         open: mpsc::UnboundedSender<Permalink>,
-        sending: watch::Receiver<bool>,
+        authority: Arc<Authority>,
     ) -> Self {
-        Self { session, open, sending, sent: Mutex::new(VecDeque::new()) }
+        Self { session, open, authority, sent: Mutex::new(VecDeque::new()) }
     }
 
-    fn session(&self) -> Result<Session> {
-        self.session.borrow().clone().ok_or_else(|| anyhow!("Work Chat is not signed in"))
+    fn session(&self) -> Result<View> {
+        let session = self.session.borrow().clone().ok_or_else(|| anyhow!("Work Chat is not signed in"))?;
+        Ok(View { session, permissions: self.authority.permissions() })
     }
 
     /// Count one more message sent, unless that makes too many this minute.
@@ -84,19 +121,20 @@ impl SessionBackend {
 }
 
 impl Backend for SessionBackend {
-    async fn current_user(&self) -> Result<CurrentUser> {
+    async fn get_current_user(&self, _: NoInput) -> Result<CurrentUserResult> {
         let session = self.session()?;
         let user_id = session.user_id();
         let full_name = session.own_display_name().await?;
         let (display_name, status) = split_name(full_name.as_deref());
-        Ok(CurrentUser {
+        let user = CurrentUser {
             link: user_id.matrix_to_uri().to_string(),
             user_id: user_id.to_string(),
             display_name,
             status,
             homeserver: session.client().homeserver().to_string(),
             device_id: session.client().device_id().map(ToString::to_string),
-        })
+        };
+        Ok(CurrentUserResult { user })
     }
 
     async fn list_rooms(&self, input: ListRoomsInput) -> Result<RoomList> {
@@ -111,7 +149,8 @@ impl Backend for SessionBackend {
             if !matches!(room.state(), RoomState::Joined | RoomState::Invited) {
                 continue;
             }
-            if in_space.as_ref().is_some_and(|rooms| !rooms.contains(room.room_id())) {
+            if !session.shows(room.room_id()) || in_space.as_ref().is_some_and(|rooms| !rooms.contains(room.room_id()))
+            {
                 continue;
             }
             let direct = room.is_direct().await.unwrap_or(false);
@@ -141,13 +180,13 @@ impl Backend for SessionBackend {
         Ok(RoomList { rooms, total, next_offset: (next < total as usize).then_some(next as u32) })
     }
 
-    async fn search_rooms(&self, query: &str, limit: usize) -> Result<Vec<Room>> {
+    async fn search_rooms(&self, input: SearchInput) -> Result<RoomsResult> {
         let session = self.session()?;
-        let needle = query.to_lowercase();
+        let needle = input.query.trim().to_lowercase();
         // Best match first, then the most recently active.
         let mut found = Vec::new();
         for room in session.client().rooms() {
-            if !matches!(room.state(), RoomState::Joined | RoomState::Invited) {
+            if !matches!(room.state(), RoomState::Joined | RoomState::Invited) || !session.shows(room.room_id()) {
                 continue;
             }
             let room_id = room.room_id().to_string();
@@ -161,24 +200,26 @@ impl Backend for SessionBackend {
         }
         found.sort_by_key(|(order, _)| *order);
         let mut rooms = Vec::new();
-        for (_, room) in found.iter().take(limit) {
+        for (_, room) in found.iter().take(limit(input.limit, 10)) {
             rooms.push(summary(room).await);
         }
-        Ok(rooms)
+        Ok(RoomsResult { rooms })
     }
 
-    async fn get_room(&self, link: &str) -> Result<RoomDetails> {
+    async fn get_room(&self, input: RoomInput) -> Result<RoomDetails> {
         let session = self.session()?;
-        let room = member_room(&session, &room_of(link)?.0, true).await?;
+        let room = member_room(&session, &room_of(&input.room)?.0, true).await?;
         let room_id = room.room_id();
         let invited = room.state() == RoomState::Invited;
         let settings = if invited { None } else { session.room_settings(room_id).await.ok() };
-        let (access, access_spaces) = match settings.as_ref().map(|settings| access_of(&settings.access)) {
+        let (access, mut access_spaces) = match settings.as_ref().map(|settings| access_of(&settings.access)) {
             Some((access, spaces)) => (Some(access), spaces),
             None => (None, Vec::new()),
         };
+        access_spaces.retain(|space| !session.permissions.hides(space));
         let mut spaces = Vec::new();
-        for (space_id, name) in settings.as_ref().map(|settings| settings.spaces.clone()).unwrap_or_default() {
+        let in_spaces = settings.as_ref().map(|settings| settings.spaces.clone()).unwrap_or_default();
+        for (space_id, name) in in_spaces.into_iter().filter(|(space_id, _)| session.shows(space_id)) {
             let link = match session.client().get_room(&space_id) {
                 Some(space) => room_link(&space).await,
                 None => space_id.matrix_to_uri().to_string(),
@@ -208,7 +249,7 @@ impl Backend for SessionBackend {
         })
     }
 
-    async fn room_members(&self, input: MembersInput) -> Result<MembersResult> {
+    async fn get_room_members(&self, input: MembersInput) -> Result<MembersResult> {
         let session = self.session()?;
         let room = joined(&session, &input.room).await?;
         let needle = input.query.as_deref().map(str::trim).filter(|q| !q.is_empty()).map(str::to_lowercase);
@@ -242,22 +283,23 @@ impl Backend for SessionBackend {
         Ok(MembersResult { room_id: room.room_id().to_string(), total, members })
     }
 
-    async fn search_users(&self, query: &str, limit: usize) -> Result<Vec<User>> {
+    async fn search_users(&self, input: SearchInput) -> Result<UsersResult> {
         let session = self.session()?;
-        let people = session.search_people(query, limit).await?;
-        Ok(people
+        let people = session.search_people(input.query.trim(), limit(input.limit, 10)).await?;
+        let users = people
             .into_iter()
             .map(|person| {
                 let (display_name, status) = split_name(person.name.as_deref());
                 User {
-                    direct_room_id: session.existing_direct_chat(&person.user_id).map(|room| room.to_string()),
+                    direct_room_id: direct_chat(&session, &person.user_id),
                     link: person.user_id.matrix_to_uri().to_string(),
                     user_id: person.user_id.to_string(),
                     display_name,
                     status,
                 }
             })
-            .collect())
+            .collect();
+        Ok(UsersResult { users })
     }
 
     async fn get_user(&self, input: UserInput) -> Result<UserDetails> {
@@ -267,6 +309,7 @@ impl Backend for SessionBackend {
             Permalink::User(user_id) => user_id,
             Permalink::Room { .. } => bail!("this is a room's link, not a person's"),
         };
+        ask_about_user(&session, &user_id).await?;
         let room = match &input.room {
             Some(link) => Some(joined(&session, link).await?),
             None => None,
@@ -289,7 +332,7 @@ impl Backend for SessionBackend {
             presence,
             verified: details.is_verified,
             ignored: details.is_ignored,
-            direct_room_id: session.existing_direct_chat(&user_id).map(|room| room.to_string()),
+            direct_room_id: direct_chat(&session, &user_id),
             power_level: room.and(details.power_level),
         })
     }
@@ -388,9 +431,9 @@ impl Backend for SessionBackend {
         })
     }
 
-    async fn get_message(&self, link: &str) -> Result<MessageDetails> {
+    async fn get_message(&self, input: MessageInput) -> Result<MessageDetails> {
         let session = self.session()?;
-        let (room, event) = message(&session, link).await?;
+        let (room, event) = message(&session, &input.message).await?;
         let room_id = room.room_id().to_owned();
         let via = room.route().await.unwrap_or_default();
         let (timeline, entry) = load_message(&session, &room_id, &event).await?;
@@ -413,7 +456,7 @@ impl Backend for SessionBackend {
         })
     }
 
-    async fn search_messages(&self, input: SearchMessagesInput) -> Result<Vec<MessageHit>> {
+    async fn search_messages(&self, input: SearchMessagesInput) -> Result<MessageHits> {
         let session = self.session()?;
         let room = match &input.room {
             Some(link) => Some(joined(&session, link).await?),
@@ -423,7 +466,7 @@ impl Backend for SessionBackend {
         let hits = session.search_messages(input.query.trim(), room.as_ref().map(|room| room.room_id()), limit).await?;
         let mut routes: HashMap<OwnedRoomId, Vec<OwnedServerName>> = HashMap::new();
         let mut found = Vec::with_capacity(hits.len());
-        for hit in hits {
+        for hit in hits.into_iter().filter(|hit| session.shows(&hit.room_id)) {
             if !routes.contains_key(&hit.room_id) {
                 let via = match session.client().get_room(&hit.room_id) {
                     Some(room) => room.route().await.unwrap_or_default(),
@@ -443,12 +486,12 @@ impl Backend for SessionBackend {
                 time: time(hit.timestamp),
             });
         }
-        Ok(found)
+        Ok(MessageHits { messages: found })
     }
 
-    async fn pinned_messages(&self, link: &str) -> Result<PinnedMessages> {
+    async fn get_pinned_messages(&self, input: RoomInput) -> Result<PinnedMessages> {
         let session = self.session()?;
-        let room = joined(&session, link).await?;
+        let room = joined(&session, &input.room).await?;
         let room_id = room.room_id();
         let via = room.route().await.unwrap_or_default();
         let mut pins = session.pinned_messages(room_id);
@@ -467,12 +510,12 @@ impl Backend for SessionBackend {
         })
     }
 
-    async fn list_spaces(&self) -> Result<Vec<Space>> {
+    async fn list_spaces(&self, _: NoInput) -> Result<SpacesResult> {
         let session = self.session()?;
         let mut feed = session.spaces();
         let entries = first_value(feed.next(), "the spaces").await?;
         let mut spaces = Vec::with_capacity(entries.len());
-        for entry in entries {
+        for entry in entries.into_iter().filter(|entry| session.shows(&entry.id)) {
             let link = match session.client().get_room(&entry.id) {
                 Some(room) => room_link(&room).await,
                 None => entry.id.matrix_to_uri().to_string(),
@@ -480,38 +523,46 @@ impl Backend for SessionBackend {
             spaces.push(Space {
                 room_id: entry.id.to_string(),
                 name: entry.name,
-                rooms: entry.rooms.len() as u32,
+                rooms: entry.rooms.iter().filter(|room| session.shows(room)).count() as u32,
                 link,
             });
         }
-        Ok(spaces)
+        Ok(SpacesResult { spaces })
     }
 
-    async fn get_space(&self, link: &str) -> Result<SpaceDetails> {
+    async fn get_space(&self, input: RoomInput) -> Result<SpaceDetails> {
         let session = self.session()?;
-        let space_id = room_id_of(&session, link).await?;
+        let space_id = room_id_of(&session, &input.room).await?;
         let directory = session.space_directory(&space_id).await?;
         Ok(SpaceDetails {
             space: card(&session, &directory.space),
-            children: directory.children.iter().map(|child| card(&session, child)).collect(),
+            children: directory
+                .children
+                .iter()
+                .filter(|child| session.shows(&child.id))
+                .map(|child| card(&session, child))
+                .collect(),
         })
     }
 
-    async fn preview_room(&self, link: &str) -> Result<RoomCard> {
+    async fn preview_room(&self, input: RoomInput) -> Result<RoomPreview> {
         let session = self.session()?;
-        let (room, _, via) = room_of(link)?;
-        Ok(card(&session, &session.room_card(&room, via).await?))
+        let room_id = room_id_of(&session, &input.room).await?;
+        let room = session.room_card(&room_id.into(), own_server(&session)).await?;
+        Ok(RoomPreview { room: card(&session, &room) })
     }
 
-    async fn search_public_rooms(&self, query: &str, limit: usize) -> Result<Vec<RoomCard>> {
+    async fn search_public_rooms(&self, input: PublicRoomsInput) -> Result<PublicRooms> {
         let session = self.session()?;
-        let rooms = session.public_rooms(query, limit as u32).await?;
-        Ok(rooms.iter().map(|room| card(&session, room)).collect())
+        let query = input.query.as_deref().unwrap_or_default().trim();
+        let rooms = session.public_rooms(query, limit(input.limit, 20) as u32).await?;
+        let rooms = rooms.iter().filter(|room| session.shows(&room.id)).map(|room| card(&session, room)).collect();
+        Ok(PublicRooms { rooms })
     }
 
-    async fn list_devices(&self) -> Result<Vec<Device>> {
+    async fn list_devices(&self, _: NoInput) -> Result<DevicesResult> {
         let session = self.session()?;
-        Ok(session
+        let devices = session
             .devices()
             .await?
             .into_iter()
@@ -523,7 +574,8 @@ impl Backend for SessionBackend {
                 current: device.is_current,
                 verified: device.is_verified,
             })
-            .collect())
+            .collect();
+        Ok(DevicesResult { devices })
     }
 
     async fn get_attachment(&self, input: AttachmentInput) -> Result<Attachment> {
@@ -543,14 +595,17 @@ impl Backend for SessionBackend {
                 if thumbnail { ", and has no thumbnail" } else { "; ask for the thumbnail" }
             );
         }
-        let (media, bytes) = match (thumbnail, &item.thumbnail) {
-            (true, Some(thumb)) => (thumb, session.fetch_media(thumb, MediaSize::Original).await?),
+        // The size above is the sender's word: the download stops at the
+        // limit whatever it said.
+        let (media, size) = match (thumbnail, &item.thumbnail) {
+            (true, Some(thumb)) => (thumb, MediaSize::Original),
             (true, None) => {
                 ensure!(matches!(kind, MessageKind::Image | MessageKind::Sticker), "this file has no thumbnail");
-                (&item.media, session.fetch_media(&item.media, THUMBNAIL).await?)
+                (&item.media, THUMBNAIL)
             }
-            (false, _) => (&item.media, session.fetch_media(&item.media, MediaSize::Original).await?),
+            (false, _) => (&item.media, MediaSize::Original),
         };
+        let bytes = session.fetch_media_at_most(media, size, MAX_ATTACHMENT).await?;
         let mimetype = match thumbnail {
             true => sniff(&bytes).unwrap_or("image/jpeg").to_owned(),
             false => item
@@ -576,9 +631,21 @@ impl Backend for SessionBackend {
         })
     }
 
-    async fn open(&self, link: &str) -> Result<Opened> {
-        let permalink = parse_link(link)?;
+    async fn open(&self, input: OpenInput) -> Result<Opened> {
         let session = self.session()?;
+        let permalink = match parse_link(&input.link)? {
+            Permalink::User(user_id) => {
+                ask_about_user(&session, &user_id).await?;
+                Permalink::User(user_id)
+            }
+            // The app is to ask about the room only as an agent may.
+            Permalink::Room { room, event, .. } => {
+                let room_id = resolve(&session, &room).await?;
+                session.check(&room_id)?;
+                ask_about(&session, &room_id)?;
+                Permalink::Room { room: room_id.into(), event, via: own_server(&session) }
+            }
+        };
         let opened = match &permalink {
             Permalink::User(user_id) => Opened {
                 opened: OpenedKind::Profile,
@@ -605,12 +672,7 @@ impl Backend for SessionBackend {
         Ok(opened)
     }
 
-    async fn send_message(&self, agent: &str, input: SendMessageInput) -> Result<SentMessage> {
-        ensure!(
-            *self.sending.borrow(),
-            "the user hasn't let agents send messages; they can in Work Chat: Settings > Privacy and security > \
-             AI agents > Let agents send messages"
-        );
+    async fn send_message(&self, agent: &Agent, input: SendMessageInput) -> Result<SentMessage> {
         let session = self.session()?;
         let (room, event, _) = room_of(&input.room)?;
         ensure!(event.is_none(), "`room` is a message's link: give the room, and the message as `reply_to`");
@@ -624,10 +686,11 @@ impl Backend for SessionBackend {
             (Some(message), false) => Placement::ReplyTo(message),
             (Some(message), true) => Placement::Thread(message),
         };
-        // Again, in case the user turned sending off meanwhile.
-        ensure!(*self.sending.borrow(), "the user has stopped letting agents send messages");
+        let direct = room.is_direct().await.unwrap_or(false);
+        // As the user has it now.
+        self.authority.permissions().may_send(room.room_id().as_str(), direct).map_err(anyhow::Error::msg)?;
         self.take_turn()?;
-        let event_id = agent_messages::send(&room, agent, input.text.trim(), placement).await?;
+        let event_id = agent_messages::send(&room, &agent.name, input.text.trim(), placement).await?;
         let via = room.route().await.unwrap_or_default();
         Ok(SentMessage {
             room_id: room.room_id().to_string(),
@@ -648,24 +711,82 @@ fn room_of(link: &str) -> Result<(OwnedRoomOrAliasId, Option<OwnedEventId>, Vec<
     }
 }
 
-/// The room ID a room link names, resolving an address.
-async fn room_id_of(session: &Session, link: &str) -> Result<OwnedRoomId> {
-    resolve(session, &room_of(link)?.0).await
+/// The room ID a room link names, resolving an address, for a room the
+/// homeserver may be asked about (see [`ask_about`]).
+async fn room_id_of(session: &View, link: &str) -> Result<OwnedRoomId> {
+    let room_id = resolve(session, &room_of(link)?.0).await?;
+    session.check(&room_id)?;
+    ask_about(session, &room_id)?;
+    Ok(room_id)
 }
 
+/// The room an ID or address names. An address is looked up among the
+/// rooms the app knows, else asked of the homeserver if it is one of its
+/// own: an address elsewhere would have it ask the server the address
+/// names.
 async fn resolve(session: &Session, room: &OwnedRoomOrAliasId) -> Result<OwnedRoomId> {
-    match OwnedRoomId::try_from(room.clone()) {
-        Ok(id) => Ok(id),
-        Err(alias) => {
-            let alias: OwnedRoomAliasId = alias;
-            Ok(session.client().resolve_room_alias(&alias).await.context("this room address does not exist")?.room_id)
+    let alias: OwnedRoomAliasId = match OwnedRoomId::try_from(room.clone()) {
+        Ok(id) => return Ok(id),
+        Err(alias) => alias,
+    };
+    let known = session
+        .client()
+        .rooms()
+        .into_iter()
+        .find(|room| room.canonical_alias().as_ref() == Some(&alias) || room.alt_aliases().contains(&alias));
+    if let Some(room) = known {
+        return Ok(room.room_id().to_owned());
+    }
+    ensure!(
+        alias.server_name() == session.user_id().server_name(),
+        "{alias} is an address on another server, and no room the user is in has it; for agents, Work Chat asks only \
+         the user's own server. Give the user the link to open themselves"
+    );
+    Ok(session.client().resolve_room_alias(&alias).await.context("this room address does not exist")?.room_id)
+}
+
+/// Whether the homeserver may be asked about room `room_id` for an agent:
+/// one the app knows, or one it can only answer about itself.
+fn ask_about(session: &Session, room_id: &RoomId) -> Result<()> {
+    let known = session.client().get_room(room_id).is_some();
+    let ours = room_id.server_name().is_none_or(|server| server == session.user_id().server_name());
+    ensure!(
+        known || ours,
+        "this room is on another server, and the user is not in it; for agents, Work Chat asks only the user's own \
+         server. Give the user the link to open themselves"
+    );
+    Ok(())
+}
+
+/// Whether the homeserver may be asked about person `user_id` for an
+/// agent: someone on its own server, or someone the user shares a room
+/// with (their server is in it already, and only real members pass).
+async fn ask_about_user(session: &Session, user_id: &UserId) -> Result<()> {
+    if user_id.server_name() == session.user_id().server_name() || session.existing_direct_chat(user_id).is_some() {
+        return Ok(());
+    }
+    for room in session.client().rooms() {
+        if matches!(room.state(), RoomState::Joined | RoomState::Invited)
+            && room.get_member_no_sync(user_id).await.ok().flatten().is_some()
+        {
+            return Ok(());
         }
     }
+    bail!(
+        "{user_id} is on another server and in no room with the user; for agents, Work Chat asks only the user's own \
+         server"
+    )
+}
+
+/// Servers to reach a room through, for an agent: the homeserver alone.
+fn own_server(session: &Session) -> Vec<OwnedServerName> {
+    vec![session.user_id().server_name().to_owned()]
 }
 
 /// A room the user is in, or, with `invited`, also one they're invited to.
-async fn member_room(session: &Session, room: &OwnedRoomOrAliasId, invited: bool) -> Result<matrix_sdk::Room> {
+async fn member_room(session: &View, room: &OwnedRoomOrAliasId, invited: bool) -> Result<matrix_sdk::Room> {
     let room_id = resolve(session, room).await?;
+    session.check(&room_id)?;
     match session.client().get_room(&room_id) {
         Some(room) if room.state() == RoomState::Joined => Ok(room),
         Some(room) if room.state() == RoomState::Invited => match invited {
@@ -677,12 +798,12 @@ async fn member_room(session: &Session, room: &OwnedRoomOrAliasId, invited: bool
 }
 
 /// A room the user is in, from a link.
-async fn joined(session: &Session, link: &str) -> Result<matrix_sdk::Room> {
+async fn joined(session: &View, link: &str) -> Result<matrix_sdk::Room> {
     member_room(session, &room_of(link)?.0, false).await
 }
 
 /// The room and ID of the message a link points at.
-async fn message(session: &Session, link: &str) -> Result<(matrix_sdk::Room, OwnedEventId)> {
+async fn message(session: &View, link: &str) -> Result<(matrix_sdk::Room, OwnedEventId)> {
     match room_of(link)? {
         (room, Some(event), _) => Ok((member_room(session, &room, false).await?, event)),
         _ => bail!("not a message link: expected https://matrix.to/#/!room:server/$event"),
@@ -1051,6 +1172,11 @@ async fn summary(room: &matrix_sdk::Room) -> Room {
     }
 }
 
+/// The direct chat with `user_id`, unless it is hidden from agents.
+fn direct_chat(session: &View, user_id: &UserId) -> Option<String> {
+    session.existing_direct_chat(user_id).filter(|room| session.shows(room)).map(|room| room.to_string())
+}
+
 /// Whom a direct chat is with.
 fn direct_user(room: &matrix_sdk::Room) -> Option<String> {
     room.direct_targets().iter().find_map(|target| target.as_user_id().map(ToString::to_string))
@@ -1076,7 +1202,7 @@ fn event_link(room_id: &RoomId, event_id: &EventId, via: &[OwnedServerName]) -> 
 }
 
 /// The rooms of a space and its sub-spaces.
-async fn space_rooms(session: &Session, link: &str) -> Result<HashSet<OwnedRoomId>> {
+async fn space_rooms(session: &View, link: &str) -> Result<HashSet<OwnedRoomId>> {
     let space_id = room_id_of(session, link).await?;
     let mut feed = session.spaces();
     let spaces = first_value(feed.next(), "the spaces").await?;

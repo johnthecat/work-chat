@@ -11,8 +11,9 @@
 //! - Only SHA-256 hashes of tokens are kept: the list of agents in the OS
 //!   credential store ([`Vault`]), short-lived ones in memory.
 //! - An approval is for the Matrix account signed in when it was given.
-//! - Whether agents may send messages is kept with the list, not in the
-//!   settings file, which an agent with a shell could change.
+//! - Where agents may send, and the rooms hidden from them
+//!   ([`crate::permissions`]), are kept with the list, not in the settings
+//!   file, which an agent with a shell could change.
 
 use std::{
     collections::HashMap,
@@ -28,7 +29,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
 use url::Url;
 
-use crate::cimd;
+use crate::{cimd, permissions::Sending};
 
 /// The one scope: everything the tools do.
 pub const SCOPE: &str = "chats";
@@ -37,6 +38,8 @@ const ACCESS_TTL: Duration = Duration::from_secs(60 * 60);
 const CODE_TTL: Duration = Duration::from_secs(60);
 /// How long the user has to answer the approval dialog.
 const CONSENT_TTL: Duration = Duration::from_secs(5 * 60);
+/// "Last used" is saved when it is this much newer than the saved one.
+const SAVE_USED_EVERY: u64 = 10 * 60;
 /// An agent unused this long has to be approved again.
 const IDLE_LIMIT: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 /// How long a fetched Client ID Metadata Document is trusted.
@@ -156,9 +159,12 @@ struct Saved {
     /// Clients registered dynamically (saved once let in).
     clients: Vec<Client>,
     agents: Vec<Grant>,
-    /// Agents may send messages.
+    /// Where agents may send messages.
     #[serde(default)]
-    sending: bool,
+    sending: Sending,
+    /// Rooms (IDs) agents may not see, read or send to.
+    #[serde(default)]
+    hidden_rooms: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -183,6 +189,9 @@ struct Grant {
     resource: String,
     created_at: u64,
     last_used_at: u64,
+    /// The `last_used_at` saved last.
+    #[serde(skip)]
+    saved_used_at: u64,
     /// Hash of the refresh token.
     refresh: String,
     /// Hash of the one it replaced: seeing it again means it was copied.
@@ -238,6 +247,12 @@ struct State {
 }
 
 impl State {
+    /// Approval dialogs not answered yet.
+    fn waiting(&mut self) -> usize {
+        self.pending.retain(|_, pending| pending.started.elapsed() < CONSENT_TTL + CODE_TTL);
+        self.pending.values().filter(|pending| pending.outcome.is_none()).count()
+    }
+
     /// The grant with this ID, if it is for the account signed in.
     fn grant_mut(&mut self, matches: impl Fn(&Grant) -> bool) -> Option<&mut Grant> {
         let account = self.account.clone()?;
@@ -317,14 +332,40 @@ impl Authority {
         self.save(&mut state).ok();
     }
 
-    /// Whether agents may send messages.
-    pub fn sending(&self) -> bool {
-        self.state.lock().unwrap().saved.sending
+    /// What agents may do beyond reading: where they may send, and which
+    /// rooms they may not touch.
+    pub fn permissions(&self) -> crate::Permissions {
+        let state = self.state.lock().unwrap();
+        crate::Permissions { sending: state.saved.sending, hidden: state.saved.hidden_rooms.iter().cloned().collect() }
     }
 
-    pub fn set_sending(&self, sending: bool) {
+    pub fn set_sending(&self, sending: Sending) {
         let mut state = self.state.lock().unwrap();
         state.saved.sending = sending;
+        self.save(&mut state).ok();
+    }
+
+    /// The rooms (IDs) hidden from agents, in the order they were hidden.
+    pub fn hidden_rooms(&self) -> Vec<String> {
+        self.state.lock().unwrap().saved.hidden_rooms.clone()
+    }
+
+    /// Hide rooms from agents (saved once for them all).
+    pub fn hide_rooms<'a>(&self, room_ids: impl IntoIterator<Item = &'a str>) {
+        let mut state = self.state.lock().unwrap();
+        let rooms = &mut state.saved.hidden_rooms;
+        for room_id in room_ids {
+            if !rooms.iter().any(|room| room == room_id) {
+                rooms.push(room_id.to_owned());
+            }
+        }
+        self.save(&mut state).ok();
+    }
+
+    /// Show a hidden room to agents again.
+    pub fn show_room(&self, room_id: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.saved.hidden_rooms.retain(|room| room != room_id);
         self.save(&mut state).ok();
     }
 
@@ -345,9 +386,13 @@ impl Authority {
         if !resources.contains(&grant.resource) {
             return None;
         }
-        // Saved at the next refresh, within the hour.
         grant.last_used_at = unix_now();
-        Some(Agent::from(&*grant))
+        let due = grant.last_used_at >= grant.saved_used_at + SAVE_USED_EVERY;
+        let agent = Agent::from(&*grant);
+        if due {
+            self.save(&mut state).ok();
+        }
+        Some(agent)
     }
 
     /// Dynamic client registration (RFC 7591): the metadata as registered.
@@ -416,7 +461,7 @@ impl Authority {
     ) -> Result<String, AuthorizeError> {
         let busy = || AuthorizeError::Page("Another agent is waiting for approval in Work Chat.".into());
         // Before anything is fetched for it.
-        if self.waiting() >= MAX_PENDING {
+        if self.state.lock().unwrap().waiting() >= MAX_PENDING {
             return Err(busy());
         }
         let approval = self.check_client(params).await?;
@@ -451,10 +496,10 @@ impl Authority {
 
         let id = random_token();
         {
-            if self.waiting() >= MAX_PENDING {
+            let mut state = self.state.lock().unwrap();
+            if state.waiting() >= MAX_PENDING {
                 return Err(back("temporarily_unavailable", "another agent is waiting for approval"));
             }
-            let mut state = self.state.lock().unwrap();
             state.pending.insert(
                 id.clone(),
                 Pending {
@@ -504,13 +549,6 @@ impl Authority {
             }
         });
         Ok(id)
-    }
-
-    /// Approval dialogs not answered yet.
-    fn waiting(&self) -> usize {
-        let mut state = self.state.lock().unwrap();
-        state.pending.retain(|_, pending| pending.started.elapsed() < CONSENT_TTL + CODE_TTL);
-        state.pending.values().filter(|pending| pending.outcome.is_none()).count()
     }
 
     /// Whether the user has answered request `id`; `None` for no such
@@ -570,6 +608,7 @@ impl Authority {
                     resource: code.resource,
                     created_at: now,
                     last_used_at: now,
+                    saved_used_at: 0,
                     refresh: hash(&refresh),
                     previous_refresh: None,
                 };
@@ -705,8 +744,11 @@ impl Authority {
     }
 
     /// Save the list: the clients agents were let in by, the agents, and
-    /// whether they may send.
+    /// what they may do.
     fn save(&self, state: &mut State) -> Result<(), String> {
+        for grant in &mut state.saved.agents {
+            grant.saved_used_at = grant.last_used_at;
+        }
         let saved = &state.saved;
         let kept = Saved {
             clients: saved
@@ -717,6 +759,7 @@ impl Authority {
                 .collect(),
             agents: saved.agents.clone(),
             sending: saved.sending,
+            hidden_rooms: saved.hidden_rooms.clone(),
         };
         let saved = serde_json::to_vec(&kept)
             .map_err(anyhow::Error::from)

@@ -225,12 +225,20 @@ AI agents, such as Claude Code, can use Work Chat through the
 2026-07-28). They can read everything you can in Work Chat: your rooms,
 messages, threads and files, people, spaces and sessions. They can also
 open a room, a message or a profile in the app. They can't join rooms or
-mark anything as read. They can send messages only if you also turn on
-**Let agents send messages**: each one is a notice (it notifies no one)
-that starts with the agent's name, so every Matrix client shows who wrote
-it, and Work Chat shows the name as a chip. Agents together may send 10 a
-minute. That switch is kept in the OS keychain, so an agent can't turn it
-on by editing the settings file.
+mark anything as read. They send messages only where you allow: all
+chats, personal chats only, group chats only, or nowhere (the default).
+Each one is a notice (it notifies no one) that starts with the agent's
+name, so every Matrix client shows who wrote it, and Work Chat shows the
+name as a chip. Agents together may send 10 a minute.
+
+Rooms you hide from agents are out of their reach: they can't see them,
+read them or send to them. Both settings are kept in the OS keychain, so
+an agent can't change them by editing the settings file.
+
+Agents' lookups go only to your homeserver: rooms and people on other
+servers are found only when you share a room with them. So an agent can't
+pass what it read to a server of its choosing in a room address or user ID
+it asks about.
 
 What an agent reads can leave your computer: an agent sends what it reads
 to the AI service behind it. Approve only agents your organization allows.
@@ -265,7 +273,10 @@ Work Chat is the authorization server:
   old one comes back (it was copied), the agent is let go.
 - Settings lists the agents you let in. **Forget** ends an agent's access
   at once. An agent unused for 90 days has to ask again.
-- The list is kept in the OS keychain, as hashes of the tokens only.
+- The list is kept in the OS keychain, as hashes of the tokens only. On
+  Windows and Linux, other programs running as you can read and change
+  the keychain, the Matrix session in it included; on macOS the items are
+  Work Chat's own.
 - Every request an agent sends is written to its own log, which **Log**
   next to the agent in Settings opens. Each line has the time, the method
   and the parameters (such as the tool and its arguments). What the app
@@ -275,7 +286,8 @@ Work Chat is the authorization server:
 - The server answers only requests addressed to `127.0.0.1` or
   `localhost` that don't come from another website, so a web page can't
   reach it, even through DNS rebinding. A website can't open the approval
-  dialog either.
+  dialog either. It keeps few connections, and each only briefly, so no
+  program can take them all.
 
 Rooms, people and messages are identified by the same Matrix links people
 share (`https://matrix.to/#/…` or `matrix:` URIs). Search results include

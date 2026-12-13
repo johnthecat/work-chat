@@ -90,6 +90,69 @@ impl Session {
         self.client().media().get_media_content(&request, true).await.context("downloading media")
     }
 
+    /// Like [`Self::fetch_media`], but the download stops once it is over
+    /// `max` bytes, whatever size its sender gave; not cached. For files
+    /// someone else picks, such as an AI agent.
+    pub async fn fetch_media_at_most(&self, media: &Media, size: MediaSize, max: usize) -> Result<Vec<u8>> {
+        let client = self.client();
+        let uri = match &media.source {
+            MediaSource::Plain(uri) => uri,
+            MediaSource::Encrypted(file) => &file.url,
+        };
+        let (server, id) = uri.parts().context("not a valid media address")?;
+        let thumbnail = match (size, &media.source) {
+            (MediaSize::Thumbnail { width, height }, MediaSource::Plain(_)) => Some((width, height, "scale")),
+            (MediaSize::Square(side), MediaSource::Plain(_)) => Some((side, side, "crop")),
+            _ => None,
+        };
+        let mut url = client.homeserver();
+        url.path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("the homeserver's address can't have a path"))?
+            .pop_if_empty()
+            .extend(["_matrix", "client", "v1", "media"])
+            .push(if thumbnail.is_some() { "thumbnail" } else { "download" })
+            .extend([server.as_str(), id]);
+        if let Some((width, height, method)) = thumbnail {
+            url.query_pairs_mut()
+                .append_pair("width", &width.to_string())
+                .append_pair("height", &height.to_string())
+                .append_pair("method", method);
+        }
+        let mut response = None;
+        for retry in [false, true] {
+            let token = client.access_token().context("not signed in")?;
+            let reply = client.http_client().raw().get(url.clone()).bearer_auth(token).send().await;
+            let reply = reply.context("downloading media")?;
+            if reply.status() == reqwest::StatusCode::UNAUTHORIZED && !retry {
+                // The token may have just expired: once more with a new one.
+                client.refresh_access_token().await.ok();
+                continue;
+            }
+            response = Some(reply.error_for_status().context("downloading media")?);
+            break;
+        }
+        let mut response = response.context("downloading media")?;
+        let too_big = || anyhow::anyhow!("the file is over {max} bytes");
+        if response.content_length().is_some_and(|length| length > max as u64) {
+            return Err(too_big());
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.context("downloading media")? {
+            if bytes.len() + chunk.len() > max {
+                return Err(too_big());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let MediaSource::Encrypted(file) = &media.source else { return Ok(bytes) };
+        let mut decrypted = Vec::with_capacity(bytes.len());
+        let mut encrypted = std::io::Cursor::new(bytes);
+        let mut reader =
+            matrix_sdk_base::crypto::AttachmentDecryptor::new(&mut encrypted, file.as_ref().clone().into())
+                .context("decrypting media")?;
+        std::io::Read::read_to_end(&mut reader, &mut decrypted).context("decrypting media")?;
+        Ok(decrypted)
+    }
+
     /// Decrypt a file into the private "opened files" folder, for the video
     /// player or another app that needs a path. The folder is wiped at
     /// start, sign-out and exit.

@@ -12,35 +12,37 @@ use schemars::JsonSchema;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
-use crate::types::*;
+use crate::{oauth::Agent, types::*};
 
 /// What the tools read and do; the app's is [`crate::SessionBackend`].
-/// Inputs arrive checked ([`Check`]).
+/// Each method is the tool of its name: it takes the tool's input, checked
+/// ([`Check`]), and returns its result.
 pub trait Backend: Send + Sync + 'static {
-    fn current_user(&self) -> impl Future<Output = Result<CurrentUser>> + Send;
+    fn get_current_user(&self, input: NoInput) -> impl Future<Output = Result<CurrentUserResult>> + Send;
     fn list_rooms(&self, input: ListRoomsInput) -> impl Future<Output = Result<RoomList>> + Send;
-    fn search_rooms(&self, query: &str, limit: usize) -> impl Future<Output = Result<Vec<Room>>> + Send;
-    fn get_room(&self, room: &str) -> impl Future<Output = Result<RoomDetails>> + Send;
-    fn room_members(&self, input: MembersInput) -> impl Future<Output = Result<MembersResult>> + Send;
-    fn search_users(&self, query: &str, limit: usize) -> impl Future<Output = Result<Vec<User>>> + Send;
+    fn search_rooms(&self, input: SearchInput) -> impl Future<Output = Result<RoomsResult>> + Send;
+    fn get_room(&self, input: RoomInput) -> impl Future<Output = Result<RoomDetails>> + Send;
+    fn get_room_members(&self, input: MembersInput) -> impl Future<Output = Result<MembersResult>> + Send;
+    fn search_users(&self, input: SearchInput) -> impl Future<Output = Result<UsersResult>> + Send;
     fn get_user(&self, input: UserInput) -> impl Future<Output = Result<UserDetails>> + Send;
     fn read_messages(&self, input: ReadMessagesInput) -> impl Future<Output = Result<MessagePage>> + Send;
     fn read_thread(&self, input: ReadThreadInput) -> impl Future<Output = Result<MessagePage>> + Send;
     fn list_threads(&self, input: ListThreadsInput) -> impl Future<Output = Result<ThreadList>> + Send;
-    fn get_message(&self, message: &str) -> impl Future<Output = Result<MessageDetails>> + Send;
-    fn search_messages(&self, input: SearchMessagesInput) -> impl Future<Output = Result<Vec<MessageHit>>> + Send;
-    fn pinned_messages(&self, room: &str) -> impl Future<Output = Result<PinnedMessages>> + Send;
-    fn list_spaces(&self) -> impl Future<Output = Result<Vec<Space>>> + Send;
-    fn get_space(&self, space: &str) -> impl Future<Output = Result<SpaceDetails>> + Send;
-    fn preview_room(&self, room: &str) -> impl Future<Output = Result<RoomCard>> + Send;
-    fn search_public_rooms(&self, query: &str, limit: usize) -> impl Future<Output = Result<Vec<RoomCard>>> + Send;
-    fn list_devices(&self) -> impl Future<Output = Result<Vec<Device>>> + Send;
+    fn get_message(&self, input: MessageInput) -> impl Future<Output = Result<MessageDetails>> + Send;
+    fn search_messages(&self, input: SearchMessagesInput) -> impl Future<Output = Result<MessageHits>> + Send;
+    fn get_pinned_messages(&self, input: RoomInput) -> impl Future<Output = Result<PinnedMessages>> + Send;
+    fn list_spaces(&self, input: NoInput) -> impl Future<Output = Result<SpacesResult>> + Send;
+    fn get_space(&self, input: RoomInput) -> impl Future<Output = Result<SpaceDetails>> + Send;
+    fn preview_room(&self, input: RoomInput) -> impl Future<Output = Result<RoomPreview>> + Send;
+    fn search_public_rooms(&self, input: PublicRoomsInput) -> impl Future<Output = Result<PublicRooms>> + Send;
+    fn list_devices(&self, input: NoInput) -> impl Future<Output = Result<DevicesResult>> + Send;
+    /// The file, with what is said about it; see [`attachment`].
     fn get_attachment(&self, input: AttachmentInput) -> impl Future<Output = Result<Attachment>> + Send;
-    /// Show what `link` points at in the app, and bring the app forward.
-    fn open(&self, link: &str) -> impl Future<Output = Result<Opened>> + Send;
-    /// Send a message for `agent` (the name the user approved it under),
-    /// labelled with that name.
-    fn send_message(&self, agent: &str, input: SendMessageInput) -> impl Future<Output = Result<SentMessage>> + Send;
+    /// Show what the link points at in the app, and bring the app forward.
+    fn open(&self, input: OpenInput) -> impl Future<Output = Result<Opened>> + Send;
+    /// Send a message for `agent`, labelled with the name the user let it
+    /// in under, where the user lets agents send ([`crate::Permissions`]).
+    fn send_message(&self, agent: &Agent, input: SendMessageInput) -> impl Future<Output = Result<SentMessage>> + Send;
 }
 
 /// Guidance for the model, sent with `server/discover`.
@@ -50,7 +52,10 @@ see. Rooms, people and messages are identified by Matrix links (https://matrix.t
 share in chats: every result includes one for each item, and the tools take such links back (or a matrix: URI, or \
 a bare ID). Start with list_rooms or search_rooms to find a room, then read_messages; follow `older` to page back. \
 send_message posts a message, labelled with your name, when the user has allowed agents to send in Work Chat's \
-settings; send only what the user asked for. Nothing here joins rooms or marks anything as read.";
+settings, to the chats they allow (all, direct chats only or group chats only). Send only what the user asked for. \
+Lookups go only to the user's homeserver: rooms and people on other servers are found only when the user shares a \
+room with them. Rooms the user hid from agents can't be seen at all. Nothing here joins rooms or marks anything as \
+read.";
 
 /// Most bytes `get_attachment` returns.
 pub const MAX_ATTACHMENT: usize = 10 * 1024 * 1024;
@@ -277,7 +282,8 @@ fn build_definitions() -> Vec<Value> {
             "get_user",
             "Person",
             "A person's profile: name, status, photo, presence, whether the user verified or ignores them, \
-             their direct chat, and their power level in a room when one is given.",
+             their direct chat, and their power level in a room when one is given. Someone on another server \
+             only if they share a room with the user.",
             ReadOpenWorld,
         ),
         tool::<ReadMessagesInput, MessagePage>(
@@ -332,14 +338,14 @@ fn build_definitions() -> Vec<Value> {
             "get_space",
             "Space",
             "A space and every room and sub-space under it that its server describes, including rooms the user \
-             is not in.",
+             is not in. The space must be one the user is in or one on the user's own server.",
             ReadOpenWorld,
         ),
         tool::<RoomInput, RoomPreview>(
             "preview_room",
             "Preview room",
-            "What a room's server tells about it, for any room link, including rooms the user is not in \
-             (private rooms usually reveal little).",
+            "What the user's homeserver tells about a room, including rooms the user is not in (private rooms \
+             usually reveal little). Rooms on other servers only if the user is in them, was invited or left.",
             ReadOpenWorld,
         ),
         tool::<PublicRoomsInput, PublicRooms>(
@@ -368,7 +374,8 @@ fn build_definitions() -> Vec<Value> {
             "Show a room, a message or a person's profile in Work Chat and bring the app forward. Takes a Matrix \
              link: https://matrix.to/#/!room:server, /#/#alias:server, /#/!room:server/$event (a message) or \
              /#/@user:server, or the same as a matrix: URI. A room the user is not in shows a preview with a way \
-             to join; nothing is joined or sent.",
+             to join; nothing is joined or sent. Rooms and people on other servers are found as get_user and \
+             preview_room find them.",
             Show,
         ),
         tool::<SendMessageInput, SentMessage>(
@@ -377,8 +384,8 @@ fn build_definitions() -> Vec<Value> {
             "Post a message (Markdown) to a room the user is in, as the user, labelled as written by you: it \
              starts with your name, and goes out as a notice, which clients show apart and which notifies no \
              one. Optionally a reply to a message, or into its thread. Works only while the user allows agents \
-             to send messages in Work Chat's settings, and at most 10 a minute. Send only what the user asked \
-             for, to the room they meant.",
+             to send messages in Work Chat's settings, to the chats they allow (all, direct chats only or group \
+             chats only), and at most 10 a minute. Send only what the user asked for, to the room they meant.",
             Send,
         ),
     ]
@@ -391,71 +398,38 @@ pub struct Output {
     pub file: Option<Value>,
 }
 
-/// Run tool `name`: `None` when there is no such tool, else its result, or
-/// why it failed (for the model to read and correct).
-/// `agent` is the name of the agent calling.
+/// Run tool `name` for `agent`: `None` when there is no such tool, else
+/// its result, or why it failed (for the model to read and correct).
 pub async fn call<B: Backend>(
     backend: &B,
-    agent: &str,
+    agent: &Agent,
     name: &str,
     arguments: &Map<String, Value>,
 ) -> Option<Result<Output>> {
     let b = backend;
+    let a = arguments;
     let result = match name {
-        "get_current_user" => {
-            run(arguments, |_: NoInput| async { Ok(CurrentUserResult { user: b.current_user().await? }) }).await
-        }
-        "list_rooms" => run(arguments, |input| b.list_rooms(input)).await,
-        "search_rooms" => {
-            run(arguments, |input: SearchInput| async move {
-                Ok(RoomsResult { rooms: b.search_rooms(input.query.trim(), limit(input.limit, 10)).await? })
-            })
-            .await
-        }
-        "get_room" => run(arguments, |input: RoomInput| async move { b.get_room(input.room.trim()).await }).await,
-        "get_room_members" => run(arguments, |input| b.room_members(input)).await,
-        "search_users" => {
-            run(arguments, |input: SearchInput| async move {
-                Ok(UsersResult { users: b.search_users(input.query.trim(), limit(input.limit, 10)).await? })
-            })
-            .await
-        }
-        "get_user" => run(arguments, |input| b.get_user(input)).await,
-        "read_messages" => run(arguments, |input| b.read_messages(input)).await,
-        "read_thread" => run(arguments, |input| b.read_thread(input)).await,
-        "list_threads" => run(arguments, |input| b.list_threads(input)).await,
-        "get_message" => {
-            run(arguments, |input: MessageInput| async move { b.get_message(input.message.trim()).await }).await
-        }
-        "search_messages" => {
-            run(arguments, |input| async { Ok(MessageHits { messages: b.search_messages(input).await? }) }).await
-        }
-        "get_pinned_messages" => {
-            run(arguments, |input: RoomInput| async move { b.pinned_messages(input.room.trim()).await }).await
-        }
-        "list_spaces" => {
-            run(arguments, |_: NoInput| async { Ok(SpacesResult { spaces: b.list_spaces().await? }) }).await
-        }
-        "get_space" => run(arguments, |input: RoomInput| async move { b.get_space(input.room.trim()).await }).await,
-        "preview_room" => {
-            run(arguments, |input: RoomInput| async move {
-                Ok(RoomPreview { room: b.preview_room(input.room.trim()).await? })
-            })
-            .await
-        }
-        "search_public_rooms" => {
-            run(arguments, |input: PublicRoomsInput| async move {
-                let query = input.query.as_deref().unwrap_or_default().trim().to_owned();
-                Ok(PublicRooms { rooms: b.search_public_rooms(&query, limit(input.limit, 20)).await? })
-            })
-            .await
-        }
-        "list_devices" => {
-            run(arguments, |_: NoInput| async { Ok(DevicesResult { devices: b.list_devices().await? }) }).await
-        }
-        "get_attachment" => return Some(attachment(b, arguments).await),
-        "open" => run(arguments, |input: OpenInput| async move { b.open(input.link.trim()).await }).await,
-        "send_message" => run(arguments, |input| b.send_message(agent, input)).await,
+        "get_current_user" => run(a, |input| b.get_current_user(input)).await,
+        "list_rooms" => run(a, |input| b.list_rooms(input)).await,
+        "search_rooms" => run(a, |input| b.search_rooms(input)).await,
+        "get_room" => run(a, |input| b.get_room(input)).await,
+        "get_room_members" => run(a, |input| b.get_room_members(input)).await,
+        "search_users" => run(a, |input| b.search_users(input)).await,
+        "get_user" => run(a, |input| b.get_user(input)).await,
+        "read_messages" => run(a, |input| b.read_messages(input)).await,
+        "read_thread" => run(a, |input| b.read_thread(input)).await,
+        "list_threads" => run(a, |input| b.list_threads(input)).await,
+        "get_message" => run(a, |input| b.get_message(input)).await,
+        "search_messages" => run(a, |input| b.search_messages(input)).await,
+        "get_pinned_messages" => run(a, |input| b.get_pinned_messages(input)).await,
+        "list_spaces" => run(a, |input| b.list_spaces(input)).await,
+        "get_space" => run(a, |input| b.get_space(input)).await,
+        "preview_room" => run(a, |input| b.preview_room(input)).await,
+        "search_public_rooms" => run(a, |input| b.search_public_rooms(input)).await,
+        "list_devices" => run(a, |input| b.list_devices(input)).await,
+        "get_attachment" => return Some(attachment(b, a).await),
+        "open" => run(a, |input| b.open(input)).await,
+        "send_message" => run(a, |input| b.send_message(agent, input)).await,
         _ => return None,
     };
     Some(result.map(|structured| Output { structured, file: None }))

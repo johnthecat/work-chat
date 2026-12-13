@@ -3,9 +3,11 @@
 The MCP server of Work Chat. It lets AI agents, such as Claude Code, read
 everything the user can read in Work Chat: rooms, messages, threads, files,
 people, spaces and sessions. They can also open a room, message or person
-in the app, and, while the user allows it in a second setting, send
-messages as the user, labelled as written by the agent. Nothing joins a
-room or marks anything as read.
+in the app, and send messages as the user, labelled as written by the
+agent, where the user allows it (all chats, personal or group chats only,
+or nowhere). Rooms the user hides from agents are out of reach entirely.
+Nothing joins a room or marks anything as read, and lookups go to the
+user's homeserver only.
 
 - Protocol: [MCP](https://modelcontextprotocol.io) revision **2026-07-28**
   only. That revision is stateless: there's no `initialize` handshake and
@@ -84,6 +86,9 @@ The server:
 - Answers a request whose `Origin` is another website with `403`.
 - Takes bodies of up to 1 MiB.
 - Takes one JSON-RPC message per request. Batches (arrays) are refused.
+- Keeps at most 32 connections open, closing more as they come. A client
+  has 10 seconds to send a request's headers, and a request (body and
+  answer) has 60 seconds. A connection stays open at most 10 minutes.
 
 Cancellation follows the spec: closing the connection cancels the request.
 A tool call that runs over 30 seconds fails with an `isError` result.
@@ -263,6 +268,21 @@ Only `send_message` posts to a room. No tool joins a room or marks
 anything as read. Reading messages loads history from the homeserver as needed, at most
 10 pages of 50 events per call.
 
+Rooms the user hid from agents (**Settings → Privacy and security → AI
+agents → Rooms hidden from agents**) are left out of every tool, as if
+the user weren't in them: lists, searches and spaces skip them, and a
+tool given one fails with `the user has hidden this room from AI agents`.
+
+Lookups go to the user's homeserver and no further. A room is found when
+the app knows it (the user is in it, was invited, or left it) or it is on
+the user's own server; a room address, when a room the app knows has it
+or it is on the user's own server; a person, when they are on the user's
+own server or share a room with the user. Anything else fails, saying
+so, and servers a link names to reach a room through (`via`) are
+ignored. Otherwise the homeserver would ask whatever server an agent
+named, and the address or user ID it asked about could carry what the
+agent had read, even with sending off.
+
 ### `get_current_user`
 
 The signed-in user.
@@ -373,7 +393,8 @@ Result: `{ "users": [User] }`.
 
 ### `get_user`
 
-A person's profile.
+A person's profile. Someone on another server only if they share a room
+with the user (see [lookups](#tools)).
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
@@ -527,7 +548,8 @@ the rooms in the space and its sub-spaces.
 ### `get_space`
 
 A space and every room and sub-space under it that its server describes,
-depth first, including rooms the user isn't in.
+depth first, including rooms the user isn't in. The space must be one the
+app knows or one on the user's own server (see [lookups](#tools)).
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
@@ -537,8 +559,9 @@ Result: `{ space: RoomCard, children: [RoomCard] }`.
 
 ### `preview_room`
 
-What a room's server tells about it, for any room. Private rooms usually
-reveal little.
+What the user's homeserver tells about a room, including rooms the user
+isn't in: one the app knows or one on the user's own server (see
+[lookups](#tools)). Private rooms usually reveal little.
 
 | Argument | Type | Meaning |
 | --- | --- | --- |
@@ -585,8 +608,10 @@ voice message, file or sticker.
 | `message` | string | required | The message's link |
 | `thumbnail` | boolean | false | The thumbnail instead of the file (images and videos) |
 
-At most 10 MiB is returned. A larger file fails before it is downloaded,
-and asking for the thumbnail is the way to see a large image.
+At most 10 MiB is returned. A file whose message says it is larger fails
+before it is downloaded, and asking for the thumbnail is the way to see a
+large image. That size is the sender's word, so the download also stops
+once it passes 10 MiB.
 
 The result's `content` has two blocks: the JSON of `AttachmentInfo`, then
 the file:
@@ -619,7 +644,9 @@ by itself.
 - A room the user is in opens.
 - A message opens its room, scrolled to it.
 - A room the user isn't in shows a preview with a way to join. Nothing is
-  joined or sent.
+  joined or sent. Rooms and people are found as the other tools find them
+  (see [lookups](#tools)), and the app is asked to reach the room through
+  the user's homeserver only.
 
 Opening a room is like the user opening it, so read receipts may follow as
 usual.
@@ -642,12 +669,23 @@ Result: `{ opened, room_id, event_id, user_id }`. `opened` is `room`,
 
 ### `send_message`
 
-Posts a message to a room the user is in, as the user. It works only while
-**Settings → Privacy and security → AI agents → Let agents send messages**
-is on (off by default); otherwise it fails and says where to turn it on.
-That switch is kept in the OS keychain with the list of agents, not in the
-settings file, which an agent with a shell could change. Agents together
-may send 10 messages a minute.
+Posts a message to a room the user is in, as the user, where **Settings →
+Privacy and security → AI agents → Agents may send messages to** allows:
+
+| Choice | Agents may send to |
+| --- | --- |
+| All chats | Any room |
+| Personal chats only | Direct chats |
+| Group chats only | Rooms that aren't direct chats |
+| Nowhere (the default) | Nothing |
+
+Elsewhere, and in a room hidden from agents, it fails and says why and
+where to change it. Agents together may send 10 messages a minute.
+
+The choice and the hidden rooms are kept in the OS keychain with the list
+of agents, not in the settings file, which an agent with a shell could
+change. The switch of earlier versions reads as **All chats** when it was
+on.
 
 | Argument | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1006,6 +1044,8 @@ These errors are sent back to the `redirect_uri`:
 
 - A code lasts 60 seconds and works once. A failed exchange also uses it up.
 - Access tokens last an hour.
+- An agent's "last used" time is saved when it is 10 minutes newer than
+  the saved one.
 - Every refresh returns a new refresh token, and the old one stops
   working. If an old one is used again, someone copied it, so the agent
   loses all access and has to be approved again.
@@ -1027,10 +1067,15 @@ always answers `200`.
 
 ### Storage
 
-- The list of agents, the clients they registered and whether they may
-  send is kept in the OS keychain (account `ai-agents`), through the
-  [`Vault`] trait. Windows keeps at most 2560 bytes in a credential, so
-  there a longer list is split across `ai-agents-1`, `ai-agents-2`….
+- The list of agents, the clients they registered, whether agents may
+  send and the rooms each may send to are kept in the OS keychain
+  (account `ai-agents`), through the [`Vault`] trait. Windows keeps at
+  most 2560 bytes in a credential, so there a longer list is split across
+  `ai-agents-1`, `ai-agents-2`….
+- Only on macOS is that item the app's own. On Windows and Linux any
+  program running as the user can read and change it, as it can the
+  Matrix session the app keeps in the same store. Nothing in the app can
+  stop that; a program that can do it can already read the user's chats.
 - Only SHA-256 hashes of tokens are stored.
 - Access tokens and codes are kept only in memory, so they don't survive a
   restart. Agents refresh.
@@ -1070,17 +1115,16 @@ The app wires it up in `crates/app/src/mcp.rs`. In short:
 use std::sync::Arc;
 use work_chat_mcp::{AuditLog, Authority, Server, SessionBackend, http};
 
-// The tools, over the signed-in session; `open` sends links to the UI,
-// and `sending_rx` (a watch of bool, from `Authority::sending`) says
-// whether agents may send.
-let server = Arc::new(Server::new(SessionBackend::new(session_rx, open_tx, sending_rx)));
-
-// Agents, kept in a `Vault`; approvals arrive on `consent_rx` as
-// `ConsentRequest`s, answered on their `reply` channel.
+// Agents, kept in a `Vault`, with what they may do; approvals arrive on
+// `consent_rx` as `ConsentRequest`s, answered on their `reply` channel.
 let (consent_tx, consent_rx) = tokio::sync::mpsc::unbounded_channel();
 let authority = Authority::new(Box::new(my_vault), consent_tx);
 // The Matrix account approvals are for; `None` while signed out.
 authority.set_account(Some(user_id.to_string()));
+
+// The tools, over the signed-in session; `open` sends links to the UI.
+let backend = SessionBackend::new(session_rx, open_tx, authority.clone());
+let server = Arc::new(Server::new(backend));
 
 let log = Some(Arc::new(AuditLog::new(logs_dir)));
 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1089,10 +1133,11 @@ http::serve(listener, server, authority.clone(), log).await?;
 
 | Item | Role |
 | --- | --- |
-| [`Backend`] | What the tools read and do. [`SessionBackend`] is the app's; tests use a fake |
+| [`Backend`] | What the tools read and do: a method per tool, taking its input and returning its result. [`SessionBackend`] is the app's; tests use a fake |
 | [`Server`] | Answers one JSON-RPC request (`Server::request`) |
 | [`http::serve`] | The axum server: `/mcp` and the OAuth endpoints |
-| [`Authority`] | The authorization server: clients, approvals, tokens. `agents()`, `forget()`, `sending()`, `save_error()` and `changes()` back Settings |
+| [`Authority`] | The authorization server: clients, approvals, tokens, and what agents may do. `agents()`, `forget()`, `permissions()`, `set_sending()`, `hidden_rooms()`, `hide_rooms()`, `show_room()`, `save_error()` and `changes()` back Settings |
+| [`Permissions`] | Where agents may send ([`Sending`]) and the rooms hidden from them |
 | [`Vault`] | Where the list of agents is kept (the app uses the keychain) |
 | [`ConsentRequest`] | One approval to ask the user about. Dropping its `reply` means no |
 | [`AuditLog`] | The per-agent request logs |
@@ -1105,12 +1150,13 @@ Modules:
 | `server.rs` | `server/discover`, `tools/list`, `tools/call` |
 | `tools.rs` | Tool definitions and schemas, argument checks |
 | `types.rs` | The tools' inputs and results, which the schemas come from |
-| `session.rs` | The tools over a Work Chat session |
-| `http.rs` | Streamable HTTP, header checks, Host and Origin checks, OAuth routes |
+| `session.rs` | The tools over a Work Chat session: what they may look up, hidden rooms left out |
+| `http.rs` | Streamable HTTP, connection limits, header checks, Host and Origin checks, OAuth routes |
 | `oauth.rs` | The authorization server |
 | `cimd.rs` | Fetching Client ID Metadata Documents safely |
 | `audit.rs` | Request logs |
-| `tests.rs` | Whole exchanges over HTTP: sign-in, tools, errors, tokens, logs |
+| `permissions.rs` | Where agents may send, and the rooms hidden from them |
+| `tests.rs` | Whole exchanges over HTTP: sign-in, tools, errors, tokens, sending, connections, logs |
 
 Run the tests with `cargo test -p work-chat-mcp`.
 
@@ -1122,4 +1168,6 @@ Run the tests with `cargo test -p work-chat-mcp`.
 [`Authority::forget`]: src/oauth.rs
 [`Vault`]: src/oauth.rs
 [`ConsentRequest`]: src/oauth.rs
+[`Permissions`]: src/permissions.rs
+[`Sending`]: src/permissions.rs
 [`AuditLog`]: src/audit.rs
