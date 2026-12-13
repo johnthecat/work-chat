@@ -199,7 +199,7 @@ impl Session {
         Ok(people)
     }
 
-    /// Who is typing in the room (display names), as it changes.
+    /// Who is typing in the room, as it changes ([`typing_names`]).
     pub fn typing(&self, room_id: &RoomId) -> Feed<Vec<String>> {
         let room = self.client().get_room(room_id);
         let own = self.user_id();
@@ -207,15 +207,7 @@ impl Session {
             let Some(room) = room else { return };
             let (_guard, mut receiver) = room.subscribe_to_typing_notifications();
             while let Ok(user_ids) = receiver.recv().await {
-                let mut names = Vec::new();
-                for user_id in user_ids.into_iter().filter(|id| *id != own) {
-                    let name = match room.get_member_no_sync(&user_id).await {
-                        Ok(Some(member)) => member.display_name().map(ToOwned::to_owned),
-                        _ => None,
-                    };
-                    names.push(name.unwrap_or_else(|| user_id.localpart().to_owned()));
-                }
-                if sender.send(names).is_err() {
+                if sender.send(typing_names(&room, user_ids, &own).await).is_err() {
                     break;
                 }
             }
@@ -301,6 +293,21 @@ async fn find_direct_chat(client: &Client, started: &StartedChats, user_id: &Use
     None
 }
 
+/// The names of the people typing, `own` left out. Each is named so
+/// nobody can pass as someone else: with their user ID when another member
+/// shares the name, and by user ID alone when they have no name.
+async fn typing_names(room: &matrix_sdk::Room, user_ids: Vec<OwnedUserId>, own: &UserId) -> Vec<String> {
+    let mut names = Vec::new();
+    for user_id in user_ids.into_iter().filter(|id| id != own) {
+        let name = match room.get_member_no_sync(&user_id).await {
+            Ok(Some(member)) => crate::rooms::member_name(&member),
+            _ => None,
+        };
+        names.push(name.unwrap_or_else(|| user_id.to_string()));
+    }
+    names
+}
+
 #[cfg(test)]
 mod tests {
     use matrix_sdk::{ruma::user_id, test_utils::logged_in_client_with_server};
@@ -365,6 +372,41 @@ mod tests {
 
         assert_eq!(first.unwrap(), second.unwrap());
         server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn people_typing_cannot_pass_as_each_other() {
+        use matrix_sdk::{ruma::room_id, test_utils::mocks::MatrixMockServer};
+        use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!room:localhost");
+        let f = EventFactory::new().room(room_id);
+        let (ann, other_ann, nameless, bob) = (
+            user_id!("@ann:localhost"),
+            user_id!("@ann:evil.example"),
+            user_id!("@carl:evil.example"),
+            user_id!("@b:localhost"),
+        );
+        server
+            .sync_room(
+                &client,
+                JoinedRoomBuilder::new(room_id)
+                    .add_state_event(f.member(ann).display_name("Ann"))
+                    .add_state_event(f.member(other_ann).display_name("Ann"))
+                    .add_state_event(f.member(nameless))
+                    .add_state_event(f.member(bob).display_name("Bob")),
+            )
+            .await;
+        let room = client.get_room(room_id).unwrap();
+        let own = client.user_id().unwrap();
+
+        let typing = vec![ann.to_owned(), other_ann.to_owned(), nameless.to_owned(), bob.to_owned(), own.to_owned()];
+        assert_eq!(
+            typing_names(&room, typing, own).await,
+            ["Ann (@ann:localhost)", "Ann (@ann:evil.example)", "@carl:evil.example", "Bob"]
+        );
     }
 }
 
