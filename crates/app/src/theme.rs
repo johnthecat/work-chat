@@ -37,11 +37,6 @@ pub struct Palette<C = Hsla> {
     pub text: C,
     pub text_muted: C,
     pub text_muted_out: C,
-    /// Primary buttons, unread counts, own reactions; text on it is `on_accent`.
-    pub accent: C,
-    pub accent_hover: C,
-    pub accent_active: C,
-    pub on_accent: C,
     pub link: C,
     /// A muted chat's unread count.
     pub badge: C,
@@ -75,12 +70,10 @@ enum Role {
     Hover,
     Selected,
     PillBg,
-    Accent,
     Badge,
     Text,
     TextMuted,
     TextMutedOut,
-    OnAccent,
     Link,
     Danger,
     Peer(usize),
@@ -102,9 +95,8 @@ impl Role {
             Self::Hover => "hover",
             Self::Selected => "selected row",
             Self::PillBg => "pill",
-            Self::Accent => "accent",
             Self::Badge => "badge",
-            Self::Text | Self::OnAccent => "text",
+            Self::Text => "text",
             Self::TextMuted | Self::TextMutedOut => "muted text",
             Self::Link => "link",
             Self::Danger => "danger",
@@ -152,7 +144,6 @@ impl Palette<Color> {
         }
         // Text already at white or black: the colour behind moves.
         add(Text, &[InsetOut, Badge], CONTENT, Moves::Background);
-        add(OnAccent, &[Accent], CONTENT, Moves::Background);
         for i in 0..self.avatars.len() {
             add(Initials(i), &[Avatar(i)], LARGE, Moves::Background);
         }
@@ -170,12 +161,10 @@ impl Palette<Color> {
             Role::Hover => &mut self.hover,
             Role::Selected => &mut self.selected,
             Role::PillBg => &mut self.pill_bg,
-            Role::Accent => &mut self.accent,
             Role::Badge => &mut self.badge,
             Role::Text => &mut self.text,
             Role::TextMuted => &mut self.text_muted,
             Role::TextMutedOut => &mut self.text_muted_out,
-            Role::OnAccent => &mut self.on_accent,
             Role::Link => &mut self.link,
             Role::Danger => &mut self.danger,
             Role::Peer(i) => &mut self.peers[i],
@@ -232,10 +221,6 @@ impl Palette<Color> {
             text: h(self.text),
             text_muted: h(self.text_muted),
             text_muted_out: h(self.text_muted_out),
-            accent: h(self.accent),
-            accent_hover: h(self.accent_hover),
-            accent_active: h(self.accent_active),
-            on_accent: h(self.on_accent),
             link: h(self.link),
             badge: h(self.badge),
             danger: h(self.danger),
@@ -258,6 +243,7 @@ const AVATAR_HUES: [f32; 10] = [15., 45., 105., 145., 175., 215., 255., 285., 31
 const ACCENT: Color = oklch(0.58, 0.19, 259.);
 const ACCENT_HOVER: Color = oklch(0.64, 0.17, 259.);
 const ACCENT_ACTIVE: Color = oklch(0.53, 0.19, 259.);
+const ON_ACCENT: Color = WHITE;
 
 /// The design tokens that the palette takes, resolved and in OkLCH.
 struct Tokens {
@@ -299,10 +285,6 @@ fn design_system(dark: bool, t: Tokens) -> Palette<Color> {
         text: t.primary,
         text_muted: t.secondary,
         text_muted_out: t.secondary_out,
-        accent: ACCENT,
-        accent_hover: ACCENT_HOVER,
-        accent_active: ACCENT_ACTIVE,
-        on_accent: WHITE,
         link: t.link,
         badge: t.badge,
         danger: t.error,
@@ -472,11 +454,12 @@ pub fn text_muted() -> Hsla {
 pub fn text_muted_out() -> Hsla {
     palette().text_muted_out
 }
+/// Primary buttons, unread counts, own reactions: the same in both themes.
 pub fn accent() -> Hsla {
-    palette().accent
+    oklch::hsla(ACCENT)
 }
 pub fn on_accent() -> Hsla {
-    palette().on_accent
+    oklch::hsla(ON_ACCENT)
 }
 pub fn link() -> Hsla {
     palette().link
@@ -585,26 +568,27 @@ pub fn card<E: gpui::Styled>(element: E) -> E {
 pub fn apply(choice: ThemeChoice, cx: &mut gpui::App) {
     use gpui_component::{Theme, ThemeMode};
     ACTIVE.store(Look::of(choice, cx) as usize, Ordering::Relaxed);
-    let p = palette();
+    let (p, accent, on_accent) = (palette(), accent(), on_accent());
+    let (accent_hover, accent_active) = (oklch::hsla(ACCENT_HOVER), oklch::hsla(ACCENT_ACTIVE));
     // The library's own light or dark defaults for whatever is not set here.
     Theme::change(if p.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     Theme::update(cx, |theme| {
-        theme.primary = p.accent;
-        theme.primary_hover = p.accent_hover;
-        theme.primary_active = p.accent_active;
-        theme.primary_foreground = p.on_accent;
-        theme.button_primary = p.accent;
-        theme.button_primary_hover = p.accent_hover;
-        theme.button_primary_active = p.accent_active;
-        theme.button_primary_foreground = p.on_accent;
-        theme.ring = p.accent;
+        theme.primary = accent;
+        theme.primary_hover = accent_hover;
+        theme.primary_active = accent_active;
+        theme.primary_foreground = on_accent;
+        theme.button_primary = accent;
+        theme.button_primary_hover = accent_hover;
+        theme.button_primary_active = accent_active;
+        theme.button_primary_foreground = on_accent;
+        theme.ring = accent;
         theme.background = p.list_bg;
         theme.foreground = p.text;
         theme.muted = p.hover;
         theme.muted_foreground = p.text_muted;
         theme.border = p.border;
         theme.input = p.border;
-        theme.selection = p.accent.opacity(0.4);
+        theme.selection = accent.opacity(0.4);
         theme.caret = p.text;
         theme.popover = p.panel_bg;
         theme.popover_foreground = p.text;
@@ -616,13 +600,13 @@ pub fn apply(choice: ThemeChoice, cx: &mut gpui::App) {
         theme.colors.list = p.panel_bg;
         theme.list_hover = p.hover;
         theme.list_active = p.hover;
-        theme.list_active_border = p.accent;
+        theme.list_active_border = accent;
         theme.danger = p.danger;
         theme.link = p.link;
         theme.title_bar = p.rail_bg;
         theme.title_bar_border = p.divider;
         theme.switch = p.badge;
-        theme.switch_thumb = p.on_accent;
+        theme.switch_thumb = on_accent;
     });
     cx.refresh_windows();
 }
@@ -688,6 +672,15 @@ mod tests {
             {
                 assert_eq!((fg, bg), (fg0, bg0), "{}: {what} was raised to its floor", look.name());
             }
+        }
+    }
+
+    /// Text on the accent reads in each of its states.
+    #[test]
+    fn text_reads_on_the_accent() {
+        for (state, accent) in [("rest", ACCENT), ("hover", ACCENT_HOVER), ("pressed", ACCENT_ACTIVE)] {
+            let lc = apca::contrast(ON_ACCENT, accent).abs();
+            assert!(lc >= floor::CONTENT, "{state}: Lc {lc:.1} < {}", floor::CONTENT);
         }
     }
 

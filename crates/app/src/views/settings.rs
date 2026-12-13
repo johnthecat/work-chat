@@ -899,7 +899,7 @@ fn preview(look: Look) -> gpui::Div {
             h_flex()
                 .mt_auto()
                 .gap_1()
-                .child(div().size(px(10.)).rounded_full().bg(p.accent))
+                .child(div().size(px(10.)).rounded_full().bg(theme::accent()))
                 .child(div().size(px(10.)).rounded_full().bg(p.link)),
         )
 }
