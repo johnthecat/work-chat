@@ -1230,17 +1230,7 @@ impl ChatList {
                         cx.notify();
                     }))
                 })
-                // A filled field, not a framed one: it sits in the header
-                // as the chat's composer sits in its panel.
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Input::new(&self.search)
-                            .prefix(IconName::Search)
-                            .cleanable(true)
-                            .bordered(false)
-                            .bg(theme::hover()),
-                    ),
-                )
+                .child(div().flex_1().min_w_0().child(theme::search_field(Input::new(&self.search))))
                 .child(self.new_chat_button(cx));
         }
         header

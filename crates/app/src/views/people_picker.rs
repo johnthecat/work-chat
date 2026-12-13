@@ -322,7 +322,7 @@ impl Render for PeoplePicker {
                 )
             })
             .children(self.name.as_ref().map(Input::new))
-            .child(Input::new(&self.query))
+            .child(theme::search_field(Input::new(&self.query)))
             .list(
                 v_flex()
                     .children(picked)

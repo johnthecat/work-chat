@@ -123,7 +123,7 @@ impl Render for ForwardDialog {
                         .child("This chat is encrypted, so only encrypted chats are shown."),
                 )
             })
-            .child(Input::new(&self.filter))
+            .child(theme::search_field(Input::new(&self.filter)))
             .list(
                 v_flex()
                     .children(rooms.into_iter().enumerate().map(|(ix, room)| {

@@ -574,6 +574,13 @@ pub fn bottom_bar<E: gpui::Styled>(element: E) -> E {
     element.bg(panel_bg()).border_t_1().border_color(divider())
 }
 
+/// A field that searches or filters a list: filled rather than framed,
+/// so it reads apart from the form fields around it, with the search icon
+/// and a button that clears it.
+pub fn search_field(input: gpui_component::input::Input) -> gpui_component::input::Input {
+    input.prefix(gpui_component::IconName::Search).cleanable(true).bordered(false).bg(hover())
+}
+
 /// A row of a list one row of which is chosen: the selected shade on that
 /// row, the hover shade under the pointer on the others. The selected row
 /// takes no accent, which is for actions.
