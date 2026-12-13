@@ -40,6 +40,7 @@ current Synapse), and it's open source under Apache-2.0.
 
 - **Everything a team chat needs:** threads, replies (swipe left),
   reactions, edits, pinned messages, polls, spoilers, files and media.
+  Mentions go in as text, or as blocks deleted whole (Settings → Appearance).
 - **Search your whole history**, encrypted chats included, right on your
   device.
 - **Voice messages** with a waveform, and **calls**: join Element Call

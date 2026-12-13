@@ -438,6 +438,14 @@ impl Render for SettingsDialog {
                             .child(divider())
                             .child(section("Appearance"))
                             .child(self.themes(cx))
+                            .child(self.toggle(
+                                "settings-mention-chips",
+                                "Mentions as blocks",
+                                "A person you pick after @ goes in as one block, deleted as a whole, instead of \
+                                 text you can edit.",
+                                crate::settings::get(cx).mention_chips,
+                                |settings| settings.mention_chips = !settings.mention_chips,
+                            ))
                             .child(divider())
                             .child(section("Notifications"))
                             .children(self.notifications(cx))

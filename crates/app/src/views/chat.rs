@@ -21,8 +21,8 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{
-        Enter as InputEnter, Escape as InputEscape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp,
-        Paste, Textarea, TextareaState,
+        Enter as InputEnter, Escape as InputEscape, IndentInline, InlineToken, InlineTokenContext, Input, InputEvent,
+        InputState, MoveDown, MoveUp, Paste, Textarea, TextareaState,
     },
     menu::PopupMenuItem,
     message_scroller::{MessageScroller, MessageScrollerState},
@@ -2718,7 +2718,10 @@ impl ChatView {
             let state = self.composer.read(cx);
             let text = state.value();
             let cursor = state.cursor().min(text.len());
-            mention_at(&text[..cursor])
+            // An `@` inside a chip already named someone.
+            let after_chips =
+                state.tokens().iter().map(|chip| chip.range().end).filter(|&end| end <= cursor).max().unwrap_or(0);
+            mention_at(&text[..cursor]).filter(|query| query.start >= after_chips)
         };
         if query != self.mention_query {
             self.mention_ix = 0;
@@ -2847,8 +2850,18 @@ impl ChatView {
         let new_cursor = query.start + inserted.len();
         self.mention_query = None;
         self.mentions.retain(|m| m.user_id != person.user_id);
+        // As a chip, the same text in one block: it goes whole or not at all.
+        let chip = crate::settings::get(cx)
+            .mention_chips
+            .then(|| InlineToken::new(person.user_id.to_string(), format!("@{name}")));
         self.mentions.push(Mention { name, user_id: person.user_id.clone() });
         self.composer.update(cx, |state, cx| {
+            if let Some(chip) = chip
+                && state.replace_range_with_token(query.start..end, chip, window, cx).is_ok()
+            {
+                state.insert(" ", window, cx);
+                return;
+            }
             state.set_value(new_text.clone(), window, cx);
             let line = new_text[..new_cursor].matches('\n').count();
             let column = new_text[..new_cursor].rsplit('\n').next().map(|line| line.chars().count()).unwrap_or(0);
@@ -3566,7 +3579,7 @@ impl Render for ChatView {
                                     div()
                                         .flex_1()
                                         .key_context("Composer")
-                                        .child(Textarea::new(&self.composer).appearance(false)),
+                                        .child(Textarea::new(&self.composer).appearance(false).token(mention_chip)),
                                 )
                                 .when(editing || has_content, |this| {
                                     this.child(
@@ -3649,6 +3662,28 @@ impl ChatView {
         }
         gallery
     }
+}
+
+/// A mention in the composer as a chip (Settings → Appearance): a pill in
+/// the text's colours swapped, accent-coloured while selected. A little
+/// shorter than the line, so chips on lines next to each other don't
+/// touch; the label's line is the pill's height, which centres it.
+fn mention_chip(chip: &InlineTokenContext, _: &mut Window, _: &mut gpui::App) -> gpui::Div {
+    let selected = chip.is_selected();
+    let height = (chip.line_height() - px(2.)).max(px(1.));
+    div().flex().items_center().h(chip.line_height()).max_w(chip.available_width()).child(
+        div()
+            .h(height)
+            .line_height(height)
+            .min_w_0()
+            .px_1()
+            .rounded_full()
+            .bg(if selected { theme::accent() } else { theme::text() })
+            .text_color(if selected { theme::on_accent() } else { theme::chat_bg() })
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .truncate()
+            .child(chip.token().label().clone()),
+    )
 }
 
 /// The `@name` the text ends with, if any: an `@` at the start or after a

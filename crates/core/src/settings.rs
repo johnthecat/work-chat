@@ -76,6 +76,9 @@ pub struct Settings {
     /// set up once keep reaching it; picked when first turned on.
     pub ai_agents_port: Option<u16>,
     pub theme: ThemeChoice,
+    /// A person picked after `@` goes into the composer as a chip, one
+    /// block deleted whole, rather than as text that can be edited.
+    pub mention_chips: bool,
     /// Look for new versions now and then, download them in the background
     /// and install them at the next restart (update.rs).
     pub check_for_updates: bool,
@@ -108,6 +111,7 @@ impl Default for Settings {
             ai_agents: false,
             ai_agents_port: None,
             theme: ThemeChoice::default(),
+            mention_chips: false,
             check_for_updates: true,
             chat_list_width: None,
             window: None,
