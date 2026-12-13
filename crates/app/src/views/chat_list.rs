@@ -785,6 +785,12 @@ impl ChatList {
             Ok(None) => {
                 if matches!(action, RoomAction::Leave | RoomAction::Decline) {
                     this.drafts.remove(&room.id);
+                    // Gone from the list, so not picked in it either: a
+                    // rejoined room comes back unselected.
+                    if this.selected.as_ref() == Some(&room.id) {
+                        this.selected = None;
+                        cx.notify();
+                    }
                     cx.emit(ChatListEvent::LeftRoom(room.id));
                 }
             }
