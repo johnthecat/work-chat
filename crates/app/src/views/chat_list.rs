@@ -1459,8 +1459,7 @@ fn list_row(selected: bool, avatar: impl IntoElement, text: impl IntoElement) ->
         .pl(px(ROW_INSET))
         .gap(px(ROW_INSET))
         .cursor_pointer()
-        .when(selected, |this| this.bg(theme::selected()))
-        .when(!selected, |this| this.hover(|this| this.bg(theme::hover())))
+        .map(theme::selectable(selected))
         .child(div().flex_none().child(avatar))
         .child(
             v_flex()

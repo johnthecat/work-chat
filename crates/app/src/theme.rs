@@ -7,7 +7,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use gpui::Hsla;
+use gpui::{Hsla, Styled as _};
 use work_chat_core::settings::ThemeChoice;
 
 use crate::{
@@ -560,6 +560,25 @@ impl<T: gpui::Styled> TextScale for T {}
 /// A dialog's or floating panel's card: rounded, raised, on the panel colour.
 pub fn card<E: gpui::Styled>(element: E) -> E {
     element.rounded_xl().bg(panel_bg()).border_1().border_color(divider()).shadow_lg()
+}
+
+/// A bar across the top of a pane (a header, a banner): on the panel
+/// colour, with a divider below.
+pub fn top_bar<E: gpui::Styled>(element: E) -> E {
+    element.bg(panel_bg()).border_b_1().border_color(divider())
+}
+
+/// A bar across the foot of a pane (the composer): on the panel colour,
+/// with a divider above.
+pub fn bottom_bar<E: gpui::Styled>(element: E) -> E {
+    element.bg(panel_bg()).border_t_1().border_color(divider())
+}
+
+/// A row of a list one row of which is chosen: the selected shade on that
+/// row, the hover shade under the pointer on the others. The selected row
+/// takes no accent, which is for actions.
+pub fn selectable<E: gpui::Styled + gpui::InteractiveElement>(selected: bool) -> impl FnOnce(E) -> E {
+    move |row| if selected { row.bg(palette().selected) } else { row.hover(|style| style.bg(hover())) }
 }
 
 /// Switch to a theme: the views' palette and gpui-component's widgets

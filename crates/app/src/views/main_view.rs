@@ -1594,9 +1594,7 @@ impl MainView {
                 .gap_3()
                 .px_4()
                 .py_2()
-                .bg(theme::panel_bg())
-                .border_b_1()
-                .border_color(theme::divider())
+                .map(theme::top_bar)
                 .child(
                     v_flex()
                         .flex_1()
