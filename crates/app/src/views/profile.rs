@@ -403,6 +403,7 @@ fn member_row(
     let target = ProfileTarget::User { user_id: person.user_id.clone(), room_id: Some(room_id.clone()) };
     h_flex()
         .id(("member", ix))
+        .w_full()
         .gap_3()
         .px_2()
         .py_1p5()
