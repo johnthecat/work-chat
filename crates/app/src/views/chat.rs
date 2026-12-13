@@ -354,6 +354,9 @@ pub struct ChatView {
     people_loading: HashSet<OwnedUserId>,
     members_loading: bool,
     mention_query: Option<MentionQuery>,
+    /// The people matching `mention_query`, found when it or the members
+    /// change rather than on every redraw: a big room has thousands.
+    mention_matches: Vec<Person>,
     /// The highlighted choice in the mention list.
     mention_ix: usize,
     /// People picked from the mention list for the message being typed.
@@ -642,6 +645,7 @@ impl ChatView {
             people_loading: HashSet::new(),
             members_loading: false,
             mention_query: None,
+            mention_matches: Vec::new(),
             mention_ix: 0,
             mentions: Vec::new(),
             timeline: None,
@@ -2395,20 +2399,37 @@ impl ChatView {
     fn begin_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match crate::audio::Recorder::start() {
             Ok(recorder) => {
-                let ticker = cx.spawn(async move |this, cx| {
-                    loop {
-                        cx.background_executor().timer(Duration::from_millis(100)).await;
-                        if this.update(cx, |_, cx| cx.notify()).is_err() {
-                            break;
-                        }
-                    }
-                });
+                let ticker = Self::recording_ticker(cx);
                 self.recording =
                     Some(Recording { recorder: Some(recorder), taken: None, preview: None, _ticker: ticker });
             }
             Err(error) => window.push_notification(Notification::error(format!("{error:#}")), cx),
         }
         cx.notify();
+    }
+
+    /// Redraws the timer and level while recording, or the position while
+    /// the preview plays; it ends when neither moves.
+    fn recording_ticker(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let moving = this.update(cx, |this, cx| {
+                    cx.notify();
+                    let Some(recording) = &this.recording else { return false };
+                    let previewing = recording.preview.as_ref().filter(|p| p.is_playing());
+                    if recording.recorder.is_none() && previewing.is_none() {
+                        // Played to the end: let the speakers go.
+                        recording.preview.as_ref().inspect(|p| p.pause());
+                        return false;
+                    }
+                    true
+                });
+                if !moving.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
     }
 
     /// Stop recording, to listen before sending.
@@ -2425,11 +2446,13 @@ impl ChatView {
     }
 
     fn toggle_preview(&mut self, cx: &mut Context<Self>) {
-        if let Some(player) = self.recording.as_ref().and_then(|r| r.preview.as_ref()) {
+        let Some(recording) = self.recording.as_mut() else { return };
+        if let Some(player) = &recording.preview {
             if player.is_playing() {
                 player.pause();
             } else {
                 player.play();
+                recording._ticker = Self::recording_ticker(cx);
             }
         }
         cx.notify();
@@ -2726,6 +2749,7 @@ impl ChatView {
         if query != self.mention_query {
             self.mention_ix = 0;
             self.mention_query = query;
+            self.mention_matches = self.find_mention_matches();
             cx.notify();
         }
         if self.mention_query.is_some() && self.members.is_none() && !self.members_loading {
@@ -2740,7 +2764,10 @@ impl ChatView {
         runtime::run(cx, async move { session.room_members(&room_id).await }, move |this, members, cx| {
             this.members_loading = false;
             match members {
-                Ok(members) => this.members = Some(Rc::new(members)),
+                Ok(members) => {
+                    this.members = Some(Rc::new(members));
+                    this.mention_matches = this.find_mention_matches();
+                }
                 Err(error) => tracing::warn!("could not load members: {error:#}"),
             }
             cx.notify();
@@ -2803,7 +2830,11 @@ impl ChatView {
     }
 
     /// The people matching the `@name` being typed, best first.
-    fn mention_choices(&self) -> Vec<Person> {
+    fn mention_choices(&self) -> &[Person] {
+        if self.mention_query.is_some() { &self.mention_matches } else { &[] }
+    }
+
+    fn find_mention_matches(&self) -> Vec<Person> {
         let (Some(query), Some(members)) = (&self.mention_query, &self.members) else {
             return Vec::new();
         };
@@ -2834,9 +2865,8 @@ impl ChatView {
     /// Replace the `@name` being typed with the chosen person. Returns
     /// whether there was a list to pick from.
     fn pick_mention(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let choices = self.mention_choices();
         let Some(query) = self.mention_query.clone() else { return false };
-        let Some(person) = choices.get(ix.unwrap_or(self.mention_ix)).cloned() else {
+        let Some(person) = self.mention_choices().get(ix.unwrap_or(self.mention_ix)).cloned() else {
             return false;
         };
         let name = super::name::short(person.display_name());
@@ -2877,8 +2907,8 @@ impl ChatView {
         }
         // A card over the timeline's bottom; it takes the pointer, so nothing
         // under it reacts.
-        Some(v_flex().id("mention-list").p_1().map(theme::card).occlude().children(
-            choices.into_iter().enumerate().map(|(ix, person)| {
+        Some(v_flex().id("mention-list").p_1().map(theme::card).occlude().children(choices.iter().enumerate().map(
+            |(ix, person)| {
                 h_flex()
                     .id(("mention", ix))
                     .gap_2()
@@ -2903,8 +2933,8 @@ impl ChatView {
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.pick_mention(Some(ix), window, cx);
                     }))
-            }),
-        ))
+            },
+        )))
     }
 
     fn cancel_compose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3344,7 +3374,7 @@ struct Recording {
     /// Once stopped: the audio and its sample rate.
     taken: Option<(Vec<f32>, f64)>,
     preview: Option<crate::audio::Player>,
-    /// Redraws the timer and the level.
+    /// See `ChatView::recording_ticker`.
     _ticker: Task<()>,
 }
 

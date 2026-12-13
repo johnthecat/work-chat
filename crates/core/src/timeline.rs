@@ -483,24 +483,41 @@ impl RoomTimeline {
         let timeline = self.timeline.clone();
         let pending_replies: Vec<OwnedEventId> = items.iter().filter_map(unloaded_reply).collect();
         let feed = Feed::spawn(move |sender| async move {
-            let mut requested = HashSet::new();
-            fetch_replies(&timeline, pending_replies, &mut requested);
-            let mut stream = std::pin::pin!(stream);
-            while let Some(diffs) = stream.next().await {
-                let mut replies = Vec::new();
-                let converted = diffs
-                    .into_iter()
-                    .map(|diff| {
-                        diff.map(|item| {
-                            replies.extend(unloaded_reply(&item));
-                            convert(&item, &own)
+            // The messages replied to that the timeline lacks are asked for
+            // a few at a time, and no longer once the chat closes.
+            let (wanted, unloaded) = tokio::sync::mpsc::unbounded_channel();
+            let fetch = fetch_replies(&timeline, unloaded);
+            let follow = async {
+                let mut requested = HashSet::new();
+                let mut want = |replies: Vec<OwnedEventId>| {
+                    for event_id in replies {
+                        if requested.insert(event_id.clone()) {
+                            wanted.send(event_id).ok();
+                        }
+                    }
+                };
+                want(pending_replies);
+                let mut stream = std::pin::pin!(stream);
+                while let Some(diffs) = stream.next().await {
+                    let mut replies = Vec::new();
+                    let converted = diffs
+                        .into_iter()
+                        .map(|diff| {
+                            diff.map(|item| {
+                                replies.extend(unloaded_reply(&item));
+                                convert(&item, &own)
+                            })
                         })
-                    })
-                    .collect();
-                fetch_replies(&timeline, replies, &mut requested);
-                if sender.send(converted).is_err() {
-                    break;
+                        .collect();
+                    want(replies);
+                    if sender.send(converted).is_err() {
+                        break;
+                    }
                 }
+            };
+            tokio::select! {
+                () = follow => {}
+                () = fetch => {}
             }
         });
         (initial, feed)
@@ -751,15 +768,16 @@ impl RoomTimeline {
     }
 }
 
-fn fetch_replies(timeline: &Arc<Timeline>, event_ids: Vec<OwnedEventId>, requested: &mut HashSet<OwnedEventId>) {
-    for event_id in event_ids {
-        if requested.insert(event_id.clone()) {
-            let timeline = timeline.clone();
-            tokio::spawn(async move {
-                let _ = timeline.fetch_details_for_event(&event_id).await;
-            });
-        }
-    }
+/// Fetch the messages replied to of `event_ids`, a few at a time.
+async fn fetch_replies(timeline: &Timeline, event_ids: tokio::sync::mpsc::UnboundedReceiver<OwnedEventId>) {
+    const AT_ONCE: usize = 4;
+    futures_util::stream::unfold(event_ids, |mut ids| async move { Some((ids.recv().await?, ids)) })
+        .for_each_concurrent(AT_ONCE, |event_id| async move {
+            // Type-erased: the SDK's future is too deep for the compiler's
+            // `Send` check nested in the feed.
+            let _ = futures_util::FutureExt::boxed(timeline.fetch_details_for_event(&event_id)).await;
+        })
+        .await;
 }
 
 fn unloaded_reply(item: &Arc<TimelineItem>) -> Option<OwnedEventId> {

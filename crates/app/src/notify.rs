@@ -60,12 +60,16 @@ pub fn clear_room(room: &OwnedRoomId) {
 /// Withdraw every delivered notification and the badge (sign-out).
 pub fn clear_all() {
     platform::clear_all();
-    platform::set_badge(0);
+    set_badge(0);
 }
 
-/// The number on the app icon; 0 hides it.
+/// The number on the app icon; 0 hides it. Set on every room list update,
+/// so the system is only asked when the number changes.
 pub fn set_badge(count: u64) {
-    platform::set_badge(count);
+    static SHOWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if SHOWN.swap(count, std::sync::atomic::Ordering::Relaxed) != count {
+        platform::set_badge(count);
+    }
 }
 
 #[cfg(target_os = "macos")]

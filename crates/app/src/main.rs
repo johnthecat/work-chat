@@ -127,13 +127,6 @@ fn main() {
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
-            // On macOS closing the window only hides the app, as Mac apps
-            // do: it keeps syncing and notifying until it is quit.
-            #[cfg(target_os = "macos")]
-            window.on_window_should_close(cx, |_, cx| {
-                cx.hide();
-                false
-            });
             // "System" follows light and dark mode as it changes.
             window
                 .observe_window_appearance(|_, cx| {
@@ -144,6 +137,18 @@ fn main() {
                 })
                 .detach();
             let app = cx.new(|cx| views::AppView::new(window, cx));
+            // On macOS closing the window only hides the app, as Mac apps
+            // do: it keeps syncing and notifying until it is quit. A video
+            // open in the viewer closes, rather than play on unseen.
+            #[cfg(target_os = "macos")]
+            window.on_window_should_close(cx, {
+                let app = app.downgrade();
+                move |_, cx| {
+                    app.update(cx, |app, cx| app.window_closed(cx)).ok();
+                    cx.hide();
+                    false
+                }
+            });
             // The type scale's body size for all text, dialogs and menus
             // included; the rem size stays the library's, for spacing.
             cx.new(|cx| Root::new(app, window, cx).text_size(theme::font::BODY))

@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -108,7 +109,7 @@ enum Row {
         count: usize,
         collapsed: bool,
     },
-    Chat(RoomEntry),
+    Chat(Arc<RoomEntry>),
     /// A room of the current space the user is not in.
     Unjoined(SpaceChild),
     Status(&'static str),
@@ -123,7 +124,8 @@ pub enum Folder {
 
 pub struct ChatList {
     session: Session,
-    rooms: Vector<RoomEntry>,
+    /// Shared with the rows drawn, so a redraw copies no room.
+    rooms: Vector<Arc<RoomEntry>>,
     spaces: Vec<SpaceEntry>,
     folder: Folder,
     selected: Option<OwnedRoomId>,
@@ -212,7 +214,7 @@ impl ChatList {
             || session.room_list(),
             |this, diffs, cx| {
                 for diff in diffs {
-                    diff.apply(&mut this.rooms);
+                    diff.map(Arc::new).apply(&mut this.rooms);
                 }
                 this.loaded = true;
                 cx.emit(ChatListEvent::RoomsChanged);
@@ -250,6 +252,10 @@ impl ChatList {
             _ => {}
         })
         .detach();
+        // Drawn as a cached view (see `layout`), it redraws only when told
+        // to: when a photo it shows arrives, or the update banner changes.
+        cx.observe(&crate::media::MediaCache::global(cx), |_, _, cx| cx.notify()).detach();
+        cx.observe(&crate::update::updater(cx), |_, _, cx| cx.notify()).detach();
 
         let mut this = Self {
             session: session.clone(),
@@ -374,7 +380,7 @@ impl ChatList {
 
     /// The room, when the user is in it or invited to it.
     pub fn known_room(&self, id: &OwnedRoomId) -> Option<&RoomEntry> {
-        self.rooms.iter().find(|room| &room.id == id)
+        self.rooms.iter().find(|room| &room.id == id).map(|room| &**room)
     }
 
     /// Where the user stands with a room.
@@ -514,7 +520,7 @@ impl ChatList {
             }));
     }
 
-    fn search_view(&self, rooms: &[RoomEntry], cx: &mut Context<Self>) -> impl IntoElement {
+    fn search_view(&self, rooms: &[Arc<RoomEntry>], cx: &mut Context<Self>) -> impl IntoElement {
         let results = &self.results;
         let section = |title: &str| {
             div()
@@ -548,7 +554,7 @@ impl ChatList {
                         chat_row(&room, selected, draft, cx).id(("search-room", ix)).on_click(cx.listener(
                             move |this, event: &ClickEvent, _, cx| {
                                 if event.standard_click() {
-                                    this.select(room.clone(), cx);
+                                    this.select(&room, cx);
                                 }
                             },
                         ))
@@ -670,10 +676,10 @@ impl ChatList {
     /// The rooms of the current folder that match the search: pinned first,
     /// low priority last, most recent first within each group. A search
     /// looks through every folder.
-    fn visible(&self, cx: &Context<Self>) -> Vec<RoomEntry> {
+    fn visible(&self, cx: &Context<Self>) -> Vec<Arc<RoomEntry>> {
         let query = self.search.read(cx).value().to_lowercase();
         let in_folder = self.folder_filter(&self.folder);
-        let mut rooms: Vec<RoomEntry> = self
+        let mut rooms: Vec<Arc<RoomEntry>> = self
             .rooms
             .iter()
             .filter(|room| !query.trim().is_empty() || in_folder(room))
@@ -691,7 +697,7 @@ impl ChatList {
 
     /// The list's rows: in a space, the chats, then a foldable section
     /// with the space's rooms the user is not in.
-    fn rows(&self, rooms: Vec<RoomEntry>) -> Vec<Row> {
+    fn rows(&self, rooms: Vec<Arc<RoomEntry>>) -> Vec<Row> {
         let mut rows: Vec<Row> = rooms.into_iter().map(Row::Chat).collect();
         let Folder::Space(space_id) = &self.folder else {
             return rows;
@@ -790,7 +796,7 @@ impl ChatList {
                 if let Some(before) = before
                     && let Some(ix) = this.rooms.iter().position(|r| r.id == room.id)
                 {
-                    let mut current = this.rooms[ix].clone();
+                    let mut current = RoomEntry::clone(&this.rooms[ix]);
                     current.unread = before.unread;
                     current.mentions = before.mentions;
                     current.is_marked_unread = before.is_marked_unread;
@@ -798,7 +804,7 @@ impl ChatList {
                     current.is_low_priority = before.is_low_priority;
                     current.is_muted = before.is_muted;
                     current.is_mentions_only = before.is_mentions_only;
-                    this.rooms.set(ix, current);
+                    this.rooms.set(ix, Arc::new(current));
                     cx.notify();
                 }
                 window.push_notification(Notification::error(format!("Could not {}: {error:#}", action.verb())), cx);
@@ -811,7 +817,7 @@ impl ChatList {
     /// something changed.
     fn apply_locally(&mut self, action: RoomAction, id: &OwnedRoomId, cx: &mut Context<Self>) -> Option<RoomEntry> {
         let ix = self.rooms.iter().position(|room| &room.id == id)?;
-        let before = self.rooms[ix].clone();
+        let before = RoomEntry::clone(&self.rooms[ix]);
         let mut room = before.clone();
         match action {
             RoomAction::MarkRead => {
@@ -842,14 +848,14 @@ impl ChatList {
             RoomAction::NormalPriority => room.is_low_priority = false,
             _ => return None,
         }
-        self.rooms.set(ix, room);
+        self.rooms.set(ix, Arc::new(room));
         cx.notify();
         Some(before)
     }
 
     /// Rooms on screen without a preview: their newest synced events are all
     /// hidden ones. Load a little history so a message shows up.
-    fn request_previews(&mut self, rooms: &[RoomEntry], cx: &mut Context<Self>) {
+    fn request_previews(&mut self, rooms: &[Arc<RoomEntry>], cx: &mut Context<Self>) {
         const ON_SCREEN: usize = 30;
         for room in rooms.iter().take(ON_SCREEN) {
             if room.last_message.is_some() || room.is_invite || !self.preview_requested.insert(room.id.clone()) {
@@ -869,7 +875,11 @@ impl ChatList {
     pub fn mark_folder_read(&mut self, folder: &Folder, window: &mut Window, cx: &mut Context<Self>) {
         let rooms: Vec<RoomEntry> = {
             let in_folder = self.folder_filter(folder);
-            self.rooms.iter().filter(|room| has_unread(room) && in_folder(room)).cloned().collect()
+            self.rooms
+                .iter()
+                .filter(|room| has_unread(room) && in_folder(room))
+                .map(|room| RoomEntry::clone(room))
+                .collect()
         };
         for room in rooms {
             self.perform(RoomAction::MarkRead, room, window, cx);
@@ -889,7 +899,7 @@ impl ChatList {
         if !self.in_folder(&room, &self.folder) {
             self.set_folder(Folder::All, cx);
         }
-        self.select(room, cx);
+        self.select(&room, cx);
     }
 
     fn new_chat_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -919,6 +929,7 @@ impl ChatList {
             .rooms
             .iter()
             .filter(|room| room.is_direct && !room.is_invite && !room.is_knocked && room.direct_target.is_some())
+            .map(Arc::as_ref)
             .collect();
         chats.sort_by_key(|room| std::cmp::Reverse(room.last_message.as_ref().map_or(0, |m| m.timestamp)));
         let mut seen = std::collections::HashSet::new();
@@ -943,7 +954,7 @@ impl ChatList {
             .iter()
             .filter(|room| !room.is_space && !room.is_invite)
             .filter(|room| !encrypted_only || room.is_encrypted)
-            .cloned()
+            .map(|room| RoomEntry::clone(room))
             .collect()
     }
 
@@ -968,8 +979,7 @@ impl ChatList {
             None => 0,
         };
         if Some(next) != current {
-            let room = rooms[next].clone();
-            self.select(room, cx);
+            self.select(&rooms[next], cx);
             self.scroll.scroll_to_item(next, gpui::ScrollStrategy::Nearest);
         }
     }
@@ -980,7 +990,7 @@ impl ChatList {
         if let Some(room) = first {
             self.search.update(cx, |search, cx| search.clean(window, cx));
             self.results = SearchResults::default();
-            self.select(room, cx);
+            self.select(&room, cx);
         } else if let Some(person) = self.results.people.first() {
             cx.emit(ChatListEvent::OpenPerson(person.user_id.clone()));
         }
@@ -1005,12 +1015,12 @@ impl ChatList {
         draft
     }
 
-    fn select(&mut self, room: RoomEntry, cx: &mut Context<Self>) {
+    fn select(&mut self, room: &RoomEntry, cx: &mut Context<Self>) {
         tracing::debug!(room = %room.id, "open room");
         self.pending_open = None;
         crate::notify::clear_room(&room.id);
         self.selected = Some(room.id.clone());
-        cx.emit(ChatListEvent::OpenRoom(room));
+        cx.emit(ChatListEvent::OpenRoom(room.clone()));
         cx.notify();
     }
 }
@@ -1086,8 +1096,7 @@ impl Render for ChatList {
                         .id(id)
                         .on_click(move |event: &ClickEvent, _, cx| {
                             if event.standard_click() {
-                                let room = room.clone();
-                                view.update(cx, |this, cx| this.select(room, cx)).ok();
+                                view.update(cx, |this, cx| this.select(&room, cx)).ok();
                             }
                         })
                         .float_context_menu(move |menu, _, _| room_menu::room_menu(menu, &menu_room, &menu_view))
@@ -1161,13 +1170,26 @@ impl ChatList {
 
     /// The rail, the search box, and the list (or search results) below.
     /// In a narrow window, the rail alone, or the list filling the window.
+    /// The space the rail and the list take beside the chat. The list is
+    /// drawn as a cached view, redrawn only when it changes rather than with
+    /// everything else in the window, and such a view must be given its size.
+    pub fn layout(&self, viewport: Pixels) -> gpui::StyleRefinement {
+        let style = gpui::StyleRefinement::default().h_full();
+        match self.mode {
+            ListMode::Hidden => style.flex_none().w(px(rail::WIDTH)),
+            ListMode::Fill => style.flex_1().min_w_0(),
+            ListMode::Column => style.flex_none().w(px(rail::WIDTH) + self.column_width(viewport)),
+        }
+    }
+
+    /// Fills the space `layout` gives.
     fn frame(&mut self, content: gpui::AnyElement, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let rail = rail::render(self, window, cx);
-        let frame = h_flex().h_full().child(rail);
+        let frame = h_flex().size_full().child(rail);
         let panel = match self.mode {
-            ListMode::Hidden => return frame.flex_none(),
+            ListMode::Hidden => return frame,
             ListMode::Fill => {
-                return frame.flex_1().min_w_0().child(self.panel(content, div().flex_1().min_w_0().h_full(), cx));
+                return frame.child(self.panel(content, div().flex_1().min_w_0().h_full(), cx));
             }
             ListMode::Column => {
                 let list = cx.entity().downgrade();
@@ -1179,7 +1201,7 @@ impl ChatList {
                 )
             }
         };
-        frame.flex_none().child(self.panel(content, panel, cx))
+        frame.child(self.panel(content, panel, cx))
     }
 
     /// The search box and the new chat button, as tall as the chat's header

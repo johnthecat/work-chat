@@ -259,6 +259,12 @@ impl AppView {
 }
 
 impl AppView {
+    /// The window was closed but the app goes on (macOS).
+    #[cfg(target_os = "macos")]
+    pub fn window_closed(&mut self, cx: &mut Context<Self>) {
+        self.with_main(cx, |main, cx| main.close_viewer(cx));
+    }
+
     fn with_main(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut MainView, &mut Context<MainView>)) {
         if let Screen::Main(main) = &self.screen {
             main.update(cx, f);

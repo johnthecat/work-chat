@@ -8,7 +8,7 @@ use std::{
 use gpui::{
     AnyView, AppContext as _, Context, DispatchPhase, Entity, EventEmitter, HitboxBehavior, IntoElement, MouseButton,
     MouseDownEvent, NavigationDirection, ParentElement as _, Render, ScrollDelta, ScrollEvent, SharedString,
-    Styled as _, Task, TouchPhase, Window, canvas, div, prelude::FluentBuilder as _, px,
+    StyleRefinement, Styled as _, Task, TouchPhase, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _,
@@ -1298,6 +1298,13 @@ impl MainView {
         .detach();
     }
 
+    /// Close the photo or video viewer, if open.
+    pub fn close_viewer(&mut self, cx: &mut Context<Self>) {
+        if self.viewer.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn sign_out(&mut self, cx: &mut Context<Self>) {
         if self.signing_out {
             return;
@@ -1709,8 +1716,9 @@ impl Render for MainView {
                 layout::back_button("preview-back").on_click(cx.listener(|this, _, _, cx| this.back_to_list(cx))),
             )
         });
+        // Cached: redrawn only when it changes, not whenever the list does.
         let chat = match pane {
-            Some(view) => view.into_any_element(),
+            Some(view) => view.cached(StyleRefinement::default().size_full()).into_any_element(),
             None => div()
                 .size_full()
                 .flex()
@@ -1760,7 +1768,7 @@ impl Render for MainView {
                         .flex_1()
                         .min_h_0()
                         .w_full()
-                        .child(self.chat_list.clone())
+                        .child(self.chat_list.clone().cached(self.chat_list.read(cx).layout(viewport)))
                         .when(columns.pane(), |this| {
                             this.child(
                                 v_flex()

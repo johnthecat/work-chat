@@ -160,6 +160,10 @@ impl Session {
         let _permit = LIMIT.acquire().await?;
         let cache = self.client().event_cache().context("the event cache is not running")?;
         let (room, _handles) = cache.room(room_id).await?;
+        // Subscribed while paging, so the SDK lets go of the loaded events
+        // once done (it shrinks a room's events in memory when its last
+        // subscriber leaves); the list keeps only the preview.
+        let (_, _subscriber) = room.subscribe().await?;
         room.pagination().run_backwards_until(20).await?;
         Ok(())
     }

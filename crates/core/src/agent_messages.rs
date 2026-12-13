@@ -110,6 +110,11 @@ fn escape(text: &str) -> String {
 /// The agent an event names as its writer: only a notice whose text
 /// starts with the agent's label.
 pub fn agent_of(event: &Raw<AnySyncTimelineEvent>) -> Option<String> {
+    // Every timeline event comes through here: skip parsing the content of
+    // the many that can't be one.
+    if !event.json().get().contains(AGENT_KEY) {
+        return None;
+    }
     let content = event.get_field::<Value>("content").ok().flatten()?;
     let name = content.get(AGENT_KEY)?.get("name")?.as_str()?;
     let body = content.get("body")?.as_str()?;
