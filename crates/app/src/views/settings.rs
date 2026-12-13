@@ -371,7 +371,7 @@ impl SettingsView {
             .rounded_lg()
             .cursor_pointer()
             // Selected as a chat in the list is: the accent is for actions.
-            .when(selected, |this| this.bg(theme::selected()).text_color(theme::on_selected()))
+            .when(selected, |this| this.bg(theme::selected()))
             .when(!selected, |this| this.hover(|this| this.bg(theme::hover())))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show(section, cx)))
     }

@@ -42,24 +42,23 @@ enum Screen {
     Info(&'static str),
     Space(&'static str),
     Settings,
-    /// A screen in a narrow window.
-    Narrow(&'static Screen),
     /// The chat list alone.
     List,
 }
 
-const SHOTS: &[(&str, Screen)] = &[
-    ("home", Screen::List),
-    ("chat", Screen::Chat("design")),
-    ("group", Screen::Chat("engineering")),
-    ("poll", Screen::Chat("launch")),
-    ("voice", Screen::Chat("dm-jonas")),
-    ("info", Screen::Info("design")),
-    ("space", Screen::Space("acme")),
-    ("settings", Screen::Settings),
-    ("narrow-list", Screen::Narrow(&Screen::List)),
-    ("narrow-chat", Screen::Narrow(&Screen::Chat("design"))),
-    ("narrow-info", Screen::Narrow(&Screen::Info("design"))),
+/// Each screenshot: its name, its screen and the window's size.
+const SHOTS: &[(&str, Screen, (f32, f32))] = &[
+    ("home", Screen::List, SHOT_SIZE),
+    ("chat", Screen::Chat("design"), SHOT_SIZE),
+    ("group", Screen::Chat("engineering"), SHOT_SIZE),
+    ("poll", Screen::Chat("launch"), SHOT_SIZE),
+    ("voice", Screen::Chat("dm-jonas"), SHOT_SIZE),
+    ("info", Screen::Info("design"), SHOT_SIZE),
+    ("space", Screen::Space("acme"), SHOT_SIZE),
+    ("settings", Screen::Settings, SHOT_SIZE),
+    ("narrow-list", Screen::List, NARROW_SIZE),
+    ("narrow-chat", Screen::Chat("design"), NARROW_SIZE),
+    ("narrow-info", Screen::Info("design"), NARROW_SIZE),
 ];
 
 fn room(slug: &str) -> OwnedRoomId {
@@ -89,23 +88,18 @@ async fn run(main: &Entity<MainView>, dir: &std::path::Path, cx: &mut AsyncWindo
         cx.background_executor().timer(Duration::from_millis(250)).await;
     }
     for (look, choice) in [("night", ThemeChoice::Night), ("day", ThemeChoice::Day)] {
-        for (name, screen) in SHOTS {
-            let (screen, (width, height)) = match screen {
-                Screen::Narrow(screen) => (*screen, NARROW_SIZE),
-                screen => (screen, SHOT_SIZE),
-            };
+        for (name, screen, (width, height)) in SHOTS {
             main.update_in(cx, |main, window, cx| {
-                window.resize(size(px(width), px(height)));
+                window.resize(size(px(*width), px(*height)));
                 // Saved as the choice too, so the settings screen shows it.
                 crate::settings::update(cx, |settings| settings.theme = choice);
                 crate::theme::apply(choice, cx);
                 main.demo_reset(cx);
                 match screen {
-                    Screen::Chat(slug) => main.demo_open_room(room(slug), cx),
-                    Screen::Info(slug) => main.demo_open_room(room(slug), cx),
+                    Screen::Chat(slug) | Screen::Info(slug) => main.demo_open_room(room(slug), cx),
                     Screen::Space(slug) => main.demo_open_space(room(slug), cx),
                     Screen::Settings => main.open_settings(window, cx),
-                    Screen::List | Screen::Narrow(_) => {}
+                    Screen::List => {}
                 }
                 // In front and focused, so the window buttons show in colour.
                 cx.activate(true);

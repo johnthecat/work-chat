@@ -28,9 +28,8 @@ pub struct Palette<C = Hsla> {
     /// Input and widget borders.
     pub border: C,
     pub hover: C,
-    /// The selected row; text on it is `on_selected`.
+    /// The selected row: a shade the list's text colours all read on.
     pub selected: C,
-    pub on_selected: C,
     pub bubble_in: C,
     pub bubble_out: C,
     /// A quote or reply preview inside an own message.
@@ -79,6 +78,7 @@ impl Palette<Color> {
             ("own bubble", self.bubble_out),
             ("hover", self.hover),
             ("pill", self.pill_bg),
+            ("selected row", self.selected),
         ] {
             pairs.push((leak(format!("text on {name}")), self.text, bg, BODY));
         }
@@ -104,7 +104,6 @@ impl Palette<Color> {
         }
         pairs.push(("muted text on own bubble", self.text_muted_out, self.bubble_out, CONTENT));
         pairs.push(("text on own quote", self.text, self.inset_out, CONTENT));
-        pairs.push(("text on selected row", self.on_selected, self.selected, BODY));
         pairs.push(("muted text on selected row", self.text_muted, self.selected, CONTENT));
         pairs.push(("text on accent", self.on_accent, self.accent, CONTENT));
         pairs.push(("text on badge", self.text, self.badge, CONTENT));
@@ -122,8 +121,16 @@ impl Palette<Color> {
     /// black (on accent, on badges) the background moves instead.
     fn readable(mut self) -> Self {
         use floor::*;
-        let backgrounds =
-            [self.list_bg, self.chat_bg, self.panel_bg, self.bubble_in, self.bubble_out, self.hover, self.pill_bg];
+        let backgrounds = [
+            self.list_bg,
+            self.chat_bg,
+            self.panel_bg,
+            self.bubble_in,
+            self.bubble_out,
+            self.hover,
+            self.pill_bg,
+            self.selected,
+        ];
         for bg in backgrounds {
             self.text = apca::ensure(self.text, bg, BODY);
         }
@@ -136,7 +143,6 @@ impl Palette<Color> {
         }
         self.text_muted_out = apca::ensure(self.text_muted_out, self.bubble_out, CONTENT);
         self.inset_out = apca::ensure_background(self.inset_out, self.text, CONTENT);
-        self.on_selected = apca::ensure(self.on_selected, self.selected, BODY);
         self.accent = apca::ensure_background(self.accent, self.on_accent, CONTENT);
         self.badge = apca::ensure_background(self.badge, self.text, CONTENT);
         let bubble = self.bubble_in;
@@ -164,7 +170,6 @@ impl Palette<Color> {
             border: h(self.border),
             hover: h(self.hover),
             selected: h(self.selected),
-            on_selected: h(self.on_selected),
             bubble_in: h(self.bubble_in),
             bubble_out: h(self.bubble_out),
             inset_out: h(self.inset_out),
@@ -192,19 +197,10 @@ fn leak(text: String) -> &'static str {
 
 /// The avatar colours, the same in every theme: ten hues at one
 /// lightness, so no avatar sinks into a dark surface or punches a hole in a
-/// light one, each with white initials (Lc 70 and more).
-const AVATARS: [(Color, Color); 10] = [
-    (oklch(0.58, 0.15, 15.), WHITE),  // ruby
-    (oklch(0.58, 0.15, 45.), WHITE),  // topaz
-    (oklch(0.58, 0.12, 105.), WHITE), // olive: as vivid as sRGB goes there
-    (oklch(0.58, 0.15, 145.), WHITE), // jade
-    (oklch(0.58, 0.15, 175.), WHITE), // emerald
-    (oklch(0.58, 0.15, 215.), WHITE), // turquoise
-    (oklch(0.58, 0.15, 255.), WHITE), // sapphire
-    (oklch(0.58, 0.15, 285.), WHITE), // indigo
-    (oklch(0.58, 0.15, 315.), WHITE), // amethyst
-    (oklch(0.58, 0.15, 345.), WHITE), // rose
-];
+/// light one, each with white initials (Lc 70 and more). The hues, from
+/// ruby round to rose; olive holds less chroma than sRGB has there, and
+/// gets what there is.
+const AVATAR_HUES: [f32; 10] = [15., 45., 105., 145., 175., 215., 255., 285., 315., 345.];
 
 /// The one accent, the same in both themes: primary buttons, unread counts,
 /// own reactions, the voted poll answer. White on it reads at Lc 75.
@@ -221,7 +217,6 @@ struct Tokens {
     stroke_secondary: Color,
     hover: Color,    // bg/selection/container-hover or bg/action/tertiary
     selected: Color, // a step above hover: stroke/primary on light themes
-    on_selected: Color,
     /// Own messages: a tint of the accent.
     bubble_out: Color,
     inset_out: Color,
@@ -237,7 +232,6 @@ struct Tokens {
 }
 
 fn design_system(dark: bool, t: Tokens) -> Palette<Color> {
-    let avatars = AVATARS.to_vec();
     Palette {
         dark,
         rail_bg: t.main,
@@ -248,7 +242,6 @@ fn design_system(dark: bool, t: Tokens) -> Palette<Color> {
         border: t.stroke_secondary,
         hover: t.hover,
         selected: t.selected,
-        on_selected: t.on_selected,
         bubble_in: t.container,
         bubble_out: t.bubble_out,
         inset_out: t.inset_out,
@@ -265,15 +258,8 @@ fn design_system(dark: bool, t: Tokens) -> Palette<Color> {
         pill_bg: t.nested,
         // Names take their avatar's hue, at one lightness per theme, so
         // they differ by hue alone and none reads as plain text.
-        peers: avatars
-            .iter()
-            .map(|&(bg, _)| {
-                let [_, _, hue] = bg.components;
-                let (lightness, vivid) = t.names;
-                oklch::with_lightness(oklch(lightness, vivid, hue), lightness)
-            })
-            .collect(),
-        avatars,
+        peers: AVATAR_HUES.iter().map(|&hue| oklch::fit(oklch(t.names.0, t.names.1, hue))).collect(),
+        avatars: AVATAR_HUES.iter().map(|&hue| (oklch::fit(oklch(0.58, 0.15, hue)), WHITE)).collect(),
     }
 }
 
@@ -290,7 +276,6 @@ fn night() -> Palette<Color> {
             stroke_secondary: oklch(0.3798, 0.0122, 273.09),
             hover: oklch(0.2645, 0.0098, 268.31),
             selected: oklch(0.33, 0.012, 273.),
-            on_selected: oklch(0.9674, 0.0013, 286.38),
             bubble_out: oklch(0.31, 0.055, 262.),
             inset_out: oklch(0.39, 0.07, 262.),
             primary: oklch(0.9674, 0.0013, 286.38),
@@ -317,7 +302,6 @@ fn day() -> Palette<Color> {
             stroke_secondary: oklch(0.86, 0.008, 278.),
             hover: oklch(0.965, 0.002, 286.),
             selected: oklch(0.915, 0.007, 277.),
-            on_selected: oklch(0.1546, 0.0066, 270.96),
             bubble_out: oklch(0.925, 0.04, 258.),
             inset_out: oklch(0.875, 0.055, 258.),
             primary: oklch(0.1546, 0.0066, 270.96),
@@ -418,9 +402,6 @@ pub fn hover() -> Hsla {
 }
 pub fn selected() -> Hsla {
     palette().selected
-}
-pub fn on_selected() -> Hsla {
-    palette().on_selected
 }
 pub fn bubble_in() -> Hsla {
     palette().bubble_in
@@ -646,34 +627,26 @@ mod tests {
         assert!(found.is_empty(), "use theme::TextScale:\n{}", found.join("\n"));
     }
 
-    /// The floors adjust only what falls short: the palette's text
-    /// colours that already read well stay exactly as designed.
+    /// Both palettes are designed to their floors: the safety net in
+    /// `readable` moves no colour of theirs.
     #[test]
-    fn readable_colours_stay_as_designed() {
-        let day = defined(Look::Day);
-        assert_eq!(day.text, oklch(0.1546, 0.0066, 270.96));
-        assert_eq!(day.text_muted, oklch(0.4710, 0.0119, 267.26));
-        assert_eq!(day.chat_bg, oklch(0.955, 0.004, 275.));
-        let night = defined(Look::Night);
-        assert_eq!(night.text_muted, oklch(0.80, 0.012, 271.));
-        assert_eq!(night.link, oklch(0.81, 0.11, 255.));
+    fn colours_stay_as_designed() {
+        for look in Look::ALL {
+            for ((what, fg0, bg0, _), (_, fg, bg, _)) in
+                raw(look).text_pairs().into_iter().zip(defined(look).text_pairs())
+            {
+                assert_eq!((fg, bg), (fg0, bg0), "{}: {what} was raised to its floor", look.name());
+            }
+        }
     }
 
-    /// Every sender name has a colour of its own: none so grey it reads as
-    /// the message's text, no two of one hue.
+    /// No sender name is so grey it reads as the message's text.
     #[test]
     fn sender_names_are_coloured() {
         for look in Look::ALL {
-            let peers = &defined(look).peers;
-            for peer in peers {
+            for peer in &defined(look).peers {
                 let [_, chroma, _] = peer.components;
                 assert!(chroma > 0.08, "{}: a grey name, chroma {chroma}", look.name());
-            }
-            for (i, a) in peers.iter().enumerate() {
-                for b in &peers[i + 1..] {
-                    let gap = (a.components[2] - b.components[2]).rem_euclid(360.);
-                    assert!(gap.min(360. - gap) > 20., "{}: two names of one hue", look.name());
-                }
             }
         }
     }

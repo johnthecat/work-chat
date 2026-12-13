@@ -1288,7 +1288,6 @@ impl ChatList {
 fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui::App) -> gpui::Div {
     // A selected row is a shade of grey: every colour reads on it as on the list.
     let muted = theme::text_muted();
-    let strong = theme::text();
     // In a group the sender has a line of their own over one line of the
     // message; elsewhere the message gets both lines.
     let (sender, text): (Option<SharedString>, SharedString) = match &room.last_message {
@@ -1362,7 +1361,7 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
             )]),
         )),
         (None, Some(sender)) => preview
-            .child(div().truncate().text_color(strong).child(sender))
+            .child(div().truncate().text_color(theme::text()).child(sender))
             .child(div().truncate().text_color(muted).child(text)),
         (None, None) => preview.child(div().line_clamp(2).text_ellipsis().text_color(muted).child(text)),
     };
@@ -1460,7 +1459,7 @@ fn list_row(selected: bool, avatar: impl IntoElement, text: impl IntoElement) ->
         .pl(px(ROW_INSET))
         .gap(px(ROW_INSET))
         .cursor_pointer()
-        .when(selected, |this| this.bg(theme::selected()).text_color(theme::on_selected()))
+        .when(selected, |this| this.bg(theme::selected()))
         .when(!selected, |this| this.hover(|this| this.bg(theme::hover())))
         .child(div().flex_none().child(avatar))
         .child(

@@ -1915,17 +1915,11 @@ impl MainView {
 
     /// Back to the chat list alone: no chat, panel or dialog open.
     pub(crate) fn demo_reset(&mut self, cx: &mut Context<Self>) {
-        self.close_chat(cx);
+        self.back_to_list(cx);
         self.scroll_spots.clear();
         self.space_home = None;
-        self.preview = None;
-        self.profile = None;
         self.close_settings(cx);
-        self.chat_list.update(cx, |list, cx| {
-            list.clear_selection(cx);
-            list.set_folder(Folder::All, cx);
-        });
-        cx.notify();
+        self.chat_list.update(cx, |list, cx| list.set_folder(Folder::All, cx));
     }
 
     /// The settings window, once open.

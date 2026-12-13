@@ -1161,8 +1161,10 @@ impl ChatView {
 
     // Threads -------------------------------------------------------------
 
+    /// Opens the thread list, in place of the calendar, or closes it.
     fn toggle_thread_list(&mut self, cx: &mut Context<Self>) {
         if self.thread_list.take().is_none() {
+            self.calendar = None;
             self.thread_list = Some(ThreadList::default());
             self.load_threads(cx);
         }
@@ -1785,12 +1787,14 @@ impl ChatView {
         )
     }
 
+    /// Opens the calendar, in place of the thread list, or closes it.
     fn toggle_calendar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_component::calendar::{CalendarEvent, CalendarState, Date};
         if self.calendar.take().is_some() {
             cx.notify();
             return;
         }
+        self.thread_list = None;
         let calendar = cx.new(|cx| CalendarState::new(window, cx));
         cx.subscribe(&calendar, |this, _, CalendarEvent::Selected(date), cx| {
             let Date::Single(Some(date)) = date else { return };
@@ -2916,19 +2920,12 @@ impl ChatView {
                     .py_1()
                     .rounded_lg()
                     .cursor_pointer()
-                    .when(ix == self.mention_ix, |this| this.bg(theme::selected()).text_color(theme::on_selected()))
+                    .when(ix == self.mention_ix, |this| this.bg(theme::selected()))
                     .when(ix != self.mention_ix, |this| this.hover(|this| this.bg(theme::hover())))
                     .child(avatar(person.user_id.as_str(), person.display_name(), person.avatar.as_ref(), px(28.), cx))
-                    .child(div().truncate().child(super::name::label(
-                        person.display_name(),
-                        if ix == self.mention_ix { theme::on_selected() } else { theme::text_muted() },
-                    )))
+                    .child(div().truncate().child(super::name::label(person.display_name(), theme::text_muted())))
                     .child(
-                        div()
-                            .text_small()
-                            .truncate()
-                            .text_color(if ix == self.mention_ix { theme::on_selected() } else { theme::text_muted() })
-                            .child(person.user_id.to_string()),
+                        div().text_small().truncate().text_color(theme::text_muted()).child(person.user_id.to_string()),
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.pick_mention(Some(ix), window, cx);
@@ -3230,22 +3227,12 @@ impl ChatView {
             .on_hover(super::float::tip("More"));
         super::float::dropdown("chat-more-menu", button, false, move |menu, _, _| {
             let (calendar, threads) = (view.clone(), view.clone());
-            menu.item(PopupMenuItem::new("Jump to Date…").icon(Lucide::CalendarDays).on_click(move |_, window, cx| {
-                calendar
-                    .update(cx, |this, cx| {
-                        this.thread_list = None;
-                        this.toggle_calendar(window, cx);
-                    })
-                    .ok();
+            menu.item(PopupMenuItem::new("Jump to date…").icon(Lucide::CalendarDays).on_click(move |_, window, cx| {
+                calendar.update(cx, |this, cx| this.toggle_calendar(window, cx)).ok();
             }))
             .item(PopupMenuItem::new("Threads").icon(Lucide::MessagesSquare).on_click(
                 move |_, _, cx| {
-                    threads
-                        .update(cx, |this, cx| {
-                            this.calendar = None;
-                            this.toggle_thread_list(cx);
-                        })
-                        .ok();
+                    threads.update(cx, |this, cx| this.toggle_thread_list(cx)).ok();
                 },
             ))
         })
@@ -3368,7 +3355,6 @@ impl ChatView {
                         .selected(self.calendar.is_some())
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
-                            this.thread_list = None;
                             this.toggle_calendar(window, cx);
                         })),
                 )
@@ -3380,7 +3366,6 @@ impl ChatView {
                         .selected(self.thread_list.is_some())
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            this.calendar = None;
                             this.toggle_thread_list(cx);
                         })),
                 )

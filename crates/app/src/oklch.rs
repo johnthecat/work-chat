@@ -36,6 +36,11 @@ pub fn with_lightness(color: Color, lightness: f32) -> Color {
     at(inside)
 }
 
+/// The colour itself, with its chroma cut to what sRGB can show.
+pub fn fit(color: Color) -> Color {
+    with_lightness(color, lightness(color))
+}
+
 fn in_srgb(color: Color) -> bool {
     const EPSILON: f32 = 1e-4;
     color.convert::<Srgb>().components.iter().all(|c| (-EPSILON..=1. + EPSILON).contains(c))
