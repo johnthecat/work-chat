@@ -184,12 +184,19 @@ impl MediaViewer {
         };
     }
 
+    /// Off macOS the system player plays it: the copy just decrypted, so it
+    /// isn't decrypted twice. A type that could run code goes the way of
+    /// any such file, through a confirmation.
     #[cfg(not(target_os = "macos"))]
     fn video_ready(&mut self, path: anyhow::Result<PathBuf>, item: MediaItem, cx: &mut Context<Self>) {
         match path {
-            Ok(_) => {
+            Ok(path) => {
                 self.video = Video::None;
-                cx.emit(ViewerEvent::OpenExternally(item));
+                if work_chat_core::media::opens_safely(&item.filename) {
+                    crate::external::open_file(&path);
+                } else {
+                    cx.emit(ViewerEvent::OpenExternally(item));
+                }
             }
             Err(error) => {
                 tracing::warn!("could not load video: {error:#}");
