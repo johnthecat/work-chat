@@ -841,6 +841,8 @@ fn toggle(
         .child(
             Switch::new(SharedString::from(format!("{id}-switch")))
                 .checked(checked)
+                // Its label is drawn beside it, by the row.
+                .accessibility_label(label)
                 // The click is the row's too: flipped there as well, the
                 // setting would end where it started.
                 .on_click(move |_, _, cx| {
