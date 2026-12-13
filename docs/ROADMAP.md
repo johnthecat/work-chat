@@ -18,10 +18,6 @@ Ground rules for everything here:
   has MSC4108 turned off.
 - [ ] **Sign the apps:** an Apple Developer ID (signed and notarized DMG) and
   Windows code signing.
-- [ ] **Save refreshed tokens on their own.** Each refresh reloads and saves
-  the whole session (`session.rs`), and `SavedSession::load()` deletes the
-  store when the keychain entry is missing. Add `update_auth` that touches
-  only the keychain secrets.
 - [ ] **Decrypt videos once off macOS.** The viewer decrypts a video only to
   hand it to the system player, which decrypts a second copy. Open the first.
 - [ ] **Members list in big rooms:** draw only the rows on screen ("Show all"

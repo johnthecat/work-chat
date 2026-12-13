@@ -304,10 +304,6 @@ impl SavedSession {
         }
     }
 
-    pub fn set_auth(&mut self, auth: AuthSession) {
-        self.auth = auth.into();
-    }
-
     pub fn load() -> Result<Option<Self>> {
         let json = match std::fs::read(session_file()?) {
             Ok(json) => json,
@@ -344,6 +340,15 @@ impl SavedSession {
         let path = session_file()?;
         create_private_dir(path.parent().expect("session file has a parent"))?;
         write_private(&path, &serde_json::to_vec_pretty(&metadata)?).context("writing saved session")
+    }
+
+    /// Replace the saved tokens, as after a refresh: only the keychain
+    /// entry changes, never the metadata file or the store, and a missing
+    /// entry fails rather than discarding anything.
+    pub fn update_auth(auth: AuthSession) -> Result<()> {
+        let mut secrets = keychain_read()?.context("the saved session has no keychain entry")?;
+        secrets.auth = auth.into();
+        keychain_write(&secrets)
     }
 
     /// Forget the saved session: keychain entry and metadata file.

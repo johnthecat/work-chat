@@ -327,11 +327,7 @@ fn spawn_session_watcher(
                     if *ended {
                         continue;
                     }
-                    let result = (|| {
-                        let mut saved = SavedSession::load()?.context("no saved session")?;
-                        saved.set_auth(client.session().context("no session")?);
-                        saved.save()
-                    })();
+                    let result = client.session().context("no session").and_then(SavedSession::update_auth);
                     if let Err(error) = result {
                         tracing::error!(%error, "could not save refreshed tokens");
                     }
