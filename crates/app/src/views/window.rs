@@ -65,6 +65,55 @@ pub fn open<V: Render + 'static>(
     })
 }
 
+/// Make `window` cover its display, for as long as it is open: closing it
+/// ends that.
+///
+/// On macOS it doesn't take a Space of its own, which would slide away
+/// from the app's other windows and back, slowly. It goes borderless over
+/// the whole screen, and the menu bar and Dock hide while the app is in
+/// front. Switching to another app brings them back, and that app's windows
+/// come over this one, as over any window. It can also join a full-screen
+/// Space the main window is in, rather than open on the desktop. Open it
+/// unshown (`show: false`): this shows it, once it can join.
+///
+/// Elsewhere it asks the window manager for full screen, which hides the
+/// taskbar or panels over that display.
+pub fn fullscreen(window: &Window) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::NSWindowCollectionBehavior;
+        if let Some(ns_window) = mac::ns_window(window) {
+            ns_window.setCollectionBehavior(
+                ns_window.collectionBehavior() | NSWindowCollectionBehavior::FullScreenAuxiliary,
+            );
+        }
+        window.activate_window();
+        if !window.is_simple_fullscreen() {
+            window.toggle_simple_fullscreen();
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    if !window.is_fullscreen() {
+        window.toggle_fullscreen();
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub mod mac {
+    use objc2::rc::Retained;
+    use objc2_app_kit::{NSView, NSWindow};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    /// The NSWindow behind a gpui window.
+    pub fn ns_window(window: &gpui::Window) -> Option<Retained<NSWindow>> {
+        let handle = HasWindowHandle::window_handle(window).ok()?;
+        let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return None };
+        // SAFETY: gpui's window handle is its NSView, alive as the window is.
+        let view: Retained<NSView> = unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<NSView>()) }?;
+        view.window()
+    }
+}
+
 /// What every window draws around its content: the top strip that moves it,
 /// its title bar off macOS, and the menus and tips over it. Kept by the
 /// window's view, one per window.

@@ -44,6 +44,8 @@ enum Screen {
     Settings,
     /// The chat list alone.
     List,
+    /// A chat's last photo in the viewer, full screen.
+    Viewer(&'static str),
 }
 
 /// Each screenshot: its name, its screen and the window's size.
@@ -59,6 +61,7 @@ const SHOTS: &[(&str, Screen, (f32, f32))] = &[
     ("narrow-list", Screen::List, NARROW_SIZE),
     ("narrow-chat", Screen::Chat("design"), NARROW_SIZE),
     ("narrow-info", Screen::Info("design"), NARROW_SIZE),
+    ("viewer", Screen::Viewer("design"), SHOT_SIZE),
 ];
 
 fn room(slug: &str) -> OwnedRoomId {
@@ -96,7 +99,9 @@ async fn run(main: &Entity<MainView>, dir: &std::path::Path, cx: &mut AsyncWindo
                 crate::theme::apply(choice, cx);
                 main.demo_reset(cx);
                 match screen {
-                    Screen::Chat(slug) | Screen::Info(slug) => main.demo_open_room(room(slug), cx),
+                    Screen::Chat(slug) | Screen::Info(slug) | Screen::Viewer(slug) => {
+                        main.demo_open_room(room(slug), cx)
+                    }
                     Screen::Space(slug) => main.demo_open_space(room(slug), cx),
                     Screen::Settings => main.open_settings(window, cx),
                     Screen::List => {}
@@ -106,24 +111,32 @@ async fn run(main: &Entity<MainView>, dir: &std::path::Path, cx: &mut AsyncWindo
                 window.activate_window();
                 window.refresh();
             })?;
-            // The info panel opens once its chat has.
+            // The info panel and the viewer open once their chat has.
             if let Screen::Info(slug) = screen {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 main.update_in(cx, |main, window, cx| main.demo_open_info(room(slug), window, cx))?;
             }
+            if let Screen::Viewer(_) = screen {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                main.update_in(cx, |main, window, cx| main.demo_open_viewer(window, cx))?;
+            }
             cx.background_executor().timer(SETTLE).await;
-            // Settings is a window of its own.
-            let settings = match screen {
+            // Settings and the viewer are windows of their own.
+            let own_window = match screen {
                 Screen::Settings => main.read_with(cx, |main, _| main.demo_settings_window()),
+                Screen::Viewer(_) => {
+                    Some(main.read_with(cx, |main, _| main.demo_viewer_window()).context("the viewer didn't open")?)
+                }
                 _ => None,
             };
-            let id = match settings {
-                Some(settings) => {
+            let id = match own_window {
+                Some(own) if matches!(screen, Screen::Settings) => {
                     // In front of the main window, which came forward above.
-                    cx.update(|_, cx| settings.update(cx, |_, window, _| window.activate_window()))??;
+                    cx.update(|_, cx| own.update(cx, |_, window, _| window.activate_window()))??;
                     cx.background_executor().timer(Duration::from_millis(500)).await;
-                    cx.update(|_, cx| settings.update(cx, |_, window, _| window_number(window)))??
+                    cx.update(|_, cx| own.update(cx, |_, window, _| window_number(window)))??
                 }
+                Some(own) => cx.update(|_, cx| own.update(cx, |_, window, _| window_number(window)))??,
                 None => cx.update(|window, _| window_number(window))?,
             }
             .context("no native window")?;
@@ -139,9 +152,55 @@ async fn run(main: &Entity<MainView>, dir: &std::path::Path, cx: &mut AsyncWindo
                 .await?;
             anyhow::ensure!(status.success(), "screencapture failed for {look}-{name}");
             println!("saved {look}-{name}.png");
+            if let Some(viewer) = own_window.filter(|_| matches!(screen, Screen::Viewer(_))) {
+                check_viewer(main, viewer, cx).await?;
+            }
         }
     }
     Ok(())
+}
+
+/// The viewer covers its display, and goes when the main window comes
+/// forward (as by ⌘`, or a notification), handing back the menu bar.
+async fn check_viewer(
+    main: &Entity<MainView>,
+    viewer: gpui::AnyWindowHandle,
+    cx: &mut AsyncWindowContext,
+) -> anyhow::Result<()> {
+    let (bounds, display) = cx.update(|_, cx| {
+        viewer.update(cx, |_, window, cx| (window.bounds(), window.display(cx).map(|display| display.bounds())))
+    })??;
+    let display = display.context("the viewer has no display")?;
+    anyhow::ensure!(bounds == display, "the viewer is at {bounds:?}, not over its display at {display:?}");
+    let mac = cfg!(target_os = "macos");
+    anyhow::ensure!(!mac || menu_bar_hides(), "the menu bar stays over the viewer");
+    cx.update(|window, cx| {
+        cx.activate(true);
+        window.activate_window();
+    })?;
+    cx.background_executor().timer(Duration::from_millis(500)).await;
+    anyhow::ensure!(
+        main.read_with(cx, |main, _| main.demo_viewer_window()).is_none(),
+        "the viewer stayed open over the main window"
+    );
+    anyhow::ensure!(!mac || !menu_bar_hides(), "the menu bar stayed hidden after the viewer closed");
+    println!("viewer: covered its display, closed as the main window came forward, menu bar back");
+    Ok(())
+}
+
+/// Whether the app hides the menu bar while in front (macOS).
+fn menu_bar_hides() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSApplication, NSApplicationPresentationOptions};
+        objc2::MainThreadMarker::new().is_some_and(|mtm| {
+            NSApplication::sharedApplication(mtm)
+                .presentationOptions()
+                .contains(NSApplicationPresentationOptions::AutoHideMenuBar)
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
 }
 
 /// The window's number in the window server, which screencapture takes.

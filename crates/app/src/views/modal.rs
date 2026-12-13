@@ -19,9 +19,9 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Context, DefiniteLength, ElementId, Entity, EventEmitter, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, DefiniteLength, ElementId, Entity, EventEmitter, FontWeight, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Icon, Sizable as _, StyledExt as _,
@@ -66,12 +66,10 @@ pub struct Modal {
     title: Option<SharedString>,
     icon: Option<Lucide>,
     header: Vec<AnyElement>,
-    focus: Option<FocusHandle>,
     width: Pixels,
     height: Option<DefiniteLength>,
     max_height: Option<DefiniteLength>,
     scroll: bool,
-    bare: bool,
     backdrop_closes: bool,
     style: StyleRefinement,
     children: Vec<AnyElement>,
@@ -93,12 +91,10 @@ impl Modal {
             title: None,
             icon: None,
             header: Vec::new(),
-            focus: None,
             width: px(440.),
             height: None,
             max_height: None,
             scroll: false,
-            bare: false,
             backdrop_closes: true,
             style,
             children: Vec::new(),
@@ -124,13 +120,6 @@ impl Modal {
     /// button, such as a spinner.
     pub fn header_child(mut self, child: impl IntoElement) -> Self {
         self.header.push(child.into_any_element());
-        self
-    }
-
-    /// Where focus goes when it opens, and goes back to if it slips out.
-    /// By default the modal itself, where Escape still works.
-    pub fn focus(mut self, focus: &FocusHandle) -> Self {
-        self.focus = Some(focus.clone());
         self
     }
 
@@ -186,13 +175,6 @@ impl Modal {
         self.backdrop_closes = false;
         self
     }
-
-    /// No dimmed layer, card or header: the content covers the window and
-    /// draws its own (the media viewer). Escape still closes it.
-    pub fn bare(mut self) -> Self {
-        self.bare = true;
-        self
-    }
 }
 
 /// The body: what is under the header.
@@ -218,21 +200,17 @@ impl RenderOnce for Modal {
         if topmost {
             // Once this frame is on screen, so that what the dialog focused
             // while drawing counts as inside it.
-            let (host, target) = (host.clone(), self.focus.clone().unwrap_or_else(|| host.clone()));
+            let host = host.clone();
             window.defer(cx, move |window, cx| {
                 if !host.contains_focused(window, cx) {
-                    target.focus(window, cx);
+                    host.focus(window, cx);
                 }
             });
         }
 
         let close = self.on_close.clone();
         let title = self.title.clone();
-        let content = if self.bare {
-            div().id(id.clone()).absolute().inset_0().occlude().children(self.children).into_any_element()
-        } else {
-            self.card()
-        };
+        let content = self.card();
         let mut layer = gpui_base::Dialog::new(cx)
             .focus_handle(host)
             .layer(layer, topmost)

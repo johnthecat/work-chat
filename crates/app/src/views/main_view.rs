@@ -45,7 +45,7 @@ use super::{
     settings::{self, Section, SettingsAction, SettingsEvent, SettingsView},
     space_home::{SpaceHome, SpaceHomeEvent},
     verification::{VerificationDialog, VerificationEvent},
-    viewer::{GalleryItem, MediaViewer, ViewerEvent},
+    viewer::{self, GalleryItem, MediaViewer, ViewerEvent},
     window,
 };
 use gpui_kit_assets::IconName as Lucide;
@@ -111,7 +111,9 @@ pub struct MainView {
     /// A room the user is not in: invitation, pending request, search, link.
     preview: Option<Entity<RoomPreview>>,
     profile: Option<Entity<ProfilePanel>>,
-    viewer: Option<Entity<MediaViewer>>,
+    /// The media viewer's window, while open: its view goes with it.
+    viewer: Option<(AnyWindowHandle, WeakEntity<MediaViewer>)>,
+    viewer_opening: bool,
     recovery: RecoveryStatus,
     recovery_key: Entity<InputState>,
     recovery_busy: bool,
@@ -245,9 +247,13 @@ impl MainView {
             this.chat_list.update(cx, |list, cx| list.open_room(room_id, cx));
         })
         .detach();
-        // The settings window goes with this screen: closed with the main
-        // window (off macOS), or on signing out.
-        cx.on_release(|this, cx| this.close_settings(cx)).detach();
+        // The settings and viewer windows go with this screen: closed with
+        // the main window (off macOS), or on signing out.
+        cx.on_release(|this, cx| {
+            this.close_settings(cx);
+            this.close_viewer(cx);
+        })
+        .detach();
 
         Self {
             session,
@@ -257,6 +263,7 @@ impl MainView {
             preview: None,
             profile: None,
             viewer: None,
+            viewer_opening: false,
             recovery: RecoveryStatus::Unknown,
             recovery_key,
             recovery_busy: false,
@@ -890,24 +897,7 @@ impl MainView {
                         0
                     }
                 };
-                let session = self.session.clone();
-                let viewer = cx.new(|cx| MediaViewer::new(session, gallery, index, window, cx));
-                cx.subscribe_in(&viewer, window, |this, _, event, window, cx| match event {
-                    ViewerEvent::Close => {
-                        this.viewer = None;
-                        // Back to typing in the chat.
-                        if let Some(chat) = &this.chat {
-                            chat.update(cx, |chat, cx| chat.focus_composer(window, cx));
-                        }
-                        cx.notify();
-                    }
-                    ViewerEvent::OpenExternally(item, decrypted) => {
-                        this.open_externally(item.clone(), decrypted.clone(), window, cx)
-                    }
-                })
-                .detach();
-                self.viewer = Some(viewer);
-                cx.notify();
+                self.open_viewer(gallery, index, window, cx);
             }
             ChatEvent::OpenFile(item) => self.open_externally(item.clone(), None, window, cx),
             ChatEvent::VerifyUser(user_id) => self.verify_user(user_id.clone(), cx),
@@ -937,6 +927,83 @@ impl MainView {
                 cx.notify();
             }
         }
+    }
+
+    /// Show `gallery` from `index` in the viewer, full screen in a window of
+    /// its own on this window's display, in place of one already open.
+    fn open_viewer(&mut self, gallery: Vec<GalleryItem>, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer_opening {
+            return;
+        }
+        self.close_viewer(cx);
+        self.viewer_opening = true;
+        let session = self.session.clone();
+        let main = cx.entity().downgrade();
+        let main_window = window.window_handle();
+        let opening = window::open(
+            viewer::window_options(window, cx),
+            move |window, cx| {
+                let view = cx.new(|cx| MediaViewer::new(session, gallery, index, window, cx));
+                let own = window.window_handle();
+                cx.subscribe(&view, {
+                    let main = main.clone();
+                    move |_, event: &ViewerEvent, cx| Self::on_viewer_event(&main, main_window, event, cx)
+                })
+                .detach();
+                // However the window goes: closed here, by the system, or
+                // as another window came forward.
+                cx.observe_release(&view, {
+                    let main = main.clone();
+                    move |_, cx| {
+                        main.update(cx, |this, _| {
+                            if this.viewer.as_ref().is_some_and(|(handle, _)| *handle == own) {
+                                this.viewer = None;
+                            }
+                        })
+                        .ok();
+                    }
+                })
+                .detach();
+                main.update(cx, |this, _| this.viewer = Some((own, view.downgrade()))).ok();
+                view
+            },
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |this, cx| {
+                this.viewer_opening = false;
+                match opened {
+                    Ok(handle) => {
+                        handle.update(cx, |_, window, _| window::fullscreen(window)).ok();
+                    }
+                    Err(error) => tracing::warn!("could not open the media viewer: {error:#}"),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// What the viewer asks for, done in the main window.
+    fn on_viewer_event(main: &WeakEntity<Self>, main_window: AnyWindowHandle, event: &ViewerEvent, cx: &mut App) {
+        main_window
+            .update(cx, |_, window, cx| {
+                main.update(cx, |this, cx| match event {
+                    ViewerEvent::Close => {
+                        this.close_viewer(cx);
+                        // Back to typing in the chat.
+                        window.activate_window();
+                        if let Some(chat) = &this.chat {
+                            chat.update(cx, |chat, cx| chat.focus_composer(window, cx));
+                        }
+                    }
+                    ViewerEvent::OpenExternally(item, decrypted) => {
+                        this.open_externally(item.clone(), decrypted.clone(), window, cx)
+                    }
+                })
+            })
+            .ok();
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1335,12 +1402,10 @@ impl MainView {
         .detach();
     }
 
-    /// Close the photo or video viewer, if open: the window was closed
-    /// but the app goes on (macOS).
-    #[cfg(target_os = "macos")]
-    pub fn close_viewer(&mut self, cx: &mut Context<Self>) {
-        if self.viewer.take().is_some() {
-            cx.notify();
+    /// Close the photo or video viewer's window, if open.
+    pub fn close_viewer(&mut self, cx: &mut App) {
+        if let Some((handle, _)) = self.viewer.take() {
+            handle.update(cx, |_, window, _| window.remove_window()).ok();
         }
     }
 
@@ -1353,7 +1418,7 @@ impl MainView {
         self.verification = None;
         self.chat = None;
         self.profile = None;
-        self.viewer = None;
+        self.close_viewer(cx);
         cx.notify();
         let session = self.session.clone();
         runtime::run(cx, async move { session.logout().await }, |_, result, cx| {
@@ -1774,7 +1839,6 @@ impl Render for MainView {
             banner if columns.pane() => (banner, None),
             banner => (None, banner),
         };
-        let viewer = self.viewer.clone();
         let verification = self.verification.clone();
         let forward = self.forward.as_ref().map(|(dialog, _, _)| dialog.clone());
         let picker = self.picker.clone();
@@ -1843,7 +1907,6 @@ impl Render for MainView {
                     .map(|card| motion::fade_in("incoming-call", motion::SOFT, div().absolute().inset_0().child(card))),
             )
             // Modals: each lays itself over the whole window, the newest on top.
-            .children(viewer)
             .children(forward)
             .children(picker)
             .children(self.chat_picker.clone())
@@ -1917,7 +1980,22 @@ impl MainView {
         self.scroll_spots.clear();
         self.space_home = None;
         self.close_settings(cx);
+        self.close_viewer(cx);
         self.chat_list.update(cx, |list, cx| list.set_folder(Folder::All, cx));
+    }
+
+    /// The open chat's last photo, in the viewer.
+    pub(crate) fn demo_open_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = &self.chat else { return };
+        let gallery = chat.read(cx).media_gallery();
+        if let Some(index) = gallery.iter().rposition(|item| !item.is_video) {
+            self.open_viewer(gallery, index, window, cx);
+        }
+    }
+
+    /// The viewer's window, once open.
+    pub(crate) fn demo_viewer_window(&self) -> Option<AnyWindowHandle> {
+        self.viewer.as_ref().map(|(handle, _)| *handle)
     }
 
     /// The settings window, once open.

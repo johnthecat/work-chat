@@ -1,21 +1,26 @@
-//! Full-window media viewer: every photo and video of the open chat, with
-//! arrows (and ← →) between them, pinch / click / ⌘-scroll zoom with
-//! panning, and an in-app player for videos.
+//! The media viewer: every photo and video of the open chat, full screen in
+//! a window of its own, with arrows (and ← →) between them, pinch / click /
+//! ⌘-scroll zoom with panning, and an in-app player for videos (macOS; the
+//! system's player elsewhere).
+//!
+//! It closes with Escape, its close button or a click beside the media, and
+//! when another window of the app's comes forward (the main window by ⌘`, a
+//! notification or an AI agent, the settings), which it would otherwise
+//! cover. Switching to another app leaves it open, behind that app.
 
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
+    AnyElement, App, Bounds, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
     ParentElement as _, PinchEvent, Pixels, Point, Render, ScrollEvent, SharedString, Size,
-    StatefulInteractiveElement as _, Styled, StyledImage as _, Task, Window, canvas, div, img, point,
-    prelude::FluentBuilder as _, px, size,
+    StatefulInteractiveElement as _, Styled, StyledImage as _, Task, Window, WindowBounds, WindowOptions, canvas, div,
+    img, point, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::{Icon, h_flex, spinner::Spinner, v_flex};
 use gpui_kit_assets::IconName as Lucide;
 use work_chat_core::{Session, media::MediaSize, timeline::MediaItem};
 
-use super::modal::{self, Modal};
 use crate::theme::TextScale as _;
 #[cfg(target_os = "macos")]
 use crate::video::VideoPlayer;
@@ -61,6 +66,9 @@ enum Video {
     Loading,
     #[cfg(target_os = "macos")]
     Playing(VideoPlayer),
+    /// Handed to the system's player, from this decrypted copy.
+    #[cfg(not(target_os = "macos"))]
+    External(PathBuf),
     Failed(SharedString),
 }
 
@@ -103,6 +111,12 @@ impl MediaViewer {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        cx.observe_window_activation(window, |_, window, cx| {
+            if !window.is_window_active() {
+                close_if_covering(window.window_handle(), cx);
+            }
+        })
+        .detach();
         let mut this = Self {
             session,
             index: index.min(gallery.len().saturating_sub(1)),
@@ -191,7 +205,7 @@ impl MediaViewer {
     fn video_ready(&mut self, path: anyhow::Result<PathBuf>, item: MediaItem, cx: &mut Context<Self>) {
         match path {
             Ok(path) => {
-                self.video = Video::None;
+                self.video = Video::External(path.clone());
                 cx.emit(ViewerEvent::OpenExternally(item, Some(path)));
             }
             Err(error) => {
@@ -247,6 +261,7 @@ impl MediaViewer {
     fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let video = self.current().is_some_and(|c| c.is_video);
         match event.keystroke.key.as_str() {
+            "escape" => cx.emit(ViewerEvent::Close),
             "left" if video && event.keystroke.modifiers.shift => self.seek_by(-5., cx),
             "right" if video && event.keystroke.modifiers.shift => self.seek_by(5., cx),
             "left" => self.go(-1, cx),
@@ -424,7 +439,7 @@ impl MediaViewer {
             MediaState::Loading => return centered(Spinner::new().into_any_element()),
             MediaState::Failed => {
                 return centered(
-                    div().text_color(theme::text_muted()).child("Could not load this image").into_any_element(),
+                    div().text_color(night().text_muted).child("Could not load this image").into_any_element(),
                 );
             }
         };
@@ -464,32 +479,12 @@ impl MediaViewer {
             }
             Video::Failed(message) => {
                 let message = message.clone();
-                let item = current.item.clone();
-                centered(
-                    v_flex()
-                        .items_center()
-                        .gap_3()
-                        .child(div().text_color(theme::text_muted()).child(message))
-                        .child(
-                            h_flex()
-                                .id("viewer-open-external")
-                                .gap_2()
-                                .px_4()
-                                .py_2()
-                                .rounded_lg()
-                                .cursor_pointer()
-                                .bg(theme::hover())
-                                .child(Icon::new(Lucide::ExternalLink).size(px(16.)))
-                                .child("Open in default app")
-                                .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    if event.standard_click() {
-                                        cx.emit(ViewerEvent::OpenExternally(item.clone(), None));
-                                    }
-                                })),
-                        )
-                        .into_any_element(),
-                )
+                open_elsewhere(message, "Open in default app", current.item.clone(), None, cx)
+            }
+            #[cfg(not(target_os = "macos"))]
+            Video::External(path) => {
+                let path = path.clone();
+                open_elsewhere("Playing in your default app".into(), "Open again", current.item.clone(), Some(path), cx)
             }
             Video::Loading | Video::None => {
                 let poster = current.item.thumbnail.as_ref().and_then(|thumb| {
@@ -538,7 +533,7 @@ impl MediaViewer {
                 .p_1()
                 .rounded_md()
                 .cursor_pointer()
-                .hover(|this| this.bg(theme::hover()))
+                .hover(|this| this.bg(night().hover))
                 .child(Icon::new(icon).size(px(20.)))
         };
         Some(
@@ -591,7 +586,7 @@ impl MediaViewer {
                             }
                         })),
                 )
-                .child(div().flex_none().text_small().text_color(theme::text_muted()).child(time))
+                .child(div().flex_none().text_small().text_color(night().text_muted).child(time))
                 .child(
                     icon_button("viewer-mute", if player.is_muted() { Lucide::VolumeX } else { Lucide::Volume2 })
                         .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
@@ -615,6 +610,89 @@ impl MediaViewer {
 fn logical_size(width: u32, height: u32, window: &Window) -> Size<Pixels> {
     let scale = window.scale_factor();
     size(px(width as f32 / scale), px(height as f32 / scale))
+}
+
+/// A message where the video would be, with a button that hands the file
+/// to the system's player: the copy already decrypted, if there is one.
+fn open_elsewhere(
+    message: SharedString,
+    label: &'static str,
+    item: MediaItem,
+    decrypted: Option<PathBuf>,
+    cx: &mut Context<MediaViewer>,
+) -> AnyElement {
+    centered(
+        v_flex()
+            .items_center()
+            .gap_3()
+            .child(div().text_color(night().text_muted).child(message))
+            .child(
+                h_flex()
+                    .id("viewer-open-external")
+                    .gap_2()
+                    .px_4()
+                    .py_2()
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .bg(night().hover)
+                    .child(Icon::new(Lucide::ExternalLink).size(px(16.)))
+                    .child(label)
+                    // The stage beneath takes a press as a click beside the media.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        if event.standard_click() {
+                            cx.emit(ViewerEvent::OpenExternally(item.clone(), decrypted.clone()));
+                        }
+                    })),
+            )
+            .into_any_element(),
+    )
+}
+
+/// The viewer's window, which lost the focus: closed if another window of
+/// the app's took it, which it would cover; left open if another app did.
+/// Which window took it is known once the switch is over.
+fn close_if_covering(own: gpui::AnyWindowHandle, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        cx.update(|cx| {
+            if let Some(active) = cx.active_window()
+                && active != own
+                && !super::float::is_float(active, cx)
+            {
+                own.update(cx, |_, window, _| window.remove_window()).ok();
+            }
+        })
+    })
+    .detach();
+}
+
+/// The viewer's window: over the whole display `parent` is on. It goes full
+/// screen once open ([`super::window::fullscreen`]); on Windows it opens so.
+pub fn window_options(parent: &Window, cx: &App) -> WindowOptions {
+    let display = parent.display(cx);
+    let bounds = display.as_ref().map_or_else(|| parent.bounds(), |display| display.bounds());
+    WindowOptions {
+        window_bounds: Some(if cfg!(windows) {
+            WindowBounds::Fullscreen(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        }),
+        // No title: what is shown is nobody's business in the window lists.
+        titlebar: None,
+        focus: true,
+        // macOS shows it once it can join a full-screen Space.
+        show: !cfg!(target_os = "macos"),
+        is_movable: false,
+        display_id: display.map(|display| display.id()),
+        app_id: Some(crate::APP_ID.to_owned()),
+        ..Default::default()
+    }
+}
+
+/// The viewer is dark in both looks: it takes the night palette's colours.
+fn night() -> &'static theme::Palette {
+    theme::palette_of(theme::Look::Night)
 }
 
 fn centered(child: AnyElement) -> AnyElement {
@@ -652,7 +730,7 @@ impl Render for MediaViewer {
                 .p_1()
                 .rounded_md()
                 .cursor_pointer()
-                .hover(|this| this.bg(theme::hover()))
+                .hover(|this| this.bg(night().hover))
                 .child(Icon::new(icon).size(px(22.)))
         };
         let zoomed = self.zoom > 1.;
@@ -669,13 +747,9 @@ impl Render for MediaViewer {
             .on_key_down(cx.listener(Self::on_key))
             .child(
                 h_flex()
-                    .relative()
-                    .child(super::window::drag::area())
                     .flex_none()
                     .h(px(56.))
-                    // Clear the macOS window buttons, drawn over the content.
-                    .pl(px(if cfg!(target_os = "macos") { 84. } else { 16. }))
-                    .pr_4()
+                    .px_4()
                     .gap_3()
                     .child(
                         v_flex()
@@ -687,14 +761,14 @@ impl Render for MediaViewer {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(super::name::short(&current.sender_name)),
                             )
-                            .child(div().text_small().text_color(theme::text_muted()).child(when)),
+                            .child(div().text_small().text_color(night().text_muted).child(when)),
                     )
-                    .children(counter.map(|counter| div().text_small().text_color(theme::text_muted()).child(counter)))
+                    .children(counter.map(|counter| div().text_small().text_color(night().text_muted).child(counter)))
                     .when(zoomed, |this| {
                         this.child(
                             div()
                                 .text_small()
-                                .text_color(theme::text_muted())
+                                .text_color(night().text_muted)
                                 .child(format!("{:.0}%", self.zoom * 100.)),
                         )
                     })
@@ -781,10 +855,6 @@ impl Render for MediaViewer {
                     .clone()
                     .map(|caption| div().flex_none().px_6().pb_4().text_center().child(caption)),
             );
-        Modal::new("viewer", modal::emit(cx, || ViewerEvent::Close))
-            .bare()
-            .focus(&self.focus)
-            .child(viewer)
-            .into_any_element()
+        viewer.text_color(night().text).into_any_element()
     }
 }
