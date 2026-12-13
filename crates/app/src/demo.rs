@@ -100,7 +100,21 @@ async fn run(main: &Entity<MainView>, dir: &std::path::Path, cx: &mut AsyncWindo
                 main.update_in(cx, |main, window, cx| main.demo_open_info(room(slug), window, cx))?;
             }
             cx.background_executor().timer(SETTLE).await;
-            let id = cx.update(|window, _| window_number(window))?.context("no native window")?;
+            // Settings is a window of its own.
+            let settings = match screen {
+                Screen::Settings => main.read_with(cx, |main, _| main.demo_settings_window()),
+                _ => None,
+            };
+            let id = match settings {
+                Some(settings) => {
+                    // In front of the main window, which came forward above.
+                    cx.update(|_, cx| settings.update(cx, |_, window, _| window.activate_window()))??;
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    cx.update(|_, cx| settings.update(cx, |_, window, _| window_number(window)))??
+                }
+                None => cx.update(|window, _| window_number(window))?,
+            }
+            .context("no native window")?;
             let path = dir.join(format!("{look}-{name}.png"));
             let status = cx
                 .background_spawn(async move {

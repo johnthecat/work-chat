@@ -77,11 +77,11 @@ impl Permissions {
         match (self.sending, direct) {
             (Sending::Everywhere, _) | (Sending::DirectChats, true) | (Sending::GroupChats, false) => Ok(()),
             (Sending::DirectChats, false) => Err("the user lets agents send to direct chats only; they can change \
-                                                  it in Work Chat: Settings > Privacy and security > AI agents"),
+                                                  it in Work Chat: Settings > AI agents"),
             (Sending::GroupChats, true) => Err("the user lets agents send to group chats only; they can change it \
-                                                in Work Chat: Settings > Privacy and security > AI agents"),
+                                                in Work Chat: Settings > AI agents"),
             (Sending::Nowhere, _) => Err("the user hasn't let agents send messages; they can in Work Chat: \
-                                          Settings > Privacy and security > AI agents"),
+                                          Settings > AI agents"),
         }
     }
 }

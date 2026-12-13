@@ -22,10 +22,6 @@ use super::{
 use crate::theme;
 use crate::theme::TextScale as _;
 
-/// Room above the first folder: for the window buttons on macOS, which
-/// sit over the content; elsewhere the title bar holds them.
-const TOP_INSET: f32 = if cfg!(target_os = "macos") { 38. } else { 8. };
-
 /// The rail's width: it shows at every window size.
 pub const WIDTH: f32 = 84.;
 
@@ -67,7 +63,7 @@ pub fn render(list: &ChatList, _: &mut Window, cx: &mut Context<ChatList>) -> im
         // chat or the list beside them.
         .border_r_1()
         .border_color(theme::divider())
-        .pt(px(TOP_INSET))
+        .pt(px(super::window::BUTTONS_INSET))
         .child(v_flex().id("rail-scroll").flex_1().overflow_y_scroll().gap_1().children(items))
         .child(account_button(list, cx))
         .child(
@@ -83,7 +79,7 @@ pub fn render(list: &ChatList, _: &mut Window, cx: &mut Context<ChatList>) -> im
                 .child(div().text_caption().child("Settings"))
                 .on_click(cx.listener(|_, event: &ClickEvent, _, cx| {
                     if event.standard_click() {
-                        cx.emit(ChatListEvent::Settings(SettingsAction::Open));
+                        cx.emit(ChatListEvent::Settings(SettingsAction::Open(settings::Section::Account)));
                     }
                 })),
         )

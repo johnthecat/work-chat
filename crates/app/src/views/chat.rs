@@ -3251,7 +3251,7 @@ impl ChatView {
         h_flex()
             .id("chat-header")
             .relative()
-            .child(super::window_drag::area())
+            .child(super::window::drag::area())
             .h(px(super::layout::HEADER_HEIGHT))
             .flex_none()
             .px_4()

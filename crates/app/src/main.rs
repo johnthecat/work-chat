@@ -24,10 +24,9 @@ mod theme;
 mod update;
 mod video;
 mod views;
-mod window_place;
 
-use gpui::{App, AppContext as _, Bounds, Styled as _, TaskExt as _, WindowBounds, WindowOptions, px, size};
-use gpui_component::{Root, TitleBar};
+use gpui::{App, AppContext as _, Bounds, TaskExt as _, WindowBounds, WindowOptions, px, size};
+use views::window;
 
 /// The app’s name, for the system. A development (debug) build says so, to
 /// tell it from an installed copy running beside it.
@@ -111,49 +110,41 @@ fn main() {
         // Narrow enough for one column beside the rail: the chat list, a
         // chat or its info (views::layout).
         let minimum = (480., 480.);
-        let bounds = window_place::initial(minimum, cx);
+        let bounds = window::place::initial(minimum, cx);
         // Screenshots are all the same size.
         #[cfg(feature = "demo")]
         let bounds = demo::window_bounds(cx).unwrap_or(bounds);
-        let options = WindowOptions {
-            window_bounds: Some(bounds),
-            // Off macOS, AppView draws the title bar and the window buttons.
-            titlebar: Some(gpui::TitlebarOptions { title: Some(APP_NAME.into()), ..TitleBar::title_bar_options() }),
-            app_id: Some(APP_ID.to_owned()),
-            window_min_size: Some(size(px(minimum.0), px(minimum.1))),
-            // On macOS the app moves the window from its top strip itself
-            // (views::window_drag); off macOS this does nothing.
-            app_owns_titlebar_drag: true,
-            ..Default::default()
-        };
-        cx.open_window(options, |window, cx| {
-            // "System" follows light and dark mode as it changes.
-            window
-                .observe_window_appearance(|_, cx| {
-                    let choice = settings::get(cx).theme;
-                    if choice == work_chat_core::settings::ThemeChoice::System {
-                        theme::apply(choice, cx);
+        let options = window::options(APP_NAME, bounds, size(px(minimum.0), px(minimum.1)));
+        let main = window::open(
+            options,
+            |window, cx| {
+                // "System" follows light and dark mode as it changes.
+                window
+                    .observe_window_appearance(|_, cx| {
+                        let choice = settings::get(cx).theme;
+                        if choice == work_chat_core::settings::ThemeChoice::System {
+                            theme::apply(choice, cx);
+                        }
+                    })
+                    .detach();
+                let app = cx.new(|cx| views::AppView::new(window, cx));
+                // On macOS closing the window only hides the app, as Mac apps
+                // do: it keeps syncing and notifying until it is quit. A video
+                // open in the viewer closes, rather than play on unseen.
+                #[cfg(target_os = "macos")]
+                window.on_window_should_close(cx, {
+                    let app = app.downgrade();
+                    move |_, cx| {
+                        app.update(cx, |app, cx| app.window_closed(cx)).ok();
+                        cx.hide();
+                        false
                     }
-                })
-                .detach();
-            let app = cx.new(|cx| views::AppView::new(window, cx));
-            // On macOS closing the window only hides the app, as Mac apps
-            // do: it keeps syncing and notifying until it is quit. A video
-            // open in the viewer closes, rather than play on unseen.
-            #[cfg(target_os = "macos")]
-            window.on_window_should_close(cx, {
-                let app = app.downgrade();
-                move |_, cx| {
-                    app.update(cx, |app, cx| app.window_closed(cx)).ok();
-                    cx.hide();
-                    false
-                }
-            });
-            // The type scale's body size for all text, dialogs and menus
-            // included; the rem size stays the library's, for spacing.
-            cx.new(|cx| Root::new(app, window, cx).text_size(theme::font::BODY))
-        })
-        .detach_and_log_err(cx);
+                });
+                app
+            },
+            cx,
+        );
+        main.detach_and_log_err(cx);
         views::float::init(cx);
         cx.on_window_closed(|cx, _| {
             // Menus and tooltips close with their window.
@@ -195,11 +186,7 @@ fn already_running() {
             is_resizable: false,
             ..Default::default()
         };
-        cx.open_window(options, |window, cx| {
-            let view = cx.new(|_| AlreadyRunning);
-            cx.new(|cx| Root::new(view, window, cx).text_size(theme::font::BODY))
-        })
-        .detach_and_log_err(cx);
+        window::open(options, |_, cx| cx.new(|_| AlreadyRunning), cx).detach_and_log_err(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);
     });

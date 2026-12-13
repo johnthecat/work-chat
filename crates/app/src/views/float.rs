@@ -673,12 +673,7 @@ fn realize(id: u64, window: &mut Window, cx: &mut App) {
             let view = cx.new(|cx| FloatView::new(kind, content, margin, watch, window, cx));
             // The library paints the theme's background over the whole window;
             // here only the surface itself is drawn, on the desktop.
-            cx.new(|cx| {
-                gpui_component::Root::new(view, window, cx)
-                    .text_size(crate::theme::font::BODY)
-                    .bg(gpui::transparent_black())
-                    .rounded(px(0.))
-            })
+            cx.new(|cx| super::window::root(view, window, cx).bg(gpui::transparent_black()).rounded(px(0.)))
         }
     };
 

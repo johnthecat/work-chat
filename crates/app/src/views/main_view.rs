@@ -6,9 +6,10 @@ use std::{
 };
 
 use gpui::{
-    AnyView, AppContext as _, Context, DispatchPhase, Entity, EventEmitter, HitboxBehavior, IntoElement, MouseButton,
-    MouseDownEvent, NavigationDirection, ParentElement as _, Render, ScrollDelta, ScrollEvent, SharedString,
-    StyleRefinement, Styled as _, Task, TouchPhase, Window, canvas, div, prelude::FluentBuilder as _, px,
+    AnyView, AnyWindowHandle, App, AppContext as _, Context, DispatchPhase, Entity, EventEmitter, HitboxBehavior,
+    IntoElement, MouseButton, MouseDownEvent, NavigationDirection, ParentElement as _, Render, ScrollDelta,
+    ScrollEvent, SharedString, StyleRefinement, Styled as _, Task, TouchPhase, WeakEntity, Window, canvas, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _,
@@ -30,7 +31,6 @@ use super::swipe::{Moved, Swipe, Toward};
 use super::{
     chat::{CallsAvailable, ChatEvent, ChatView, ScrollSpot},
     chat_list::{ChatList, ChatListEvent, Folder},
-    devices::{DevicesDialog, DevicesEvent},
     edit_dialog::{EditDialog, EditEvent, Field},
     forward::{ForwardDialog, ForwardEvent},
     layout::{self, Columns, ListMode},
@@ -42,10 +42,11 @@ use super::{
     qr_login::{QrMode, QrOutcome, QrPanel},
     recovery::{RecoveryDialog, RecoveryEvent, RecoveryMode},
     room_preview::{PreviewEvent, PreviewSource, RoomPreview},
-    settings::{SettingsAction, SettingsDialog, SettingsEvent},
+    settings::{self, Section, SettingsAction, SettingsEvent, SettingsView},
     space_home::{SpaceHome, SpaceHomeEvent},
     verification::{VerificationDialog, VerificationEvent},
     viewer::{GalleryItem, MediaViewer, ViewerEvent},
+    window,
 };
 use gpui_kit_assets::IconName as Lucide;
 
@@ -69,7 +70,6 @@ enum EditTarget {
     ReportMessage(OwnedRoomId, OwnedEventId),
     ReportUser(OwnedUserId),
     Profile,
-    Keywords,
     Password,
     ExportKeys(std::path::PathBuf),
     ImportKeys(std::path::PathBuf),
@@ -119,8 +119,9 @@ pub struct MainView {
     /// Whether this device is verified; `None` while unknown.
     device_verified: Option<bool>,
     verification: Option<Entity<VerificationDialog>>,
-    devices: Option<Entity<DevicesDialog>>,
-    settings: Option<Entity<SettingsDialog>>,
+    /// The settings window, while open: its view goes with it.
+    settings: Option<(AnyWindowHandle, WeakEntity<SettingsView>)>,
+    settings_opening: bool,
     /// Showing a code for a new device to sign in with, while it runs.
     link_device: Option<Entity<QrPanel<()>>>,
     room_settings: Option<Entity<super::room_settings::RoomSettingsDialog>>,
@@ -244,6 +245,9 @@ impl MainView {
             this.chat_list.update(cx, |list, cx| list.open_room(room_id, cx));
         })
         .detach();
+        // The settings window goes with this screen: closed with the main
+        // window (off macOS), or on signing out.
+        cx.on_release(|this, cx| this.close_settings(cx)).detach();
 
         Self {
             session,
@@ -259,8 +263,8 @@ impl MainView {
             recovery_error: None,
             device_verified: None,
             verification: None,
-            devices: None,
             settings: None,
+            settings_opening: false,
             link_device: None,
             incoming_call: None,
             room_settings: None,
@@ -422,7 +426,7 @@ impl MainView {
                 this.open_profile(ProfileTarget::Room(room_id.clone()), window, cx);
             }
             ChatListEvent::MeChanged => {
-                if let Some(settings) = &this.settings {
+                if let Some(settings) = this.settings.as_ref().and_then(|(_, view)| view.upgrade()) {
                     let me = list.read(cx).me().cloned();
                     settings.update(cx, |settings, cx| settings.set_profile(me, cx));
                 }
@@ -453,21 +457,7 @@ impl MainView {
     /// Something picked in the settings window or the rail's quick menu.
     fn settings_action(this: &mut Self, action: SettingsAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            SettingsAction::Open => {
-                let me = this.chat_list.read(cx).me().cloned();
-                let dialog = cx.new(|cx| SettingsDialog::new(this.session.clone(), me, window, cx));
-                cx.subscribe_in(&dialog, window, |this, _, event: &SettingsEvent, window, cx| match event {
-                    SettingsEvent::Close => {
-                        this.settings = None;
-                        cx.notify();
-                    }
-                    SettingsEvent::Action(action) => Self::settings_action(this, *action, window, cx),
-                    SettingsEvent::ProfileChanged => this.own_profile_changed(cx),
-                })
-                .detach();
-                this.settings = Some(dialog);
-                cx.notify();
-            }
+            SettingsAction::Open(section) => this.open_settings_at(Some(section), window, cx),
             SettingsAction::ChangePhoto => this.pick_photo(None, cx),
             SettingsAction::SignOut => {
                 let recovery = this.recovery == RecoveryStatus::Ready;
@@ -478,20 +468,9 @@ impl MainView {
                 };
                 let view = cx.entity().downgrade();
                 super::confirm(window, cx, view, "Sign out?", description, "Sign out", true, |this, _, cx| {
-                    this.settings = None;
+                    this.close_settings(cx);
                     this.sign_out(cx);
                 });
-            }
-            SettingsAction::EditKeywords => {
-                let session = this.session.clone();
-                let keywords = async move { anyhow::Ok(session.alert_keywords().await) };
-                runtime::run_in(window, cx, keywords, |this, result, window, cx| {
-                    let keywords = result.unwrap_or_default().join(", ");
-                    let field = Field::text("Keywords, separated by commas", keywords)
-                        .placeholder("e.g. release, outage, my-team");
-                    this.open_edit(EditTarget::Keywords, vec![field], window, cx);
-                })
-                .detach();
             }
             SettingsAction::ChangePassword => {
                 let session = this.session.clone();
@@ -548,17 +527,6 @@ impl MainView {
                 })
                 .detach();
                 this.link_device = Some(panel);
-                cx.notify();
-            }
-            SettingsAction::ShowDevices => {
-                let session = this.session.clone();
-                let dialog = cx.new(|cx| DevicesDialog::new(session, window, cx));
-                cx.subscribe(&dialog, |this, _, DevicesEvent::Close, cx| {
-                    this.devices = None;
-                    cx.notify();
-                })
-                .detach();
-                this.devices = Some(dialog);
                 cx.notify();
             }
             SettingsAction::MoveKeys { export } => {
@@ -637,13 +605,6 @@ impl MainView {
                 Some("The passphrase the file was exported with. Keys this device already has are skipped."),
                 "Import",
             ),
-            EditTarget::Keywords => (
-                "Alert keywords",
-                Some(
-                    "Messages containing any of these words notify you like a mention, even in chats set to mentions only.",
-                ),
-                "Save",
-            ),
             EditTarget::Password => (
                 "Change password",
                 Some("At least 8 characters. Your other sessions stay signed in."),
@@ -690,10 +651,6 @@ impl MainView {
                                 session.report_message(&room_id, &event_id, &values[0]).await
                             }
                             EditTarget::ReportUser(user_id) => session.report_user(&user_id, &values[0]).await,
-                            EditTarget::Keywords => {
-                                let keywords: Vec<String> = values[0].split(',').map(str::to_owned).collect();
-                                session.set_alert_keywords(&keywords).await
-                            }
                             EditTarget::Password => {
                                 anyhow::ensure!(values[1] == values[2], "the new passwords differ");
                                 session.change_password(&values[0], &values[1]).await
@@ -983,8 +940,88 @@ impl MainView {
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_none() {
-            Self::settings_action(self, SettingsAction::Open, window, cx);
+        self.open_settings_at(None, window, cx);
+    }
+
+    /// Bring the settings window to the front, at `section` if given;
+    /// opened over this window if it isn't open.
+    fn open_settings_at(&mut self, section: Option<Section>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((handle, view)) = &self.settings
+            && let Some(view) = view.upgrade()
+        {
+            if let Some(section) = section {
+                view.update(cx, |view, cx| view.show(section, cx));
+            }
+            handle.update(cx, |_, window, _| window.activate_window()).ok();
+            return;
+        }
+        if self.settings_opening {
+            return;
+        }
+        self.settings_opening = true;
+        let section = section.unwrap_or(Section::Account);
+        let session = self.session.clone();
+        let me = self.chat_list.read(cx).me().cloned();
+        let main = cx.entity().downgrade();
+        let main_window = window.window_handle();
+        let opening = window::open(
+            settings::window_options(window),
+            move |window, cx| {
+                let view = cx.new(|cx| SettingsView::new(session, me, section, window, cx));
+                let own = window.window_handle();
+                cx.subscribe(&view, {
+                    let main = main.clone();
+                    move |_, event: &SettingsEvent, cx| Self::on_settings_event(&main, main_window, own, event, cx)
+                })
+                .detach();
+                main.update(cx, |this, _| this.settings = Some((own, view.downgrade()))).ok();
+                view
+            },
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |this, _| {
+                this.settings_opening = false;
+                if let Err(error) = opened {
+                    tracing::warn!("could not open the settings window: {error:#}");
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// What the settings window asks for. Dialogs open in the main window,
+    /// brought to the front; signing out is confirmed where it was asked.
+    fn on_settings_event(
+        main: &WeakEntity<Self>,
+        main_window: AnyWindowHandle,
+        settings_window: AnyWindowHandle,
+        event: &SettingsEvent,
+        cx: &mut App,
+    ) {
+        let (target, activate) = match event {
+            SettingsEvent::Action(SettingsAction::SignOut) => (settings_window, false),
+            SettingsEvent::Action(SettingsAction::ChangePhoto) | SettingsEvent::ProfileChanged => (main_window, false),
+            SettingsEvent::Action(_) => (main_window, true),
+        };
+        target
+            .update(cx, |_, window, cx| {
+                if activate {
+                    window.activate_window();
+                }
+                main.update(cx, |this, cx| match event {
+                    SettingsEvent::Action(action) => Self::settings_action(this, *action, window, cx),
+                    SettingsEvent::ProfileChanged => this.own_profile_changed(cx),
+                })
+            })
+            .ok();
+    }
+
+    fn close_settings(&mut self, cx: &mut App) {
+        if let Some((handle, _)) = self.settings.take() {
+            handle.update(cx, |_, window, _| window.remove_window()).ok();
         }
     }
 
@@ -1811,10 +1848,8 @@ impl Render for MainView {
             .children(viewer)
             .children(forward)
             .children(picker)
-            .children(self.settings.clone())
             .children(self.chat_picker.clone())
             .children(verification)
-            .children(self.devices.clone())
             .children(self.link_device.clone().map(|panel| {
                 Modal::new(
                     "link-device",
@@ -1885,9 +1920,14 @@ impl MainView {
         self.space_home = None;
         self.preview = None;
         self.profile = None;
-        self.settings = None;
+        self.close_settings(cx);
         self.chat_list.update(cx, |list, cx| list.set_folder(Folder::All, cx));
         cx.notify();
+    }
+
+    /// The settings window, once open.
+    pub(crate) fn demo_settings_window(&self) -> Option<AnyWindowHandle> {
+        self.settings.as_ref().map(|(handle, _)| *handle)
     }
 
     pub(crate) fn demo_open_room(&mut self, room_id: OwnedRoomId, cx: &mut Context<Self>) {

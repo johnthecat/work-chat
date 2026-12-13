@@ -51,8 +51,8 @@ current Synapse), and it's open source under Apache-2.0.
 - **Easy sign-in:** password, SSO or a QR code from a phone that's already
   signed in. Verify new devices by QR code or emoji, with key backup and
   recovery.
-- **AI agents, if you want them:** an optional MCP server lets agents you
-  approve, such as Claude Code, read your chats and open them in the app
+- **AI agents, if you want them:** an optional MCP server lets any AI app
+  that supports MCP, once you approve it, read your chats and open them in the app
   (see [below](#ai-agents-mcp)). Off by default.
 
 <table>
@@ -221,7 +221,7 @@ to, the app tells you about the new version and links to its download page.
 
 ### AI agents (MCP)
 
-AI agents, such as Claude Code, can use Work Chat through the
+Any AI agent that supports MCP can use Work Chat through the
 [Model Context Protocol](https://modelcontextprotocol.io) (revision
 2026-07-28). They can read everything you can in Work Chat: your rooms,
 messages, threads and files, people, spaces and sessions. They can also
@@ -244,12 +244,13 @@ it asks about.
 What an agent reads can leave your computer: an agent sends what it reads
 to the AI service behind it. Approve only agents your organization allows.
 
-This is off by default. Turn it on in **Settings → Privacy and security →
-AI agents**. The app then runs an MCP server (Streamable HTTP) on
-`127.0.0.1`, which only programs on your computer can reach. It keeps the
-same port across restarts. Settings shows its address, and **Copy prompt to
-connect** copies instructions you can paste into an agent so it connects
-itself. With Claude Code:
+This is off by default. Turn it on in **Settings → AI agents**. The app
+then runs an MCP server (Streamable HTTP) on `127.0.0.1`, which only
+programs on your computer can reach. It keeps the same port across
+restarts. Settings shows its address under **Connections**, and **Copy
+Prompt to Connect** copies instructions you can paste into any agent so it
+connects itself. Any MCP client that supports remote servers with OAuth
+can also add it by hand; for example, with Claude Code:
 
 ```sh
 claude mcp add --transport http --scope user work-chat http://127.0.0.1:PORT/mcp

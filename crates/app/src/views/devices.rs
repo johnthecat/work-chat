@@ -1,9 +1,9 @@
 //! Where the account is signed in, and signing out the sessions that
-//! shouldn't be there.
+//! shouldn't be there: the settings window's Devices section.
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _, Icon, Sizable as _,
@@ -19,13 +19,9 @@ use work_chat_core::{
     devices::{Confirmation, DeviceInfo, SignOut},
 };
 
-use super::modal::{self, Modal};
+use super::settings::{group, note};
 use crate::theme::TextScale as _;
 use crate::{format, runtime, theme};
-
-pub enum DevicesEvent {
-    Close,
-}
 
 /// A sign-out waiting for the user to confirm it's them.
 enum Pending {
@@ -41,7 +37,7 @@ enum Pending {
     AccountPage,
 }
 
-pub struct DevicesDialog {
+pub struct DevicesList {
     session: Session,
     devices: Option<Vec<DeviceInfo>>,
     loading: bool,
@@ -51,9 +47,7 @@ pub struct DevicesDialog {
     error: Option<String>,
 }
 
-impl EventEmitter<DevicesEvent> for DevicesDialog {}
-
-impl DevicesDialog {
+impl DevicesList {
     pub fn new(session: Session, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let password = cx.new(|cx| InputState::new(window, cx).placeholder("Your account password").masked(true));
         cx.subscribe(&password, |this, _, event: &InputEvent, cx| {
@@ -252,7 +246,7 @@ impl DevicesDialog {
     }
 }
 
-impl Render for DevicesDialog {
+impl Render for DevicesList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The password is kept only while it is asked for: once that step
         // is done or cancelled, the field is emptied.
@@ -264,19 +258,13 @@ impl Render for DevicesDialog {
         let rows: Vec<_> =
             devices.iter().enumerate().map(|(ix, d)| self.device_row(ix, d, cx).into_any_element()).collect();
         let step = self.pending_step(cx);
-        Modal::new("devices", modal::emit(cx, || DevicesEvent::Close))
-            .title("Devices")
-            .width(px(520.))
-            .height(px(620.))
-            .child(
-                div()
-                    .text_small()
-                    .text_color(theme::text_muted())
-                    .child("Everywhere your account is signed in. Sign out any session you don\u{2019}t recognise."),
-            )
+        v_flex()
+            .gap_1p5()
+            .child(note("Everywhere your account is signed in. Sign out any session you don\u{2019}t recognise."))
             .when(unverified > 0, |this| {
                 this.child(
                     h_flex()
+                        .px_1()
                         .gap_2()
                         .text_small()
                         .text_color(theme::danger())
@@ -289,21 +277,11 @@ impl Render for DevicesDialog {
                 )
             })
             .children(step)
-            .error(self.error.clone())
-            .list(
-                v_flex()
-                    .when(self.loading && self.devices.is_none(), |this| {
-                        this.child(h_flex().justify_center().p_4().child(Spinner::new()))
-                    })
-                    .children(rows),
-            )
-            .footer(
-                h_flex().justify_end().child(
-                    Button::new("devices-close")
-                        .ghost()
-                        .label("Close")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(DevicesEvent::Close))),
-                ),
-            )
+            .children(self.error.clone().map(|error| note(error).text_color(theme::danger())))
+            .child(if self.loading && self.devices.is_none() {
+                group([h_flex().justify_center().p_4().child(Spinner::new()).into_any_element()])
+            } else {
+                group(rows)
+            })
     }
 }

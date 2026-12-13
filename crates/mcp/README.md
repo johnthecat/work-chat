@@ -1,6 +1,6 @@
 # work-chat-mcp
 
-The MCP server of Work Chat. It lets AI agents, such as Claude Code, read
+The MCP server of Work Chat. It lets AI agents, any that support MCP, read
 everything the user can read in Work Chat: rooms, messages, threads, files,
 people, spaces and sessions. They can also open a room, message or person
 in the app, and send messages as the user, labelled as written by the
@@ -43,7 +43,8 @@ Settings shows the server's address. The port is picked the first time the
 server starts and kept in the settings (`ai_agents_port`), so agents keep
 working across restarts.
 
-With Claude Code:
+Any MCP client that supports remote servers with OAuth connects the same
+way, with no API key. For example, with Claude Code:
 
 ```sh
 claude mcp add --transport http --scope user work-chat http://127.0.0.1:PORT/mcp
@@ -51,9 +52,6 @@ claude mcp add --transport http --scope user work-chat http://127.0.0.1:PORT/mcp
 
 Then run `/mcp`, pick **work-chat** and choose **Authenticate**. A browser
 page opens and waits while Work Chat asks you whether to let the agent in.
-
-Any MCP client that supports remote servers with OAuth works the same way.
-It needs no API key.
 
 ## Transport
 
@@ -268,8 +266,8 @@ Only `send_message` posts to a room. No tool joins a room or marks
 anything as read. Reading messages loads history from the homeserver as needed, at most
 10 pages of 50 events per call.
 
-Rooms the user hid from agents (**Settings → Privacy and security → AI
-agents → Rooms hidden from agents**) are left out of every tool, as if
+Rooms the user hid from agents (**Settings → AI agents → Rooms hidden
+from agents**) are left out of every tool, as if
 the user weren't in them: lists, searches and spaces skip them, and a
 tool given one fails with `the user has hidden this room from AI agents`.
 
@@ -669,8 +667,8 @@ Result: `{ opened, room_id, event_id, user_id }`. `opened` is `room`,
 
 ### `send_message`
 
-Posts a message to a room the user is in, as the user, where **Settings →
-Privacy and security → AI agents → Agents may send messages to** allows:
+Posts a message to a room the user is in, as the user, where **Settings → AI
+agents → Agents may send messages to** allows:
 
 | Choice | Agents may send to |
 | --- | --- |

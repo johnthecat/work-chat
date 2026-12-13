@@ -1039,7 +1039,7 @@ async fn agents_send_only_where_the_user_lets_them() {
         result["content"][0]["text"].as_str().filter(|_| result["isError"] == true).map(ToOwned::to_owned)
     };
     // Nowhere, at first.
-    assert!(send(1, "!team:b").await.unwrap().contains("Settings > Privacy and security > AI agents"));
+    assert!(send(1, "!team:b").await.unwrap().contains("Settings > AI agents"));
     h.authority.set_sending(Sending::DirectChats);
     assert!(send(2, "!team:b").await.unwrap().contains("direct chats only"));
     assert_eq!(send(3, "!dm:b").await, None);

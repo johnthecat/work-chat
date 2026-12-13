@@ -35,25 +35,22 @@ mod resizable;
 mod room_menu;
 mod room_preview;
 mod room_settings;
-mod settings;
+pub(crate) mod settings;
 mod space_home;
 mod swipe;
 mod update;
 mod verification;
 mod viewer;
-mod window_drag;
-
-use std::{cell::Cell, rc::Rc};
+pub mod window;
 
 use gpui::{
-    AppContext as _, Context, DispatchPhase, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Point, Render, Styled as _, Window, div, prelude::FluentBuilder as _,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
+    Window, div,
 };
-use gpui_component::{TitleBar, spinner::Spinner};
+use gpui_component::spinner::Spinner;
 use work_chat_core::Session;
 
-use crate::theme::TextScale as _;
-use crate::{runtime, theme};
+use crate::runtime;
 use login::{LoggedIn, LoginView};
 pub(crate) use main_view::MainView;
 use main_view::SignedOut;
@@ -177,6 +174,7 @@ fn bindings() -> Vec<gpui::KeyBinding> {
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-h", Hide, None),
             KeyBinding::new("alt-cmd-h", HideOthers, None),
+            KeyBinding::new("cmd-w", settings::CloseSettings, Some(settings::KEY_CONTEXT)),
         ]);
     }
     bindings
@@ -190,8 +188,7 @@ pub struct AppView {
     focus: gpui::FocusHandle,
     /// "Check for Updates…", over whichever screen is showing.
     update_dialog: Option<Entity<update::UpdateDialog>>,
-    /// Where the window was when the mouse was last pressed (`drag_guard`).
-    pressed_at: Rc<Cell<Option<Point<Pixels>>>>,
+    frame: window::Frame,
     _save_place: gpui::Subscription,
 }
 
@@ -222,8 +219,8 @@ impl AppView {
             screen: Screen::Restoring,
             focus: cx.focus_handle(),
             update_dialog: None,
-            pressed_at: Rc::default(),
-            _save_place: crate::window_place::watch(window, cx),
+            frame: window::Frame::default(),
+            _save_place: window::place::watch(window, cx),
         }
     }
 
@@ -289,24 +286,8 @@ impl Render for AppView {
             Screen::Login(login) => login.clone().into_any_element(),
             Screen::Main(main) => main.clone().into_any_element(),
         };
-        gpui_component::v_flex()
+        let screen = div()
             .size_full()
-            .child(drag_guard(self.pressed_at.clone()))
-            .child(window_drag::mover())
-            .child(float::layer(window, cx))
-            // The top strip, where the system's title bar would be: under
-            // everything, so what's drawn there takes the press first.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(gpui_component::TITLE_BAR_HEIGHT)
-                    .child(window_drag::area()),
-            )
-            .bg(theme::chat_bg())
-            .text_color(theme::text())
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 this.with_main(cx, |main, cx| main.focus_search(window, cx));
@@ -337,54 +318,10 @@ impl Render for AppView {
                 }
                 cx.notify();
             }))
-            // macOS draws its window buttons over the content; elsewhere the
-            // app draws a title bar, which moves the window and holds the
-            // window buttons (Windows, and Linux desktops that leave the
-            // decorations to the app).
-            .when(!cfg!(target_os = "macos"), |this| {
-                this.child(
-                    TitleBar::new()
-                        .bg(theme::rail_bg())
-                        .border_b_1()
-                        .border_color(theme::divider())
-                        .child(div().text_small().text_color(theme::text_muted()).child(crate::APP_NAME)),
-                )
-            })
-            .child(div().relative().flex_1().min_h_0().w_full().child(crate::motion::fade_in(
-                screen_id,
-                crate::motion::SOFT,
-                div().size_full().child(content),
-            )))
-            .children(self.update_dialog.clone())
+            .child(crate::motion::fade_in(screen_id, crate::motion::SOFT, div().size_full().child(content)))
+            .children(self.update_dialog.clone());
+        self.frame.render(crate::APP_NAME, screen, window, cx)
     }
-}
-
-/// Keeps dragging the window from clicking. The window's top strip moves it
-/// (on macOS, where the window buttons sit over the content), and the window
-/// moves with the pointer: the release lands on what the press did, such as
-/// a back button, and would click it. A release after the window moved goes
-/// nowhere. Painted first, so its listeners go before everything else's.
-fn drag_guard(pressed_at: Rc<Cell<Option<Point<Pixels>>>>) -> impl IntoElement {
-    gpui::canvas(
-        |_, _, _| {},
-        move |_, _, window, _| {
-            let pressed = pressed_at.clone();
-            window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, window, _| {
-                if phase == DispatchPhase::Capture {
-                    pressed.set(Some(window.bounds().origin));
-                }
-            });
-            window.on_mouse_event(move |_: &gpui::MouseUpEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture
-                    && pressed_at.take().is_some_and(|origin| origin != window.bounds().origin)
-                {
-                    cx.stop_propagation();
-                }
-            });
-        },
-    )
-    .absolute()
-    .size_0()
 }
 
 #[cfg(test)]
@@ -392,6 +329,6 @@ mod tests {
     /// `KeyBinding::new` panics on a keystroke it can't parse, at startup.
     #[test]
     fn every_binding_parses() {
-        assert_eq!(super::bindings().len(), if cfg!(target_os = "macos") { 11 } else { 8 });
+        assert_eq!(super::bindings().len(), if cfg!(target_os = "macos") { 12 } else { 8 });
     }
 }

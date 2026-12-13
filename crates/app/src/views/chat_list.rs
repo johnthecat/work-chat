@@ -1210,7 +1210,7 @@ impl ChatList {
     fn header(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let header = h_flex()
             .relative()
-            .child(super::window_drag::area())
+            .child(super::window::drag::area())
             .h(px(super::layout::HEADER_HEIGHT))
             .flex_none()
             .px_2()

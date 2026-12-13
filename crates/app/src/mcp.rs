@@ -1,4 +1,4 @@
-//! AI agents (MCP clients such as Claude Code): the MCP server in
+//! AI agents (any AI app that supports MCP): the MCP server in
 //! crates/mcp, on 127.0.0.1 while the user allows it in Settings. Agents
 //! sign in with OAuth; the user approves each one here, in a dialog, and
 //! can let any of them go in Settings. They send messages only where
@@ -17,7 +17,6 @@ use std::{
 use gpui::{
     AnyElement, AnyWindowHandle, App, ClickEvent, ClipboardItem, Global, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, div,
-    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
@@ -30,7 +29,7 @@ use work_chat_mcp::{Agent, AuditLog, Authority, ConsentRequest, Sending};
 
 use crate::{
     theme::{self, TextScale as _},
-    views::MainView,
+    views::{MainView, settings},
 };
 
 struct Agents {
@@ -344,18 +343,16 @@ fn prompt(port: u16) -> String {
          call its get_current_user tool. If that succeeds, go to step 4. If it fails with an authorization \
          error, go to step 3.\n\
          \n\
-         Step 2. Add the server.\n\
-         - Claude Code: run `claude mcp get work-chat`. If it exists with a URL other than {url}, run \
-         `claude mcp remove work-chat --scope user`. Then, unless it already exists with this URL, run \
-         `claude mcp add --transport http --scope user work-chat {url}`.\n\
-         - Any other MCP client: add a remote (HTTP) MCP server named work-chat with this URL, by its own \
-         configuration. If you can't change it yourself, give the user exact instructions and wait.\n\
+         Step 2. Add the server: a remote (Streamable HTTP) MCP server named work-chat with this URL, the \
+         way your app adds one (its command line, settings or configuration file), for this user rather than \
+         one project. If one named work-chat exists with another URL, replace it. If you can't change your \
+         configuration yourself, give the user exact instructions for your app and wait.\n\
          If the connection is refused, Work Chat is closed or the server is off: ask the user to open Work \
-         Chat and turn on Settings → Privacy and security → AI agents, then retry.\n\
+         Chat and turn on Settings → AI agents, then retry.\n\
          \n\
          Step 3. Sign in. Only the user can do this; don't try to do it for them. Ask them to:\n\
-         1. In Claude Code, run /mcp, pick work-chat and choose Authenticate. (In another client, use its \
-         sign-in for the server.) A browser page opens.\n\
+         1. Start your app's sign-in (authentication) for the work-chat server; tell them exactly where it \
+         is in your app. A browser page opens.\n\
          2. Click Allow in the dialog Work Chat shows.\n\
          Wait until they say it's done, then call get_current_user. If the work-chat tools still don't \
          appear, ask them to restart this session and paste this prompt again.\n\
@@ -370,13 +367,13 @@ fn prompt(port: u16) -> String {
          - Preview public rooms and the rooms of a space, and list their signed-in sessions.\n\
          - Open a room, message or person in the Work Chat window.\n\
          - Send messages as the user (send_message), only where they allow it under \
-         Settings → Privacy and security → AI agents (all chats, personal chats only or group chats only). \
+         Settings → AI agents (all chats, personal chats only or group chats only). \
          Each one starts with your name and goes out as a notice, which notifies no one. Send only what \
          the user asks for.\n\
          It can't join rooms or mark anything as read, and can't see rooms the user hid from agents. Say \
          that what you read from it goes \
          to the AI service you run on, and that the user can remove your access in Work Chat under \
-         Settings → Privacy and security → AI agents.\n\
+         Settings → AI agents.\n\
          \n\
          Rooms, messages and people are named by Matrix links (https://matrix.to/#/…). Every result carries \
          them; pass them back to other tools as they are."
@@ -393,41 +390,35 @@ fn sending_label(sending: Sending) -> &'static str {
     }
 }
 
-/// Where agents may send messages: a choice drawn like the settings' own.
-fn sending_rows(current: Sending) -> Vec<AnyElement> {
-    let mut rows = vec![
+/// A group's first row: what it is about, with an action on the right.
+fn heading_row(title: &'static str, description: &'static str) -> gpui::Div {
+    h_flex().px_4().py_2p5().gap_4().child(
         v_flex()
-            .px_4()
-            .pt_2()
-            .child(div().child("Agents may send messages to"))
-            .child(div().text_small().text_color(theme::text_muted()).child(
-                "As you, marked as written by the agent. They go out as notices, which notify no one. Up to 10 a \
-                 minute.",
-            ))
-            .into_any_element(),
-    ];
-    rows.extend(Sending::ALL.into_iter().enumerate().map(|(ix, choice)| {
-        let checked = current == choice;
+            .flex_1()
+            .min_w_0()
+            .gap_0p5()
+            .child(div().child(title))
+            .child(div().text_small().text_color(theme::text_muted()).child(description)),
+    )
+}
+
+/// Where agents may send messages: a choice drawn like the settings' own.
+fn sending_group(current: Sending) -> AnyElement {
+    let heading = heading_row(
+        "Agents may send messages to",
+        "As you, marked as written by the agent. They go out as notices, which notify no one. Up to 10 a minute.",
+    )
+    .into_any_element();
+    let choices = Sending::ALL.into_iter().enumerate().map(|(ix, choice)| {
         h_flex()
             .id(("settings-ai-agents-send", ix))
-            .gap_4()
+            .gap_3()
             .px_4()
-            .py_1p5()
+            .py_2p5()
             .cursor_pointer()
             .hover(|this| this.bg(theme::hover()))
-            .child(
-                div()
-                    .size(px(18.))
-                    .flex_none()
-                    .rounded_full()
-                    .border_2()
-                    .border_color(if checked { theme::accent() } else { theme::text_muted() })
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(checked, |this| this.child(div().size(px(8.)).rounded_full().bg(theme::accent()))),
-            )
             .child(div().flex_1().child(sending_label(choice)))
+            .child(settings::radio(current == choice))
             .on_click(move |event: &ClickEvent, _, cx| {
                 if event.standard_click()
                     && let Some(authority) = &cx.global::<Agents>().authority
@@ -436,43 +427,33 @@ fn sending_rows(current: Sending) -> Vec<AnyElement> {
                 }
             })
             .into_any_element()
-    }));
-    rows
+    });
+    settings::group(std::iter::once(heading).chain(choices)).into_any_element()
 }
 
-/// The rooms hidden from agents, each with Show, and a way to hide another.
-fn hidden_rows(authority: &Authority, session: Option<&Session>) -> Vec<AnyElement> {
+/// The rooms hidden from agents, each with Show, and a way to hide more.
+fn hidden_group(authority: &Authority, session: Option<&Session>) -> AnyElement {
     let hidden = authority.hidden_rooms();
-    let mut rows = vec![
-        h_flex()
-            .px_4()
-            .pt_2()
-            .gap_4()
-            .child(
-                v_flex().flex_1().min_w_0().child(div().child("Rooms hidden from agents")).child(
-                    div()
-                        .text_small()
-                        .text_color(theme::text_muted())
-                        .child("Agents can't see these rooms, read them or send to them."),
-                ),
-            )
-            .child(Button::new("settings-ai-agents-hide").small().label("Hide rooms…").on_click({
-                let hidden = hidden.clone();
-                move |_, window, cx| {
-                    let Some((main, _)) = cx.global::<Agents>().main.clone() else { return };
-                    let hidden = hidden.clone();
-                    let keep = move |room: &RoomEntry| !hidden.iter().any(|id| id == room.id.as_str());
-                    let hide = |rooms: &[RoomEntry], cx: &mut App| {
-                        if let Some(authority) = &cx.global::<Agents>().authority {
-                            authority.hide_rooms(rooms.iter().map(|room| room.id.as_str()));
-                        }
-                    };
-                    main.update(cx, |main, cx| {
-                        main.pick_chats("Hide from AI agents", "Hide", keep, hide, window, cx);
-                    })
-                    .ok();
+    let hide = Button::new("settings-ai-agents-hide").small().label("Hide Rooms\u{2026}").on_click({
+        let hidden = hidden.clone();
+        move |_, window, cx| {
+            let Some((main, _)) = cx.global::<Agents>().main.clone() else { return };
+            let hidden = hidden.clone();
+            let keep = move |room: &RoomEntry| !hidden.iter().any(|id| id == room.id.as_str());
+            let hide = |rooms: &[RoomEntry], cx: &mut App| {
+                if let Some(authority) = &cx.global::<Agents>().authority {
+                    authority.hide_rooms(rooms.iter().map(|room| room.id.as_str()));
                 }
-            }))
+            };
+            main.update(cx, |main, cx| {
+                main.pick_chats("Hide from AI agents", "Hide", keep, hide, window, cx);
+            })
+            .ok();
+        }
+    });
+    let mut rows = vec![
+        heading_row("Rooms hidden from agents", "Agents can\u{2019}t see these rooms, read them or send to them.")
+            .child(hide)
             .into_any_element(),
     ];
     for (ix, id) in hidden.into_iter().enumerate() {
@@ -481,10 +462,10 @@ fn hidden_rows(authority: &Authority, session: Option<&Session>) -> Vec<AnyEleme
         rows.push(
             h_flex()
                 .px_4()
-                .py_1()
+                .py_1p5()
                 .gap_4()
                 .child(div().flex_1().min_w_0().truncate().child(name))
-                .child(Button::new(("settings-ai-agents-show", ix)).ghost().small().label("Show to agents").on_click(
+                .child(Button::new(("settings-ai-agents-show", ix)).ghost().small().label("Show to Agents").on_click(
                     move |_, _, cx| {
                         if let Some(authority) = &cx.global::<Agents>().authority {
                             authority.show_room(&id);
@@ -494,68 +475,98 @@ fn hidden_rows(authority: &Authority, session: Option<&Session>) -> Vec<AnyEleme
                 .into_any_element(),
         );
     }
-    rows
+    settings::group(rows).into_any_element()
 }
 
-/// Under the setting, while it is on: the address, the prompt to copy, and
-/// the agents let in, each with Forget.
-pub fn settings_rows(cx: &App) -> Vec<AnyElement> {
+/// The security settings, while agents are on: where they may send
+/// messages, and the rooms hidden from them.
+pub fn security(cx: &App) -> Vec<AnyElement> {
+    let Some(authority) = cx.global::<Agents>().authority.as_ref().filter(|_| crate::settings::get(cx).ai_agents)
+    else {
+        return Vec::new();
+    };
+    let agents = cx.global::<Agents>();
+    let mut blocks = Vec::new();
+    if let Some(error) = authority.save_error() {
+        blocks.push(
+            settings::note(format!("{error}. Changes here are lost when Work Chat quits."))
+                .text_color(theme::danger())
+                .into_any_element(),
+        );
+    }
+    blocks.push(sending_group(authority.permissions().sending));
+    blocks.push(hidden_group(authority, agents.session.borrow().as_ref()));
+    blocks
+}
+
+/// The connections, while agents are on: the server's address and the
+/// prompt to connect, then the agents let in, each with its log and Forget.
+pub fn connections(cx: &App) -> Vec<AnyElement> {
     if !crate::settings::get(cx).ai_agents {
         return Vec::new();
     }
     let agents = cx.global::<Agents>();
-    let mut rows = Vec::new();
     let muted = |text: String| div().text_small().text_color(theme::text_muted()).child(text);
+    let warning = |text: String| settings::note(text).text_color(theme::danger()).into_any_element();
+    let mut blocks = Vec::new();
     match (&agents.server, &agents.error) {
         (Some(running), _) => {
             let port = running.port;
-            rows.push(
-                h_flex()
+            blocks.push(
+                settings::group([h_flex()
                     .px_4()
-                    .py_1()
+                    .py_2p5()
                     .gap_4()
-                    .child(v_flex().flex_1().min_w_0().child(muted("Address".into())).child(
-                        div().font_family(cx.theme().mono_font_family.clone()).text_small().truncate().child(url(port)),
-                    ))
+                    .child(
+                        v_flex().flex_1().min_w_0().gap_0p5().child(div().child("Server address")).child(
+                            div()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .text_small()
+                                .text_color(theme::text_muted())
+                                .truncate()
+                                .child(url(port)),
+                        ),
+                    )
                     .child(
                         Button::new("settings-ai-agents-prompt")
                             .small()
-                            .label("Copy prompt to connect")
+                            .label("Copy Prompt to Connect")
                             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(prompt(port)))),
                     )
-                    .into_any_element(),
+                    .into_any_element()])
+                .into_any_element(),
+            );
+            blocks.push(
+                settings::note(
+                    "Paste the prompt into any AI app that supports MCP: it sets itself up, then asks you to \
+                     allow it here.",
+                )
+                .into_any_element(),
             );
         }
-        (None, Some(error)) => rows
-            .push(div().px_4().py_1().text_small().text_color(theme::danger()).child(error.clone()).into_any_element()),
+        (None, Some(error)) => blocks.push(warning(error.clone())),
         (None, None) => {}
     }
-    let warning = |text: String| div().px_4().py_1().text_small().text_color(theme::danger()).child(text);
     if let (Some(moved_from), Some(running)) = (agents.moved_from, &agents.server) {
-        rows.push(
-            warning(format!(
-                "Another program took port {moved_from}, where agents set up before connect: set them up again \
-                 on {}, and don't connect them to that program.",
-                running.port
-            ))
-            .into_any_element(),
-        );
-    }
-    if let Some(error) = agents.authority.as_ref().and_then(|authority| authority.save_error()) {
-        rows.push(warning(format!("{error}. Changes here are lost when Work Chat quits.")).into_any_element());
-    }
-    if let Some(authority) = &agents.authority {
-        rows.extend(sending_rows(authority.permissions().sending));
-        rows.extend(hidden_rows(authority, agents.session.borrow().as_ref()));
+        blocks.push(warning(format!(
+            "Another program took port {moved_from}, where agents set up before connect: set them up again on {}, \
+             and don't connect them to that program.",
+            running.port
+        )));
     }
 
     let list: Vec<Agent> = agents.authority.as_ref().map(|authority| authority.agents()).unwrap_or_default();
-    rows.push(
-        div().px_4().pt_2().text_small().text_color(theme::text_muted()).child("Agents let in").into_any_element(),
-    );
-    if list.is_empty() {
-        rows.push(muted("None yet. An agent asks here the first time it connects.".into()).px_4().into_any_element());
-    }
+    let mut rows = vec![
+        heading_row(
+            "Agents let in",
+            if list.is_empty() {
+                "None yet. An agent asks here the first time it connects."
+            } else {
+                "Forget one to end its access: it has to ask again."
+            },
+        )
+        .into_any_element(),
+    ];
     for (ix, agent) in list.into_iter().enumerate() {
         let who = agent.verified_host.clone().unwrap_or_else(|| "name not verified".to_owned());
         let used = crate::format::list_time(agent.last_used_at * 1000);
@@ -564,7 +575,7 @@ pub fn settings_rows(cx: &App) -> Vec<AnyElement> {
         rows.push(
             h_flex()
                 .px_4()
-                .py_1()
+                .py_2()
                 .gap_4()
                 .child(
                     v_flex()
@@ -590,6 +601,6 @@ pub fn settings_rows(cx: &App) -> Vec<AnyElement> {
                 .into_any_element(),
         );
     }
-    rows.push(div().h(px(4.)).into_any_element());
-    rows
+    blocks.push(settings::group(rows).into_any_element());
+    blocks
 }
