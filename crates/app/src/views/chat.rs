@@ -3334,8 +3334,10 @@ impl ChatView {
             )
             // Alone in a narrow window, the rarer two wait in a menu, so the
             // chat's name has room.
-            .when(self.back, |this| this.child(self.more_menu(cx)))
-            .when(!self.back, |this| {
+            .map(|this| {
+                if self.back {
+                    return this.child(self.more_menu(cx));
+                }
                 this.child(
                     Button::new("open-calendar")
                         .ghost()
