@@ -96,7 +96,14 @@ pub struct Settings {
     /// Where received files are downloaded; `None` for the system's
     /// downloads folder (see [`Settings::downloads_folder`]).
     pub download_dir: Option<std::path::PathBuf>,
+    /// How much room, in bytes, the media cache (pictures, videos and files
+    /// already shown, kept encrypted in the store) may take; `None` for no
+    /// limit. Over it, the media unused longest go.
+    pub media_cache_limit: Option<u64>,
 }
+
+/// The media cache limits offered, from the smallest; then no limit.
+pub const MEDIA_CACHE_LIMITS: [u64; 5] = [256 << 20, 512 << 20, 1 << 30, 2 << 30, 5 << 30];
 
 /// The main window's place on screen, in the system's logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +133,7 @@ impl Default for Settings {
             chat_list_width: None,
             window: None,
             download_dir: None,
+            media_cache_limit: Some(1 << 30),
         }
     }
 }

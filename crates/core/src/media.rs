@@ -303,6 +303,54 @@ fn decrypt_file(
     decrypted.context("decrypting media")
 }
 
+/// The media cache: pictures, videos and files already shown, kept in the
+/// encrypted store so they show again without downloading. Over its limit
+/// (Settings → Storage), the media unused longest go, as do any unused for
+/// 60 days, and any one over 20 MB is not kept (the SDK's defaults).
+impl Session {
+    /// How much room the media cache takes on disk, in bytes.
+    pub async fn media_cache_size(&self) -> Result<u64> {
+        media_cache_size(self.client()).await
+    }
+
+    /// Keep the media cache within `limit` bytes, freeing the room over it
+    /// now.
+    pub async fn limit_media_cache(&self, limit: Option<u64>) -> Result<()> {
+        set_media_cache_limit(self.client(), limit).await?;
+        self.client().media().clean().await?;
+        Ok(())
+    }
+
+    /// Empty the media cache, but for media still being sent.
+    pub async fn clear_media_cache(&self) -> Result<()> {
+        clear_media_cache(self.client()).await
+    }
+}
+
+async fn media_cache_size(client: &matrix_sdk::Client) -> Result<u64> {
+    let store = client.media_store().lock().await?;
+    Ok(store.get_size().await?.unwrap_or_default() as u64)
+}
+
+async fn clear_media_cache(client: &matrix_sdk::Client) -> Result<()> {
+    let media = client.media();
+    let policy = media.media_retention_policy().await?;
+    // A cache allowed no room keeps nothing. (Media being sent is exempt
+    // from the policy.)
+    media.set_media_retention_policy(policy.with_max_cache_size(Some(0))).await?;
+    let cleaned = media.clean().await;
+    media.set_media_retention_policy(policy).await?;
+    Ok(cleaned?)
+}
+
+/// Keep `client`'s media cache within `limit` bytes (`None`: no limit),
+/// from now on. Without it, the SDK keeps every media it shows, forever.
+pub(crate) async fn set_media_cache_limit(client: &matrix_sdk::Client, limit: Option<u64>) -> Result<()> {
+    let policy = matrix_sdk::media::MediaRetentionPolicy::new().with_max_cache_size(limit);
+    client.media().set_media_retention_policy(policy).await?;
+    Ok(())
+}
+
 /// The copy of a received file already in `dir` (the downloads folder),
 /// under its name or a numbered one: for an encrypted file, one whose
 /// content is the same, checked against the hash its sender gave; for
@@ -560,6 +608,7 @@ fn sanitize(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{clear_media_cache, media_cache_size, set_media_cache_limit};
     use super::{download_name, folder_name, numbered, opens_safely, sanitize};
 
     #[test]
@@ -576,6 +625,44 @@ mod tests {
         let long = format!("{}.pdf", "é".repeat(300));
         let cut = download_name(&long);
         assert!(cut.len() <= 200 && cut.ends_with("é.pdf"), "{cut}");
+    }
+
+    #[tokio::test]
+    async fn clearing_the_media_cache_empties_it_and_keeps_its_limit() {
+        use matrix_sdk::{
+            media::{MediaFormat, MediaRequestParameters},
+            ruma::events::room::MediaSource,
+            test_utils::client::MockClientBuilder,
+        };
+        use matrix_sdk_base::media::store::IgnoreMediaRetentionPolicy;
+
+        let dir = std::env::temp_dir().join(format!("work-chat-cache-test-{}", std::process::id()));
+        let store = dir.clone();
+        let client = MockClientBuilder::new(None).on_builder(|b| b.sqlite_store(store, None)).build().await;
+        set_media_cache_limit(&client, Some(1 << 30)).await.unwrap();
+        let request = |n: u32| MediaRequestParameters {
+            source: MediaSource::Plain(format!("mxc://acme.test/{n}").into()),
+            format: MediaFormat::File,
+        };
+        for n in 0..8 {
+            let store = client.media_store().lock().await.unwrap();
+            store.add_media_content(&request(n), vec![7; 1 << 20], IgnoreMediaRetentionPolicy::No).await.unwrap();
+        }
+        let full = media_cache_size(&client).await.unwrap();
+        assert!(full >= 8 << 20, "{full} bytes kept");
+
+        clear_media_cache(&client).await.unwrap();
+
+        let store = client.media_store().lock().await.unwrap();
+        for n in 0..8 {
+            assert_eq!(store.get_media_content(&request(n)).await.unwrap(), None);
+        }
+        drop(store);
+        let cleared = media_cache_size(&client).await.unwrap();
+        assert!(cleared < full / 4, "{full} bytes before, {cleared} after");
+        let limit = client.media().media_retention_policy().await.unwrap().max_cache_size;
+        assert_eq!(limit, Some(1 << 30));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

@@ -225,11 +225,16 @@ to, the app tells you about the new version and links to its download page.
 
 Pictures and videos open in the app; right-click one to copy it or to save
 it where you choose. Any other file is downloaded into your downloads folder
-when you click it (**Settings → Storage** changes the folder). Once it is
-there, the message shows **Show in folder**, which opens your file manager
-at it. A file already in the folder under its name counts only if it is the
-same file: for an encrypted one, its content is checked against what the
-sender uploaded. Copying on Linux needs `wl-clipboard` or `xclip`.
+when you click it (**Settings → Storage and cache** changes the folder).
+Once it is there, the message shows **Show in folder**, which opens your
+file manager at it. A file already in the folder under its name counts only
+if it is the same file: for an encrypted one, its content is checked against
+what the sender uploaded. Copying on Linux needs `wl-clipboard` or `xclip`.
+
+Pictures, videos and files you have seen are kept in the encrypted store,
+so they open again without downloading. The same settings page shows how
+much room they take, sets the limit (1 GB unless you change it; past it,
+those unused longest go) and clears them.
 
 ### Reporting a bug
 

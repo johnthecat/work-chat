@@ -25,7 +25,7 @@ use work_chat_core::{
     Session,
     people::Person,
     rooms::RoomEntry,
-    settings::{NotificationContent, Settings, ThemeChoice},
+    settings::{MEDIA_CACHE_LIMITS, NotificationContent, Settings, ThemeChoice},
     status,
     timeline::ChangeKind,
 };
@@ -43,7 +43,7 @@ use crate::oklch::{hsla, oklch};
 use crate::theme::TextScale as _;
 use crate::update::Phase;
 use crate::{
-    runtime,
+    format, runtime,
     theme::{self, Look},
 };
 
@@ -230,6 +230,10 @@ pub struct SettingsView {
     keywords_error: Option<SharedString>,
     /// Made when the Devices section first shows: it asks the server.
     devices: Option<Entity<DevicesList>>,
+    /// The media cache's size, asked for each time the Storage section
+    /// shows, and whether it is being cleared.
+    cache_size: Option<u64>,
+    clearing_cache: bool,
     /// Dialogs over this window: chats being picked (the rooms to hide from
     /// agents), a password or passphrase asked for, a device being linked.
     chat_picker: Option<Entity<ForwardDialog>>,
@@ -293,6 +297,8 @@ impl SettingsView {
             loaded_keywords: None,
             keywords_error: None,
             devices: None,
+            cache_size: None,
+            clearing_cache: false,
             chat_picker: None,
             secret: None,
             link_device: None,
@@ -302,11 +308,15 @@ impl SettingsView {
             _save: None,
         };
         this.set_profile(me, cx);
+        this.show(section, cx);
         this
     }
 
     pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
+        if section == Section::Storage {
+            self.load_cache_size(cx);
+        }
         cx.notify();
     }
 
@@ -1016,11 +1026,12 @@ impl SettingsView {
         ]
     }
 
-    /// Where downloaded files go.
+    /// Where downloaded files go, and the media cache.
     fn storage(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let settings = crate::settings::get(cx);
         let folder = settings.downloads_folder();
         let custom = settings.download_dir.is_some();
+        let limit = settings.media_cache_limit;
         let shown = match std::env::home_dir().and_then(|home| folder.strip_prefix(home).ok().map(ToOwned::to_owned)) {
             Some(inside) => format!("~{}{}", std::path::MAIN_SEPARATOR, inside.display()),
             None => folder.display().to_string(),
@@ -1045,13 +1056,96 @@ impl SettingsView {
                 cx,
             ));
         }
+        let used = self.cache_size.map_or_else(|| t!("common-loading"), format::bytes);
+        let cache = [
+            ListItem::in_group("settings-cache-media").gap_4().title(t!("settings-cache-media")).detail(used).child(
+                Button::new("settings-cache-clear")
+                    .small()
+                    .label(t!("settings-cache-clear"))
+                    .loading(self.clearing_cache)
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_cache(cx))),
+            ),
+            ListItem::in_group("settings-cache-limit")
+                .gap_4()
+                .title(t!("settings-cache-limit"))
+                .child(self.cache_limit_menu(limit, cx)),
+        ];
         vec![
             v_flex()
                 .gap_1p5()
                 .child(titled(t!("settings-downloads"), group(rows)))
                 .child(note(t!("settings-downloads-note")))
                 .into_any_element(),
+            v_flex()
+                .gap_1p5()
+                .child(titled(t!("settings-cache"), group(cache)))
+                .child(note(t!("settings-cache-note")))
+                .into_any_element(),
         ]
+    }
+
+    /// The media cache's limit, `current`, and the others to pick from.
+    fn cache_limit_menu(&self, current: Option<u64>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use gpui_component::menu::PopupMenuItem;
+        let view = cx.entity().downgrade();
+        let button = Button::new("settings-cache-limit-button").small().dropdown_caret(true).label(limit_name(current));
+        super::float::dropdown("settings-cache-limit-menu", button, false, move |menu, _, _| {
+            MEDIA_CACHE_LIMITS.into_iter().map(Some).chain([None]).fold(menu, |menu, limit| {
+                let view = view.clone();
+                menu.item(PopupMenuItem::new(limit_name(limit)).checked(limit == current).on_click(move |_, _, cx| {
+                    view.update(cx, |this, cx| this.limit_cache(limit, cx)).ok();
+                }))
+            })
+        })
+    }
+
+    /// Ask how much room the media cache takes.
+    fn load_cache_size(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        runtime::run(cx, async move { session.media_cache_size().await }, |this, size, cx| {
+            match size {
+                Ok(size) => this.cache_size = Some(size),
+                Err(error) => tracing::warn!("could not measure the media cache: {error:#}"),
+            }
+            cx.notify();
+        })
+        .detach();
+    }
+
+    /// Keep the media cache within `limit`, freeing the room over it now.
+    fn limit_cache(&mut self, limit: Option<u64>, cx: &mut Context<Self>) {
+        crate::settings::update(cx, |settings| settings.media_cache_limit = limit);
+        let session = self.session.clone();
+        runtime::run(cx, async move { session.limit_media_cache(limit).await }, |this, limited, cx| {
+            if let Err(error) = limited {
+                tracing::warn!("could not limit the media cache: {error:#}");
+            }
+            this.load_cache_size(cx);
+        })
+        .detach();
+    }
+
+    /// Empty the media cache.
+    fn clear_cache(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.clearing_cache, true) {
+            return;
+        }
+        tracing::info!(target: work_chat_core::activity::TARGET, "clear the media cache");
+        cx.notify();
+        let session = self.session.clone();
+        runtime::run(cx, async move { session.clear_media_cache().await }, |this, cleared, cx| {
+            this.clearing_cache = false;
+            let notice = match cleared {
+                Ok(()) => t!("settings-cache-cleared"),
+                Err(error) => {
+                    tracing::warn!("could not clear the media cache: {error:#}");
+                    t!("settings-cache-clear-failed")
+                }
+            };
+            this.show_notice(notice, cx);
+            this.load_cache_size(cx);
+        })
+        .detach();
     }
 
     /// Ask for the folder files are downloaded into.
@@ -1204,6 +1298,15 @@ fn link_row(id: &'static str, label: impl Into<SharedString>, danger: bool) -> L
         .title(label.into())
         .when(danger, |this| this.text_color(theme::danger()))
         .when(!danger, |this| this.child(ui::chevron()))
+}
+
+/// A media cache limit as offered: "512 MB", "2 GB", "No limit".
+fn limit_name(limit: Option<u64>) -> String {
+    match limit {
+        None => t!("settings-cache-no-limit"),
+        Some(bytes) if bytes >= 1 << 30 => format!("{} GB", bytes >> 30),
+        Some(bytes) => format!("{} MB", bytes >> 20),
+    }
 }
 
 /// A setting turned on and off, with what it does.

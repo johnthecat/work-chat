@@ -160,6 +160,10 @@ impl Session {
 
     pub(crate) async fn start(client: Client) -> Result<Self> {
         let ended = Ended::default();
+        let media_cache_limit = crate::settings::Settings::load().media_cache_limit;
+        if let Err(error) = crate::media::set_media_cache_limit(&client, media_cache_limit).await {
+            tracing::warn!("could not limit the media cache: {error:#}");
+        }
         let (revoked, watcher) = spawn_session_watcher(&client, ended.clone());
         // Handlers go in before sync starts, so nothing is missed.
         let alerts = crate::alerts::channel();
