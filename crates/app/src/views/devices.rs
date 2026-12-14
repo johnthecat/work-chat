@@ -135,12 +135,7 @@ impl DevicesList {
         }
     }
 
-    fn device_row(
-        &self,
-        ix: usize,
-        device: &DeviceInfo,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + gpui::Styled + use<> {
+    fn device_row(&self, ix: usize, device: &DeviceInfo, cx: &mut Context<Self>) -> ListItem {
         let name = device.label().to_owned();
         let (shield, shield_color, trust) = match device.is_verified {
             Some(true) => (Lucide::ShieldCheck, theme::accent(), t!("common-verified")),

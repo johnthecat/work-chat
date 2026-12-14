@@ -699,7 +699,7 @@ impl SettingsView {
     /// A preview of each theme, drawn in its own colours: the chat
     /// background with an incoming and an own message. System shows Day
     /// and Night side by side.
-    fn themes(&self, cx: &mut Context<Self>) -> impl IntoElement + gpui::Styled {
+    fn themes(&self, cx: &mut Context<Self>) -> gpui::Div {
         let current = crate::settings::get(cx).theme;
         h_flex().gap_4().px_4().py_3().children(ThemeChoice::ALL.into_iter().enumerate().map(move |(ix, choice)| {
             let checked = current == choice;

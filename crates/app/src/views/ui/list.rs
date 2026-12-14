@@ -1,8 +1,8 @@
 //! Rows of a list, and the boxes rows are grouped in.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement, Interactivity, IntoElement, ParentElement,
-    RenderOnce, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
+    AbsoluteLength, AnyElement, App, ClickEvent, DefiniteLength, Div, ElementId, InteractiveElement, Interactivity,
+    IntoElement, ParentElement, RenderOnce, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{Icon, h_flex, v_flex};
@@ -29,6 +29,8 @@ pub struct ListItem {
     selected: bool,
     pressable: bool,
     wrap: bool,
+    /// A line above it, from where its text starts (see [`GroupRow`]).
+    line_above: bool,
 }
 
 impl ListItem {
@@ -42,6 +44,7 @@ impl ListItem {
             selected: false,
             pressable: false,
             wrap: false,
+            line_above: false,
         }
     }
 
@@ -115,7 +118,7 @@ impl ParentElement for ListItem {
 }
 
 impl RenderOnce for ListItem {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let wrap = self.wrap;
         let text = self.title.map(|title| {
             v_flex()
@@ -125,28 +128,75 @@ impl RenderOnce for ListItem {
                 .child(div().when(!wrap, |title| title.truncate()).child(title))
                 .children(self.detail.map(|detail| muted(detail).when(!wrap, |detail| detail.truncate())))
         });
-        self.base
+        let leading = self.leading.map(|leading| div().flex_none().child(leading));
+        let style = self.base.style();
+        let (gap, padding_top) = (style.gap.width, style.padding.top);
+        let row = self
+            .base
             .when(self.pressable, |row| row.cursor_pointer())
             .when(self.pressable || self.selected, theme::selectable(self.selected))
-            .children(self.leading.map(|leading| div().flex_none().child(leading)))
-            .children(text)
-            .children(self.trailing)
+            .children(leading);
+        if !self.line_above {
+            return row.children(text).children(self.trailing);
+        }
+        // The text and what follows it, as tall as the row inside its
+        // padding, with the line along the row's top edge over them.
+        let mut side = h_flex().flex_1().min_w_0().self_stretch().relative();
+        side.style().gap.width = gap;
+        let line = super::divider().absolute().left_0().right_0().top(negated(padding_top));
+        row.child(side.children(text).children(self.trailing).child(line))
+    }
+}
+
+/// `length` the other way, for reaching back over a padding of it.
+fn negated(length: Option<DefiniteLength>) -> DefiniteLength {
+    match length {
+        Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(pixels))) => px(-pixels.as_f32()).into(),
+        Some(DefiniteLength::Absolute(AbsoluteLength::Rems(rems))) => gpui::rems(-rems.0).into(),
+        Some(DefiniteLength::Fraction(fraction)) => DefiniteLength::Fraction(-fraction),
+        None => px(0.).into(),
+    }
+}
+
+/// A row a [`group`] can hold, and how it is set apart from the row above.
+pub trait GroupRow: IntoElement + Styled {
+    /// The row with a line above it.
+    fn with_line_above(self) -> Vec<AnyElement>;
+}
+
+impl GroupRow for ListItem {
+    /// The line starts where its text does: whatever leads the row (an
+    /// icon, an avatar, a checkbox) stands in the margin, as in the
+    /// system's lists.
+    fn with_line_above(mut self) -> Vec<AnyElement> {
+        self.line_above = true;
+        vec![self.into_any_element()]
+    }
+}
+
+impl GroupRow for Div {
+    fn with_line_above(self) -> Vec<AnyElement> {
+        vec![super::divider().mx_4().into_any_element(), self.into_any_element()]
+    }
+}
+
+impl GroupRow for Stateful<Div> {
+    fn with_line_above(self) -> Vec<AnyElement> {
+        vec![super::divider().mx_4().into_any_element(), self.into_any_element()]
     }
 }
 
 /// Rows in a rounded box, divided by lines. The first and last rows get the
 /// box's corners, so one that highlights fills them: the box doesn't clip
 /// its rows to its rounded corners.
-pub fn group<E: IntoElement + Styled>(rows: impl IntoIterator<Item = E>) -> Div {
+pub fn group<E: GroupRow>(rows: impl IntoIterator<Item = E>) -> Div {
     let mut rows = rows.into_iter().peekable();
     let mut group = v_flex().rounded_xl().bg(theme::list_bg());
     let mut first = true;
     while let Some(row) = rows.next() {
-        if !first {
-            group = group.child(super::divider().mx_4());
-        }
         let row = if first { row.rounded_t_xl() } else { row };
-        group = group.child(if rows.peek().is_none() { row.rounded_b_xl() } else { row });
+        let row = if rows.peek().is_none() { row.rounded_b_xl() } else { row };
+        group = if first { group.child(row) } else { group.children(row.with_line_above()) };
         first = false;
     }
     group
