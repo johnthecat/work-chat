@@ -278,7 +278,7 @@ pub fn dropdown(
     let build = Rc::new(build);
     let measure = {
         let bounds = bounds.clone();
-        canvas(move |at, _, _| bounds.set(at), |_, _, _, _| {}).absolute().size_full()
+        canvas(move |at, _, _| bounds.set(at), |_, _, _, _| {}).absolute().inset_0()
     };
     div().id(id).relative().child(trigger).child(measure).capture_any_mouse_down(move |event, window, cx| {
         if event.button != MouseButton::Left {
@@ -350,7 +350,7 @@ pub fn submenu(
             },
         )
         .absolute()
-        .size_full();
+        .inset_0();
         h_flex()
             .relative()
             .w_full()
@@ -373,7 +373,7 @@ pub fn menu_element(menu: &Entity<PopupMenu>) -> impl IntoElement + use<> {
             |_, _, _, _| {},
         )
         .absolute()
-        .size_full(),
+        .inset_0(),
     )
 }
 
@@ -574,7 +574,7 @@ pub fn layer(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         |_, _, _, _| {},
                     )
                     .absolute()
-                    .size_full(),
+                    .inset_0(),
                 ),
             ),
         );
@@ -1032,5 +1032,36 @@ mod tests {
         let offset = Bounds::new(point(px(-500.), px(0.)), size(px(1000.), px(800.)));
         let at = Place::At { point: point(px(-600.), px(10.)), lift: px(0.) };
         assert_eq!(place(size(px(50.), px(50.)), at, offset).x, px(-500.));
+    }
+
+    /// An absolutely placed element sized to its parent is pinned to it.
+    /// Without an inset it goes where it would have flowed, after its
+    /// siblings: a canvas measuring a button then reports the box under it,
+    /// and the button's menu opens a button's height too low.
+    #[test]
+    fn overlays_are_pinned_to_their_parent() {
+        let absolute = regex::Regex::new(r"\.absolute\(\)((?:\s*\.\w+\([^()]*\))*)").unwrap();
+        let mut unpinned = Vec::new();
+        let mut dirs = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let code = std::fs::read_to_string(&path).unwrap();
+                    for found in absolute.captures_iter(&code) {
+                        let chain: String = found[1].split_whitespace().collect();
+                        let full = ["size_full", "w_full", "h_full"].iter().any(|s| chain.contains(s));
+                        let pinned = ["inset_0", "top", "bottom", "left", "right"].iter().any(|s| chain.contains(s));
+                        if full && !pinned {
+                            let line = code[..found.get(0).unwrap().start()].lines().count();
+                            unpinned.push(format!("{}:{line}", path.display()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(unpinned.is_empty(), "use .inset_0() (or set its edges): {unpinned:?}");
     }
 }

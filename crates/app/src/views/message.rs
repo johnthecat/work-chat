@@ -613,7 +613,7 @@ fn long_press_menu(target: &Target, view: &WeakEntity<ChatView>) -> impl IntoEle
         },
     )
     .absolute()
-    .size_full()
+    .inset_0()
 }
 
 /// A link a message menu was opened on, with what opening it needs.
@@ -2311,7 +2311,7 @@ fn voice(key: &str, item: &MediaItem, waveform: &[f32], cx: &mut App) -> AnyElem
                         .child(
                             gpui::canvas(move |bounds, _, _| area.set(Some(bounds)), |_, _, _, _| {})
                                 .absolute()
-                                .size_full(),
+                                .inset_0(),
                         )
                         .children(bars.iter().enumerate().map(|(ix, level)| {
                             let done = (ix as f64 + 0.5) / BARS as f64 <= played;
