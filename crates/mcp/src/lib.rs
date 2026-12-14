@@ -24,6 +24,7 @@ mod session;
 mod tests;
 pub mod tools;
 pub mod types;
+pub mod wording;
 
 pub use audit::AuditLog;
 pub use oauth::{Agent, Authority, ConsentRequest, Vault};

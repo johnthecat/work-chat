@@ -96,7 +96,7 @@ impl Session {
             .as_ref()
             .and_then(|invite| invite.inviter.as_ref())
             .and_then(|member| member.display_name().map(str::to_owned));
-        let name = crate::rooms::display_name(&room);
+        let name = Some(crate::rooms::display_name(&room));
         Ok(Invitation {
             room: SpaceChild {
                 id: room_id.to_owned(),

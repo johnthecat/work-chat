@@ -173,7 +173,7 @@ impl MainView {
         .detach();
 
         let recovery_key =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Recovery key or passphrase").masked(true));
+            cx.new(|cx| InputState::new(window, cx).placeholder(t!("main-recovery-placeholder")).masked(true));
         cx.subscribe(&recovery_key, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.recover(cx);
@@ -194,14 +194,7 @@ impl MainView {
         let revoked_task = cx.spawn(async move |this, cx| {
             if revoked.next().await.is_some() {
                 notify::clear_all();
-                this.update(cx, |_, cx| {
-                    cx.emit(SignedOut {
-                        notice: Some(
-                            "This device was signed out by the server. All local data was deleted.".to_owned(),
-                        ),
-                    })
-                })
-                .ok();
+                this.update(cx, |_, cx| cx.emit(SignedOut { notice: Some(t!("main-signed-out-by-server")) })).ok();
             }
         });
 
@@ -402,7 +395,7 @@ impl MainView {
                 }
             }
             ChatListEvent::NewSpace => {
-                this.open_edit(EditTarget::NewSpace, vec![Field::text("Name", String::new())], window, cx);
+                this.open_edit(EditTarget::NewSpace, vec![Field::text(t!("common-name"), String::new())], window, cx);
             }
             ChatListEvent::StartChat(mode) => {
                 this.open_picker(mode.clone(), window, cx);
@@ -460,9 +453,9 @@ impl MainView {
                     let full = result.ok().flatten().unwrap_or_default();
                     let name = work_chat_core::status::split(&full);
                     let fields = vec![
-                        Field::text("Name", name.name),
-                        Field::text("Status", name.status.unwrap_or_default())
-                            .placeholder("OOO, on leave, back Monday…"),
+                        Field::text(t!("common-name"), name.name),
+                        Field::text(t!("settings-status"), name.status.unwrap_or_default())
+                            .placeholder(t!("settings-status-placeholder")),
                     ];
                     this.open_edit(EditTarget::Profile, fields, window, cx);
                 })
@@ -485,25 +478,17 @@ impl MainView {
 
     fn open_edit(&mut self, target: EditTarget, fields: Vec<Field>, window: &mut Window, cx: &mut Context<Self>) {
         let (title, description, save) = match target {
-            EditTarget::Room(_) => ("Edit chat", None, "Save"),
-            EditTarget::ReportMessage(..) => (
-                "Report message",
-                Some(
-                    "Your server\u{2019}s admins get a link to the message and your reason. In an encrypted chat they can\u{2019}t read the message itself. The sender isn\u{2019}t told.",
-                ),
-                "Report",
-            ),
-            EditTarget::ReportUser(_) => (
-                "Report person",
-                Some("Your server\u{2019}s admins get their Matrix ID and your reason. They aren\u{2019}t told."),
-                "Report",
-            ),
-            EditTarget::NewSpace => (
-                "New space",
-                Some("A space lists rooms together. It starts invite-only; add rooms and invite people from its page."),
-                "Create",
-            ),
-            EditTarget::Profile => ("Edit profile", None, "Save"),
+            EditTarget::Room(_) => (t!("main-edit-chat-title"), None, t!("common-save")),
+            EditTarget::ReportMessage(..) => {
+                (t!("main-report-message-title"), Some(t!("main-report-message-description")), t!("main-report"))
+            }
+            EditTarget::ReportUser(_) => {
+                (t!("main-report-person-title"), Some(t!("main-report-person-description")), t!("main-report"))
+            }
+            EditTarget::NewSpace => {
+                (t!("common-new-space"), Some(t!("main-new-space-description")), t!("common-create"))
+            }
+            EditTarget::Profile => (t!("main-edit-profile-title"), None, t!("common-save")),
         };
         let dialog = cx.new(|cx| {
             let dialog = EditDialog::with_fields(title, fields, window, cx).save_label(save);
@@ -767,7 +752,7 @@ impl MainView {
             ChatEvent::VerifyUser(user_id) => self.verify_user(user_id.clone(), cx),
             ChatEvent::Report(event_id) => {
                 let room_id = chat.read(cx).room.id.clone();
-                let reason = Field::text("Reason", String::new()).placeholder("Optional");
+                let reason = Field::text(t!("main-report-reason"), String::new()).placeholder(t!("common-optional"));
                 self.open_edit(EditTarget::ReportMessage(room_id, event_id.clone()), vec![reason], window, cx);
             }
             ChatEvent::Call(intent) => {
@@ -946,15 +931,24 @@ impl MainView {
     /// whether keys are backed up.
     fn confirm_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let description = if self.recovery == RecoveryStatus::Ready {
-            "Messages and keys stored on this device are deleted. Your key backup lets you read your encrypted messages after signing in again."
+            t!("main-sign-out-backed-up")
         } else {
-            "Messages and keys stored on this device are deleted. Key backup isn\u{2019}t set up, so encrypted messages may become unreadable after signing in again."
+            t!("main-sign-out-no-backup")
         };
         let view = cx.entity().downgrade();
-        super::confirm(window, cx, view, "Sign out?", description, "Sign out", true, |this, _, cx| {
-            this.close_settings(cx);
-            this.sign_out(cx);
-        });
+        super::confirm(
+            window,
+            cx,
+            view,
+            t!("main-sign-out-title"),
+            description,
+            t!("common-sign-out"),
+            true,
+            |this, _, cx| {
+                this.close_settings(cx);
+                this.sign_out(cx);
+            },
+        );
     }
 
     fn close_settings(&mut self, cx: &mut App) {
@@ -992,11 +986,11 @@ impl MainView {
                 PickerEvent::Close => {}
                 PickerEvent::Open(room_id) => this.chat_list.update(cx, |list, cx| list.open_room(room_id, cx)),
                 PickerEvent::Invited { failed } if failed.is_empty() => {
-                    this.show_notice("Invitations sent".to_owned(), cx)
+                    this.show_notice(t!("main-invitations-sent"), cx)
                 }
                 PickerEvent::Invited { failed } => {
                     let names: Vec<String> = failed.iter().map(ToString::to_string).collect();
-                    this.show_notice(format!("Could not invite {}", names.join(", ")), cx)
+                    this.show_notice(t!("main-invite-failed", names = names.join(", ")), cx)
                 }
             }
             cx.notify();
@@ -1022,8 +1016,8 @@ impl MainView {
         cx.spawn(async move |this, cx| {
             let result = task.await.flatten();
             this.update(cx, |this, cx| match result {
-                Ok(()) => this.show_notice(format!("Forwarded to {name}"), cx),
-                Err(error) => this.show_notice(format!("Could not forward: {error:#}"), cx),
+                Ok(()) => this.show_notice(t!("main-forwarded", name = name), cx),
+                Err(error) => this.show_notice(t!("main-forward-failed", error = format!("{error:#}")), cx),
             })
             .ok();
         })
@@ -1066,7 +1060,7 @@ impl MainView {
                 Ok(room_id) => this.chat_list.update(cx, |list, cx| list.open_room(&room_id, cx)),
                 Err(error) => {
                     tracing::warn!("could not start the chat: {error:#}");
-                    this.show_notice(format!("Could not start the chat: {error:#}"), cx);
+                    this.show_notice(t!("main-start-chat-failed", error = format!("{error:#}")), cx);
                 }
             },
         )
@@ -1146,12 +1140,15 @@ impl MainView {
                 })
             }
             ProfileEvent::Report(user_id) => {
-                let reason = Field::text("Reason", String::new()).placeholder("Optional");
+                let reason = Field::text(t!("main-report-reason"), String::new()).placeholder(t!("common-optional"));
                 this.open_edit(EditTarget::ReportUser(user_id.clone()), vec![reason], window, cx);
             }
             ProfileEvent::RoomSettings(room_id) => this.open_room_settings(room_id.clone(), window, cx),
             ProfileEvent::EditRoom { room_id, name, topic } => {
-                let fields = vec![Field::text("Name", name.clone()), Field::text("Description", topic.clone())];
+                let fields = vec![
+                    Field::text(t!("common-name"), name.clone()),
+                    Field::text(t!("common-description"), topic.clone()),
+                ];
                 this.open_edit(EditTarget::Room(room_id.clone()), fields, window, cx);
             }
             ProfileEvent::Invite { room_id, room_name } => {
@@ -1179,11 +1176,10 @@ impl MainView {
             self.decrypt_and_open(item, decrypted, cx);
             return;
         }
-        let title = format!("Open \u{201c}{}\u{201d}?", crate::format::one_line(&item.filename));
-        let text = "Files of this type can run programs or change your computer. Open it only if you \
-                    trust the sender and were expecting this file.";
+        let title = t!("main-open-file-title", name = crate::format::one_line(&item.filename));
+        let text = t!("main-open-file-description");
         let view = cx.entity().downgrade();
-        super::confirm(window, cx, view, title, text, "Open anyway", true, move |this, _, cx| {
+        super::confirm(window, cx, view, title, text, t!("main-open-anyway"), true, move |this, _, cx| {
             this.decrypt_and_open(item.clone(), decrypted.clone(), cx)
         });
     }
@@ -1245,7 +1241,7 @@ impl MainView {
         runtime::run(cx, async move { session.logout().await }, |_, result, cx| {
             let notice = result.err().map(|error| {
                 tracing::error!("sign-out did not finish cleanly: {error:#}");
-                format!("Signed out, but some local data could not be deleted: {error:#}")
+                t!("main-sign-out-incomplete", error = format!("{error:#}"))
             });
             cx.emit(SignedOut { notice });
         })
@@ -1280,11 +1276,11 @@ impl MainView {
         if content != NotificationContent::Off {
             notify::show(DesktopNotification {
                 title: if content == NotificationContent::Hidden {
-                    "Incoming call".to_owned()
+                    t!("notification-incoming-call")
                 } else {
-                    format!("{} is calling", call.caller_name)
+                    t!("main-calling", name = call.caller_name.as_str())
                 },
-                body: if call.video { "Video call" } else { "Voice call" }.to_owned(),
+                body: if call.video { t!("common-video-call") } else { t!("common-voice-call") },
                 room: Some(call.room_id.clone()),
             });
         }
@@ -1356,12 +1352,12 @@ impl MainView {
                                         div()
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .truncate()
-                                            .child(format!("{} is calling", call.caller_name)),
+                                            .child(t!("main-calling", name = call.caller_name.as_str())),
                                     )
                                     .child(div().text_small().text_color(theme::text_muted()).child(if call.video {
-                                        "Video call"
+                                        t!("common-video-call")
                                     } else {
-                                        "Voice call"
+                                        t!("common-voice-call")
                                     })),
                             ),
                     )
@@ -1372,13 +1368,13 @@ impl MainView {
                             .child(
                                 Button::new("decline-call")
                                     .danger()
-                                    .label("Decline")
+                                    .label(t!("common-decline"))
                                     .on_click(cx.listener(|this, _, _, cx| this.answer_call(false, cx))),
                             )
                             .child(
                                 Button::new("join-incoming-call")
                                     .primary()
-                                    .label("Join")
+                                    .label(t!("common-join"))
                                     .on_click(cx.listener(|this, _, _, cx| this.answer_call(true, cx))),
                             ),
                     ),
@@ -1394,14 +1390,14 @@ impl MainView {
         let content = crate::settings::get(cx).notifications;
         if !window.is_window_active() && content != NotificationContent::Off {
             notify::show(DesktopNotification {
-                title: "Verification request".to_owned(),
+                title: t!("notification-verification-title"),
                 // "Hidden" names nobody, as for messages.
                 body: if verification.is_self_verification() {
-                    "Another of your devices asks to verify this one.".to_owned()
+                    t!("notification-verification-own-device")
                 } else if content == NotificationContent::Hidden {
-                    "Someone asks to verify each other.".to_owned()
+                    t!("notification-verification-someone")
                 } else {
-                    format!("{} asks to verify each other.", verification.other_user_id())
+                    t!("notification-verification-user", user = verification.other_user_id().to_string())
                 },
                 room: None,
             });
@@ -1461,7 +1457,7 @@ impl MainView {
         cx.subscribe(&dialog, |this, _, RecoveryEvent::Close(made_key), cx| {
             this.recovery_dialog = None;
             if *made_key {
-                this.show_notice("Key backup is on.".to_owned(), cx);
+                this.show_notice(t!("main-backup-on"), cx);
             }
             cx.notify();
         })
@@ -1485,22 +1481,24 @@ impl MainView {
                     v_flex()
                         .flex_1()
                         .child(div().text_body().child(if unverified {
-                            "Verify this device"
+                            t!("main-verify-title")
                         } else if no_backup {
-                            "Back up your encryption keys"
+                            t!("common-back-up-keys")
                         } else {
-                            "Unlock encrypted message history"
+                            t!("main-unlock-title")
                         }))
                         .child(
                             div()
                                 .text_caption()
-                                .text_color(self.recovery_error.as_ref().map_or(theme::text_muted(), |_| theme::danger()))
+                                .text_color(
+                                    self.recovery_error.as_ref().map_or(theme::text_muted(), |_| theme::danger()),
+                                )
                                 .child(self.recovery_error.clone().unwrap_or_else(|| {
                                     match (unverified, needs_key) {
-                                        (true, true) => "Confirm it's you from another signed-in device, or with the recovery key you saved when you set up secure backup.",
-                                        (true, false) => "Confirm it's you from another signed-in device, so others can trust this one.",
-                                        _ if no_backup => "Without a backup, losing this device means losing your encrypted message history.",
-                                        _ => "Enter the recovery key you saved when you set up secure backup.",
+                                        (true, true) => t!("main-verify-or-unlock-description"),
+                                        (true, false) => t!("main-verify-description"),
+                                        _ if no_backup => t!("main-backup-description"),
+                                        _ => t!("main-unlock-description"),
                                     }
                                     .into()
                                 })),
@@ -1512,45 +1510,36 @@ impl MainView {
                             .when(!needs_key, |button| button.primary())
                             .when(needs_key, |button| button.outline())
                             .icon(Lucide::ShieldCheck)
-                            .label("Use another device")
+                            .label(t!("main-verify-with-device"))
                             .loading(self.verify_busy)
                             .disabled(self.verify_busy || self.verification.is_some())
                             .on_click(cx.listener(|this, _, _, cx| this.verify_this_device(cx))),
                     )
                 })
                 .when(needs_key, |this| {
-                    this.child(
-                        div()
-                            .w(px(280.))
-                            .child(Input::new(&self.recovery_key).disabled(self.recovery_busy)),
-                    )
-                    .child(
-                        Button::new("recover")
-                            .primary()
-                            .label("Unlock")
-                            .loading(self.recovery_busy)
-                            .disabled(self.recovery_busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.recover(cx))),
-                    )
-                    .child(
-                        Button::new("lost-key")
-                            .ghost()
-                            .label("Lost the key?")
-                            .disabled(self.recovery_busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_recovery(RecoveryMode::Reset, window, cx)
-                            })),
-                    )
+                    this.child(div().w(px(280.)).child(Input::new(&self.recovery_key).disabled(self.recovery_busy)))
+                        .child(
+                            Button::new("recover")
+                                .primary()
+                                .label(t!("main-unlock"))
+                                .loading(self.recovery_busy)
+                                .disabled(self.recovery_busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.recover(cx))),
+                        )
+                        .child(
+                            Button::new("lost-key")
+                                .ghost()
+                                .label(t!("main-lost-key"))
+                                .disabled(self.recovery_busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_recovery(RecoveryMode::Reset, window, cx)
+                                })),
+                        )
                 })
                 .when(no_backup, |this| {
-                    this.child(
-                        Button::new("set-up-backup")
-                            .primary()
-                            .label("Set up")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_recovery(RecoveryMode::SetUp, window, cx)
-                            })),
-                    )
+                    this.child(Button::new("set-up-backup").primary().label(t!("common-set-up")).on_click(
+                        cx.listener(|this, _, window, cx| this.open_recovery(RecoveryMode::SetUp, window, cx)),
+                    ))
                 })
         })
     }
@@ -1637,9 +1626,9 @@ impl Render for MainView {
                 .items_center()
                 .justify_center()
                 .child(div().px_3().py_1().rounded_full().bg(theme::pill_bg()).text_body().child(if self.signing_out {
-                    "Signing out…"
+                    t!("main-signing-out")
                 } else {
-                    "Select a chat to start messaging"
+                    t!("main-no-chat")
                 }))
                 .into_any_element(),
         };
@@ -1717,23 +1706,23 @@ fn describe_alert(alert: &Alert, content: NotificationContent) -> DesktopNotific
     let room = Some(alert.room_id.clone());
     if content == NotificationContent::Hidden {
         let body = match alert.kind {
-            AlertKind::Invite => "New invitation",
-            AlertKind::Message => "New message",
+            AlertKind::Invite => t!("notification-new-invitation"),
+            AlertKind::Message => t!("common-new-message"),
         };
-        return DesktopNotification { title: crate::APP_NAME.to_owned(), body: body.to_owned(), room };
+        return DesktopNotification { title: crate::APP_NAME.to_owned(), body, room };
     }
     let what = match (alert.kind, &alert.text) {
-        (AlertKind::Invite, _) => "Invited you".to_owned(),
-        (_, Some(text)) if content == NotificationContent::Message => truncate(text, 140),
-        _ if alert.is_highlight => "Mentioned you".to_owned(),
-        _ => "New message".to_owned(),
+        (AlertKind::Invite, _) => t!("notification-invited-you"),
+        (_, Some(text)) if content == NotificationContent::Message => truncate(&crate::summary::summary(text), 140),
+        _ if alert.is_highlight => t!("notification-mentioned-you"),
+        _ => t!("common-new-message"),
     };
     if alert.is_direct {
         DesktopNotification { title: super::name::short(&alert.sender_name), body: what, room }
     } else {
         DesktopNotification {
             title: alert.room_name.clone(),
-            body: format!("{}: {what}", super::name::short(&alert.sender_name)),
+            body: super::name::sender_line(&alert.sender_name, &what),
             room,
         }
     }

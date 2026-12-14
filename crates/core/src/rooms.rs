@@ -25,7 +25,7 @@ use matrix_sdk_ui::{
 use crate::{
     Feed, Session,
     media::Media,
-    timeline::{content_summary, notice_summary},
+    timeline::{Person, Summary, content_summary},
 };
 
 /// One row of the chat list.
@@ -63,7 +63,7 @@ pub struct RoomEntry {
 #[derive(Clone, Debug, PartialEq)]
 pub struct LastMessage {
     pub from: Sender,
-    pub text: String,
+    pub text: Summary,
     /// Milliseconds since the Unix epoch.
     pub timestamp: u64,
 }
@@ -473,11 +473,13 @@ pub async fn last_activity(room: &Room) -> Option<u64> {
 async fn room_entry(room: &Room) -> RoomEntry {
     let last_message = match room.latest_event().await {
         LatestEventValue::Remote { timestamp, is_own, profile, sender, content } => {
-            let who = if is_own { "You".to_owned() } else { profile_name(&profile, &sender) };
-            let (from, text) = match notice_summary(&content, &who, room.own_user_id()) {
-                Some(text) => (Sender::Event, text),
-                None if is_own => (Sender::Own(own_delivery(room).await), content_summary(&content)),
-                None => (Sender::Other(who), content_summary(&content)),
+            let name = profile_name(&profile, &sender);
+            let who = if is_own { Person::You } else { Person::Named(name.clone()) };
+            let text = content_summary(&content, who, Some(room.own_user_id()));
+            let from = match &text {
+                Summary::Change(_) => Sender::Event,
+                _ if is_own => Sender::Own(own_delivery(room).await),
+                _ => Sender::Other(name),
             };
             Some(LastMessage { from, text, timestamp: timestamp.0.into() })
         }
@@ -489,12 +491,12 @@ async fn room_entry(room: &Room) -> RoomEntry {
             };
             Some(LastMessage {
                 from: Sender::Own(delivery),
-                text: content_summary(&content),
+                text: content_summary(&content, Person::You, Some(room.own_user_id())),
                 timestamp: timestamp.0.into(),
             })
         }
         LatestEventValue::RemoteInvite { timestamp, .. } => {
-            Some(LastMessage { from: Sender::Event, text: "Invitation".to_owned(), timestamp: timestamp.0.into() })
+            Some(LastMessage { from: Sender::Event, text: Summary::Invitation, timestamp: timestamp.0.into() })
         }
         LatestEventValue::None => None,
     };

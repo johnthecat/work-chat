@@ -30,8 +30,8 @@ pub fn day(timestamp_ms: u64) -> String {
     let then = local(timestamp_ms);
     let now = Local::now();
     match (now.date_naive() - then.date_naive()).num_days() {
-        0 => "Today".to_owned(),
-        1 => "Yesterday".to_owned(),
+        0 => t!("format-today"),
+        1 => t!("format-yesterday"),
         _ if then.year() == now.year() => then.format("%B %-d").to_string(),
         _ => then.format("%B %-d, %Y").to_string(),
     }
@@ -52,15 +52,23 @@ pub fn duration(secs: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
-/// Text on one line: line breaks and runs of spaces become single spaces.
-/// "1 member", "12 members".
-pub fn members(count: u64) -> String {
-    match count {
-        1 => "1 member".to_owned(),
-        n => format!("{n} members"),
-    }
+/// "Today at 14:05", "March 3 at 9:30".
+pub fn day_time(timestamp_ms: u64) -> String {
+    t!("format-day-time", day = day(timestamp_ms), time = time(timestamp_ms))
 }
 
+/// "1 member", "12 members".
+pub fn members(count: u64) -> String {
+    t!("format-members", count = count)
+}
+
+/// A room's name from a space or room directory, which has none for a
+/// room with no name or address.
+pub fn room_name(name: Option<&str>) -> String {
+    name.map_or_else(|| t!("format-unnamed-room"), ToOwned::to_owned)
+}
+
+/// Text on one line: line breaks and runs of spaces become single spaces.
 pub fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }

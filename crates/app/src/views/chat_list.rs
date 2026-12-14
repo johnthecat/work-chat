@@ -112,7 +112,7 @@ enum Row {
     Chat(Arc<RoomEntry>),
     /// A room of the current space the user is not in.
     Unjoined(SpaceChild),
-    Status(&'static str),
+    Status(String),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -237,7 +237,7 @@ impl ChatList {
         );
 
         let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search chats, people, messages").clean_on_escape());
+            cx.new(|cx| InputState::new(window, cx).placeholder(t!("list-search-placeholder")).clean_on_escape());
         cx.subscribe_in(&search, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
                 this.search_changed(cx);
@@ -522,7 +522,7 @@ impl ChatList {
 
     fn search_view(&self, rooms: &[Arc<RoomEntry>], cx: &mut Context<Self>) -> impl IntoElement {
         let results = &self.results;
-        let section = |title: &str| {
+        let section = |title: String| {
             div()
                 .px_3()
                 .pt_3()
@@ -530,7 +530,7 @@ impl ChatList {
                 .text_caption()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::text_muted())
-                .child(title.to_owned())
+                .child(title)
         };
         // Public rooms the user is already in show up under Chats.
         let public_rooms: Vec<SpaceChild> =
@@ -546,7 +546,7 @@ impl ChatList {
             .overflow_y_scroll()
             .pb_2()
             .when(!rooms.is_empty(), |this| {
-                this.child(section("Chats")).children(rooms.iter().take(SEARCH_CHATS_SHOWN).enumerate().map(
+                this.child(section(t!("common-chats"))).children(rooms.iter().take(SEARCH_CHATS_SHOWN).enumerate().map(
                     |(ix, room)| {
                         let room = room.clone();
                         let selected = self.selected.as_ref() == Some(&room.id);
@@ -562,114 +562,118 @@ impl ChatList {
                 ))
             })
             .when(!results.people.is_empty(), |this| {
-                this.child(section("People")).children(results.people.iter().enumerate().map(|(ix, person)| {
-                    let user_id = person.user_id.clone();
-                    h_flex()
-                        .id(("search-person", ix))
-                        .gap_3()
-                        .px_2()
-                        .py_1p5()
-                        .rounded_lg()
-                        .cursor_pointer()
-                        .hover(|this| this.bg(theme::hover()))
-                        .child(avatar(
-                            person.user_id.as_str(),
-                            person.display_name(),
-                            person.avatar.as_ref(),
-                            px(40.),
-                            cx,
-                        ))
-                        .child(
-                            v_flex()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .child(super::name::label(person.display_name(), theme::text_muted())),
-                                )
-                                .child(
-                                    div()
-                                        .text_small()
-                                        .truncate()
-                                        .text_color(theme::text_muted())
-                                        .child(person.user_id.to_string()),
-                                ),
-                        )
-                        .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
-                            if event.standard_click() {
-                                cx.emit(ChatListEvent::OpenPerson(user_id.clone()));
-                            }
-                        }))
-                }))
+                this.child(section(t!("common-people"))).children(results.people.iter().enumerate().map(
+                    |(ix, person)| {
+                        let user_id = person.user_id.clone();
+                        h_flex()
+                            .id(("search-person", ix))
+                            .gap_3()
+                            .px_2()
+                            .py_1p5()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .hover(|this| this.bg(theme::hover()))
+                            .child(avatar(
+                                person.user_id.as_str(),
+                                person.display_name(),
+                                person.avatar.as_ref(),
+                                px(40.),
+                                cx,
+                            ))
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .child(super::name::label(person.display_name(), theme::text_muted())),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_small()
+                                            .truncate()
+                                            .text_color(theme::text_muted())
+                                            .child(person.user_id.to_string()),
+                                    ),
+                            )
+                            .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                                if event.standard_click() {
+                                    cx.emit(ChatListEvent::OpenPerson(user_id.clone()));
+                                }
+                            }))
+                    },
+                ))
             })
             .when(!public_rooms.is_empty(), |this| {
-                this.child(section("Public rooms")).children(public_rooms.into_iter().enumerate().map(|(ix, room)| {
-                    let row = unjoined_row(&room, false, cx);
-                    row.id(("search-public", ix)).on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
-                        if event.standard_click() {
-                            cx.emit(ChatListEvent::OpenPublicRoom(room.clone()));
-                        }
-                    }))
-                }))
-            })
-            .when(!results.messages.is_empty(), |this| {
-                this.child(section("Messages")).children(results.messages.iter().enumerate().map(|(ix, hit)| {
-                    let room = self.known_room(&hit.room_id);
-                    let open = hit.clone();
-                    h_flex()
-                        .id(("search-message", ix))
-                        .gap_3()
-                        .px_2()
-                        .py_1p5()
-                        .rounded_lg()
-                        .cursor_pointer()
-                        .hover(|this| this.bg(theme::hover()))
-                        .child(avatar(
-                            hit.room_id.as_str(),
-                            &hit.room_name,
-                            room.and_then(|room| room.avatar.as_ref()),
-                            px(40.),
-                            cx,
-                        ))
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .child(hit.room_name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .text_caption()
-                                                .text_color(theme::text_muted())
-                                                .child(format::list_time(hit.timestamp)),
-                                        ),
-                                )
-                                .child(div().text_small().truncate().text_color(theme::text_muted()).child(format!(
-                                    "{}: {}",
-                                    super::name::short(&hit.sender_name),
-                                    snippet(&hit.text, &results.query)
-                                ))),
-                        )
-                        .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                this.child(section(t!("list-search-public-rooms"))).children(public_rooms.into_iter().enumerate().map(
+                    |(ix, room)| {
+                        let row = unjoined_row(&room, false, cx);
+                        row.id(("search-public", ix)).on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
                             if event.standard_click() {
-                                cx.emit(ChatListEvent::OpenMessage(open.clone()));
+                                cx.emit(ChatListEvent::OpenPublicRoom(room.clone()));
                             }
                         }))
-                }))
+                    },
+                ))
+            })
+            .when(!results.messages.is_empty(), |this| {
+                this.child(section(t!("list-search-messages"))).children(results.messages.iter().enumerate().map(
+                    |(ix, hit)| {
+                        let room = self.known_room(&hit.room_id);
+                        let open = hit.clone();
+                        h_flex()
+                            .id(("search-message", ix))
+                            .gap_3()
+                            .px_2()
+                            .py_1p5()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .hover(|this| this.bg(theme::hover()))
+                            .child(avatar(
+                                hit.room_id.as_str(),
+                                &hit.room_name,
+                                room.and_then(|room| room.avatar.as_ref()),
+                                px(40.),
+                                cx,
+                            ))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child(hit.room_name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_caption()
+                                                    .text_color(theme::text_muted())
+                                                    .child(format::list_time(hit.timestamp)),
+                                            ),
+                                    )
+                                    .child(div().text_small().truncate().text_color(theme::text_muted()).child(
+                                        super::name::sender_line(&hit.sender_name, &snippet(&hit.text, &results.query)),
+                                    )),
+                            )
+                            .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                                if event.standard_click() {
+                                    cx.emit(ChatListEvent::OpenMessage(open.clone()));
+                                }
+                            }))
+                    },
+                ))
             })
             .when(results.loading, |this| this.child(h_flex().justify_center().py_3().child(Spinner::new())))
             .when(nothing, |this| {
-                this.child(div().p_6().text_small().text_color(theme::text_muted()).child("Nothing found"))
+                this.child(div().p_6().text_small().text_color(theme::text_muted()).child(t!("list-nothing-found")))
             })
     }
 
@@ -716,12 +720,8 @@ impl ChatList {
                     }
                 }
             }
-            None if directory.is_some_and(|d| d.loading) => {
-                rows.push(Row::Status("Loading the space\u{2019}s rooms\u{2026}"))
-            }
-            None if directory.is_some_and(|d| d.error.is_some()) => {
-                rows.push(Row::Status("Could not load the space\u{2019}s rooms"))
-            }
+            None if directory.is_some_and(|d| d.loading) => rows.push(Row::Status(t!("list-space-loading"))),
+            None if directory.is_some_and(|d| d.error.is_some()) => rows.push(Row::Status(t!("list-space-failed"))),
             None => {}
         }
         rows
@@ -739,17 +739,17 @@ impl ChatList {
 
     fn confirm_leave(&mut self, room: RoomEntry, window: &mut Window, cx: &mut Context<Self>) {
         let list = cx.entity().downgrade();
-        let title: SharedString = format!("Leave \u{201c}{}\u{201d}?", room.name).into();
+        let title: SharedString = t!("common-leave-title", name = room.name.as_str()).into();
         let description: SharedString = if room.is_invite {
-            "The invitation will be declined.".into()
+            t!("list-leave-invite").into()
         } else if room.is_knocked {
-            "Your request to join will be withdrawn.".into()
+            t!("list-leave-knock").into()
         } else if room.is_direct {
-            "You will leave this conversation. The other person can invite you again.".into()
+            t!("list-leave-direct").into()
         } else {
-            "You will stop receiving its messages. You may need a new invitation to come back.".into()
+            t!("list-leave-room").into()
         };
-        super::confirm(window, cx, list, title, description, "Leave", true, move |list, window, cx| {
+        super::confirm(window, cx, list, title, description, t!("list-leave"), true, move |list, window, cx| {
             list.perform(RoomAction::Leave, room.clone(), window, cx)
         });
     }
@@ -780,7 +780,7 @@ impl ChatList {
         runtime::run_in(window, cx, act, move |this, result, window, cx| match result {
             Ok(Some(link)) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(link));
-                window.push_notification(Notification::success("Link copied"), cx);
+                window.push_notification(Notification::success(t!("list-link-copied")), cx);
             }
             Ok(None) => {
                 if matches!(action, RoomAction::Leave | RoomAction::Decline) {
@@ -813,7 +813,7 @@ impl ChatList {
                     this.rooms.set(ix, Arc::new(current));
                     cx.notify();
                 }
-                window.push_notification(Notification::error(format!("Could not {}: {error:#}", action.verb())), cx);
+                window.push_notification(Notification::error(action.failed(format!("{error:#}"))), cx);
             }
         })
         .detach();
@@ -911,20 +911,23 @@ impl ChatList {
     fn new_chat_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use super::people_picker::PickerMode;
         let list = cx.entity().downgrade();
-        let button = Button::new("new-chat").ghost().icon(Icon::new(Lucide::Pencil)).on_hover(float::tip("New chat"));
+        let button =
+            Button::new("new-chat").ghost().icon(Icon::new(Lucide::Pencil)).on_hover(float::tip(t!("list-new-chat")));
         float::dropdown("new-chat-menu", button, false, move |menu, _, _| {
-            let start = |label: &'static str, icon: Lucide, mode: PickerMode| {
+            let start = |label: String, icon: Lucide, mode: PickerMode| {
                 let list = list.clone();
                 PopupMenuItem::new(label).icon(Icon::new(icon)).on_click(move |_, _, cx| {
                     list.update(cx, |_, cx| cx.emit(ChatListEvent::StartChat(mode.clone()))).ok();
                 })
             };
             let space_list = list.clone();
-            menu.item(start("New message", Lucide::MessageSquare, PickerMode::Message))
-                .item(start("New group", Lucide::MessagesSquare, PickerMode::Group))
-                .item(PopupMenuItem::new("New space").icon(Icon::new(Lucide::LayoutGrid)).on_click(move |_, _, cx| {
-                    space_list.update(cx, |_, cx| cx.emit(ChatListEvent::NewSpace)).ok();
-                }))
+            menu.item(start(t!("common-new-message"), Lucide::MessageSquare, PickerMode::Message))
+                .item(start(t!("common-new-group"), Lucide::MessagesSquare, PickerMode::Group))
+                .item(PopupMenuItem::new(t!("common-new-space")).icon(Icon::new(Lucide::LayoutGrid)).on_click(
+                    move |_, _, cx| {
+                        space_list.update(cx, |_, cx| cx.emit(ChatListEvent::NewSpace)).ok();
+                    },
+                ))
         })
     }
 
@@ -1090,7 +1093,7 @@ impl Render for ChatList {
                                 .gap_2()
                                 .text_small()
                                 .text_color(theme::text_muted())
-                                .child(*text)
+                                .child(text.clone())
                                 .into_any_element();
                         }
                     };
@@ -1115,9 +1118,9 @@ impl Render for ChatList {
         .flex_1();
 
         let empty = if !self.loaded {
-            Some("Loading chats…")
+            Some(t!("list-loading"))
         } else if count == 0 {
-            Some("No chats here")
+            Some(t!("list-empty"))
         } else {
             None
         };
@@ -1251,13 +1254,13 @@ impl ChatList {
                     .justify_center()
                     .text_title()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Chats"),
+                    .child(t!("common-chats")),
             )
             .child(
                 Button::new("open-search")
                     .ghost()
                     .icon(Icon::new(IconName::Search))
-                    .on_hover(super::float::tip("Search"))
+                    .on_hover(super::float::tip(t!("list-search")))
                     .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx))),
             )
             .child(self.new_chat_button(cx))
@@ -1288,17 +1291,19 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
     // message; elsewhere the message gets both lines.
     let (sender, text): (Option<SharedString>, SharedString) = match &room.last_message {
         Some(last) => {
-            let text = crate::format::one_line(&last.text);
+            let text = crate::format::one_line(&crate::summary::summary(&last.text));
             match (&last.from, room.is_direct) {
                 (Sender::Other(name), false) => (Some(super::name::short(name).into()), text.into()),
-                (Sender::Own(_), false) => (Some("You".into()), text.into()),
-                (Sender::Own(_), true) => (None, format!("You: {text}").into()),
+                (Sender::Own(_), false) => (Some(t!("list-you").into()), text.into()),
+                (Sender::Own(_), true) => (None, t!("list-you-wrote", text = text).into()),
                 // A room event names whoever did it.
                 (Sender::Event, _) | (Sender::Other(_), true) => (None, text.into()),
             }
         }
-        None if room.is_invite => (None, "Invitation".into()),
-        _ if room.is_knocked => (None, "Request to join sent".into()),
+        None if room.is_invite => {
+            (None, crate::summary::summary(&work_chat_core::timeline::Summary::Invitation).into())
+        }
+        _ if room.is_knocked => (None, t!("list-request-sent").into()),
         None => (None, "".into()),
     };
     let time = room.last_message.as_ref().map(|last| format::list_time(last.timestamp));
@@ -1349,18 +1354,21 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
     let mute = room.is_muted.then(|| Icon::new(Lucide::BellOff).flex_none().size(px(14.)).text_color(muted));
 
     let preview = v_flex().flex_1().min_w_0().self_start().text_small().line_height(px(PREVIEW_LINE));
-    let preview = match (draft, sender) {
-        (Some(draft), _) => preview.child(div().line_clamp(2).text_ellipsis().text_color(muted).child(
-            gpui::StyledText::new(format!("Draft: {}", crate::format::one_line(draft))).with_highlights([(
-                0.."Draft:".len(),
-                gpui::HighlightStyle { color: Some(theme::danger()), ..Default::default() },
-            )]),
-        )),
-        (None, Some(sender)) => preview
-            .child(div().truncate().text_color(theme::text()).child(sender))
-            .child(div().truncate().text_color(muted).child(text)),
-        (None, None) => preview.child(div().line_clamp(2).text_ellipsis().text_color(muted).child(text)),
-    };
+    let preview =
+        match (draft, sender) {
+            (Some(draft), _) => {
+                let (line, labels) = draft_line(&crate::format::one_line(draft));
+                preview.child(div().line_clamp(2).text_ellipsis().text_color(muted).child(
+                    gpui::StyledText::new(line).with_highlights(labels.into_iter().map(|label| {
+                        (label, gpui::HighlightStyle { color: Some(theme::danger()), ..Default::default() })
+                    })),
+                ))
+            }
+            (None, Some(sender)) => preview
+                .child(div().truncate().text_color(theme::text()).child(sender))
+                .child(div().truncate().text_color(muted).child(text)),
+            (None, None) => preview.child(div().line_clamp(2).text_ellipsis().text_color(muted).child(text)),
+        };
 
     list_row(
         selected,
@@ -1404,17 +1412,9 @@ fn others_row(count: usize, collapsed: bool) -> gpui::Div {
         h_flex()
             .gap_2()
             .child(
-                title_lines(
-                    "Other rooms in this space".to_owned(),
-                    if count == 1 {
-                        "1 room you haven\u{2019}t joined".to_owned()
-                    } else {
-                        format!("{count} rooms you haven\u{2019}t joined")
-                    },
-                    theme::text_muted(),
-                )
-                .flex_1()
-                .min_w_0(),
+                title_lines(t!("list-other-rooms"), t!("list-other-rooms-count", count = count), theme::text_muted())
+                    .flex_1()
+                    .min_w_0(),
             )
             .child(
                 Icon::new(if collapsed { Lucide::ChevronDown } else { Lucide::ChevronUp })
@@ -1429,13 +1429,37 @@ fn unjoined_row(child: &SpaceChild, selected: bool, cx: &mut gpui::App) -> gpui:
     let muted = theme::text_muted();
     let about = match &child.topic {
         Some(topic) => crate::format::one_line(topic),
-        None => format!("{} members", child.members),
+        None => crate::format::members(child.members),
     };
     list_row(
         selected,
-        avatar(child.id.as_str(), &child.name, child.avatar.as_ref(), px(ROW_AVATAR), cx),
-        title_lines(child.name.clone(), about, muted),
+        avatar(
+            child.id.as_str(),
+            &crate::format::room_name(child.name.as_deref()),
+            child.avatar.as_ref(),
+            px(ROW_AVATAR),
+            cx,
+        ),
+        title_lines(format::room_name(child.name.as_deref()), about, muted),
     )
+}
+
+/// Stands for the draft in its preview's message, to find where it goes.
+const DRAFT_MARK: char = '\u{e000}';
+
+/// A draft's preview line, and where its label ("Draft:") is in it.
+fn draft_line(draft: &str) -> (String, Vec<std::ops::Range<usize>>) {
+    draft_in(&t!("list-draft", draft = "\u{e000}"), draft)
+}
+
+/// `draft` put into `message` at [`DRAFT_MARK`], and the words around it
+/// (the label), whichever side the language puts them on.
+fn draft_in(message: &str, draft: &str) -> (String, Vec<std::ops::Range<usize>>) {
+    let (before, after) = message.split_once(DRAFT_MARK).unwrap_or((message, ""));
+    let line = format!("{before}{draft}{after}");
+    let after_start = line.len() - after.trim_start().len();
+    let labels = [0..before.trim_end().len(), after_start..line.len()];
+    (line, labels.into_iter().filter(|label| !label.is_empty()).collect())
 }
 
 /// A row's name over one line about it, in `muted`.
@@ -1506,7 +1530,20 @@ fn snippet(text: &str, query: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::snippet;
+    use super::{draft_in, draft_line, snippet};
+
+    #[test]
+    fn a_draft_highlights_its_label_on_either_side() {
+        // The line, and its labels as (start, end).
+        let parts = |(line, labels): (String, Vec<std::ops::Range<usize>>)| {
+            (line, labels.into_iter().map(|label| (label.start, label.end)).collect::<Vec<_>>())
+        };
+        assert_eq!(parts(draft_in("Draft: \u{e000}", "hello")), ("Draft: hello".to_owned(), vec![(0, 6)]));
+        assert_eq!(parts(draft_in("\u{e000} (draft)", "hello")), ("hello (draft)".to_owned(), vec![(6, 13)]));
+        assert_eq!(parts(draft_in("«\u{e000}» draft", "hi")), ("«hi» draft".to_owned(), vec![(0, 2), (4, 12)]));
+        assert_eq!(parts(draft_in("\u{e000}", "hello")), ("hello".to_owned(), vec![]));
+        assert_eq!(parts(draft_line("hi")), ("Draft: hi".to_owned(), vec![(0, 6)]));
+    }
 
     #[test]
     fn snippet_survives_case_changes_that_resize_characters() {

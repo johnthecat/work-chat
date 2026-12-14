@@ -17,7 +17,8 @@ use crate::{Session, media::Media};
 #[derive(Clone, Debug)]
 pub struct SpaceChild {
     pub id: OwnedRoomId,
-    pub name: String,
+    /// Its name, else its address; `None` for a room with neither.
+    pub name: Option<String>,
     pub avatar: Option<Media>,
     pub topic: Option<String>,
     pub alias: Option<String>,
@@ -213,9 +214,9 @@ fn child_from(
     }
 }
 
-/// A room's name for a list: its name, else its address, else "Unnamed room".
-pub(crate) fn child_name(name: Option<String>, alias: Option<String>) -> String {
-    name.filter(|name| !name.trim().is_empty()).or(alias).unwrap_or_else(|| "Unnamed room".to_owned())
+/// A room's name for a list: its name, else its address.
+pub(crate) fn child_name(name: Option<String>, alias: Option<String>) -> Option<String> {
+    name.filter(|name| !name.trim().is_empty()).or(alias)
 }
 
 #[cfg(test)]
@@ -267,8 +268,9 @@ mod tests {
             chunk("!b:x", "B", false, &[]),
         ];
         let directory = build_directory(room_id!("!top:x"), chunks).unwrap();
-        assert_eq!(directory.space.name, "Top");
-        let order: Vec<_> = directory.children.iter().map(|c| (c.name.as_str(), c.depth)).collect();
+        assert_eq!(directory.space.name.as_deref(), Some("Top"));
+        let order: Vec<_> =
+            directory.children.iter().map(|c| (c.name.as_deref().unwrap_or_default(), c.depth)).collect();
         // `order` wins over age; the sub-space's rooms follow it; the loop
         // back to the top and the room the server didn't describe are left out.
         assert_eq!(order, [("General", 1), ("Sub", 1), ("A", 2), ("B", 2)]);

@@ -48,7 +48,7 @@ pub struct RoomPreview {
     card: Option<SpaceChild>,
     inviter: Option<String>,
     loading: bool,
-    busy: Option<&'static str>,
+    busy: Option<String>,
     error: Option<SharedString>,
     opened: bool,
     _observe: Subscription,
@@ -137,20 +137,20 @@ impl RoomPreview {
         let (busy, task) = match (standing, card.access) {
             (Standing::Invited, _) => {
                 let id = card.id.clone();
-                ("Joining\u{2026}", runtime::spawn(cx, async move { session.join_room(&id).await }))
+                (t!("common-joining"), runtime::spawn(cx, async move { session.join_room(&id).await }))
             }
             (Standing::Outside, Access::Open) => {
                 let target = OwnedRoomOrAliasId::from(card.id.clone());
                 let via = card.via.clone();
                 (
-                    "Joining\u{2026}",
+                    t!("common-joining"),
                     runtime::spawn(cx, async move { session.join_by_link(&target, via).await.map(drop) }),
                 )
             }
             (Standing::Outside, Access::Knock) => {
                 let id = card.id.clone();
                 let via = card.via.clone();
-                ("Sending request\u{2026}", runtime::spawn(cx, async move { session.knock(&id, via).await }))
+                (t!("preview-sending-request"), runtime::spawn(cx, async move { session.knock(&id, via).await }))
             }
             _ => return,
         };
@@ -181,7 +181,7 @@ impl RoomPreview {
     }
 
     fn actions(&self, standing: Standing, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if let Some(busy) = self.busy {
+        if let Some(busy) = self.busy.clone() {
             return h_flex()
                 .gap_2()
                 .text_small()
@@ -191,40 +191,38 @@ impl RoomPreview {
                 .into_any_element();
         }
         let access = self.card.as_ref().map_or(Access::InviteOnly, |card| card.access);
-        let primary = |label: &'static str| Button::new("preview-enter").primary().large().label(label);
-        let secondary = |label: &'static str| Button::new("preview-leave").ghost().large().label(label);
+        let primary = |label: String| Button::new("preview-enter").primary().large().label(label);
+        let secondary = |label: String| Button::new("preview-leave").ghost().large().label(label);
         match (standing, access) {
             (Standing::Invited, _) => h_flex()
                 .gap_2()
-                .child(secondary("Decline").on_click(cx.listener(|this, _, window, cx| this.leave(window, cx))))
-                .child(primary("Accept").on_click(cx.listener(|this, _, _, cx| this.enter(cx))))
+                .child(
+                    secondary(t!("common-decline")).on_click(cx.listener(|this, _, window, cx| this.leave(window, cx))),
+                )
+                .child(primary(t!("common-accept")).on_click(cx.listener(|this, _, _, cx| this.enter(cx))))
                 .into_any_element(),
             (Standing::Knocked, _) => v_flex()
                 .items_center()
                 .gap_3()
+                .child(div().text_small().text_color(theme::text_muted()).child(t!("preview-request-sent")))
                 .child(
-                    div()
-                        .text_small()
-                        .text_color(theme::text_muted())
-                        .child("Request sent. A member of the room has to let you in."),
-                )
-                .child(
-                    secondary("Withdraw request").on_click(cx.listener(|this, _, window, cx| this.leave(window, cx))),
+                    secondary(t!("common-withdraw-request"))
+                        .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx))),
                 )
                 .into_any_element(),
             (Standing::Joined, _) => div().into_any_element(),
             (Standing::Outside, Access::Open) => {
-                primary("Join").on_click(cx.listener(|this, _, _, cx| this.enter(cx))).into_any_element()
+                primary(t!("common-join")).on_click(cx.listener(|this, _, _, cx| this.enter(cx))).into_any_element()
             }
-            (Standing::Outside, Access::Knock) => {
-                primary("Ask to join").on_click(cx.listener(|this, _, _, cx| this.enter(cx))).into_any_element()
-            }
+            (Standing::Outside, Access::Knock) => primary(t!("common-ask-to-join"))
+                .on_click(cx.listener(|this, _, _, cx| this.enter(cx)))
+                .into_any_element(),
             (Standing::Outside, Access::InviteOnly) => h_flex()
                 .gap_1()
                 .text_small()
                 .text_color(theme::text_muted())
                 .child(Icon::new(Lucide::Lock).size(px(14.)))
-                .child("Invite only: ask a member to invite you")
+                .child(t!("preview-invite-only"))
                 .into_any_element(),
         }
     }
@@ -237,21 +235,21 @@ impl Render for RoomPreview {
             return centered()
                 .text_small()
                 .text_color(theme::text_muted())
-                .when(self.loading, |this| this.child(Spinner::new()).child("Loading\u{2026}"))
+                .when(self.loading, |this| this.child(Spinner::new()).child(t!("common-loading")))
                 .when_some(self.error.clone().filter(|_| !self.loading), |this, error| {
-                    this.child(format!("Could not show this room: {error}"))
+                    this.child(t!("preview-load-failed", error = error.to_string()))
                 })
                 .into_any_element();
         };
         let standing = self.standing(cx);
         let kind = match (card.is_space, card.access) {
-            (true, _) => "Space",
-            (false, Access::Open) => "Public room",
-            (false, Access::Knock) => "Room you can ask to join",
-            (false, Access::InviteOnly) => "Private room",
+            (true, _) => t!("preview-kind-space"),
+            (false, Access::Open) => t!("preview-kind-public"),
+            (false, Access::Knock) => t!("preview-kind-knock"),
+            (false, Access::InviteOnly) => t!("preview-kind-private"),
         };
         let members = (card.members > 0).then(|| crate::format::members(card.members));
-        let about = std::iter::once(kind.to_owned()).chain(members).collect::<Vec<_>>().join(" \u{b7} ");
+        let about = std::iter::once(kind).chain(members).collect::<Vec<_>>().join(" \u{b7} ");
         let inviter = self.inviter.clone().filter(|_| standing == Standing::Invited);
         let actions = self.actions(standing, cx);
         centered()
@@ -266,10 +264,21 @@ impl Render for RoomPreview {
                             .pb_2()
                             .text_small()
                             .text_color(theme::text_muted())
-                            .child(format!("{name} invited you to join"))
+                            .child(t!("preview-invited-by", name = name))
                     }))
-                    .child(avatar(card.id.as_str(), &card.name, card.avatar.as_ref(), px(96.), cx))
-                    .child(div().text_display().font_weight(FontWeight::SEMIBOLD).child(card.name.clone()))
+                    .child(avatar(
+                        card.id.as_str(),
+                        &crate::format::room_name(card.name.as_deref()),
+                        card.avatar.as_ref(),
+                        px(96.),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_display()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(crate::format::room_name(card.name.as_deref())),
+                    )
                     .children(
                         card.alias.clone().map(|alias| div().text_small().text_color(theme::text_muted()).child(alias)),
                     )

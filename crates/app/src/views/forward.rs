@@ -50,7 +50,7 @@ impl EventEmitter<ForwardEvent> for ForwardDialog {}
 
 impl ForwardDialog {
     pub fn new(rooms: Vec<RoomEntry>, encrypted_only: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(t!("forward-search")));
         cx.subscribe(&filter, |this, _, event: &InputEvent, cx| match event {
             InputEvent::Change => cx.notify(),
             InputEvent::PressEnter { .. } => {
@@ -66,7 +66,7 @@ impl ForwardDialog {
             rooms,
             encrypted_only,
             filter,
-            title: "Forward to…".into(),
+            title: t!("forward-title").into(),
             confirm: None,
             picked: HashSet::new(),
             focused: false,
@@ -116,12 +116,7 @@ impl Render for ForwardDialog {
             .width(px(420.))
             .height(px(560.))
             .when(self.encrypted_only, |this| {
-                this.child(
-                    div()
-                        .text_caption()
-                        .text_color(theme::text_muted())
-                        .child("This chat is encrypted, so only encrypted chats are shown."),
-                )
+                this.child(div().text_caption().text_color(theme::text_muted()).child(t!("forward-encrypted-only")))
             })
             .child(theme::search_field(Input::new(&self.filter)))
             .list(
@@ -146,7 +141,7 @@ impl Render for ForwardDialog {
                             }))
                     }))
                     .when(empty, |this| {
-                        this.child(div().p_4().text_small().text_color(theme::text_muted()).child("No chats found"))
+                        this.child(div().p_4().text_small().text_color(theme::text_muted()).child(t!("forward-none")))
                     }),
             )
             .footer(
@@ -156,12 +151,16 @@ impl Render for ForwardDialog {
                     .child(
                         Button::new("forward-cancel")
                             .ghost()
-                            .label("Cancel")
+                            .label(t!("common-cancel"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ForwardEvent::Close))),
                     )
                     .children(self.confirm.clone().map(|confirm| {
                         let count = self.picked.len();
-                        let label = if count == 0 { confirm } else { format!("{confirm} {count}").into() };
+                        let label = if count == 0 {
+                            confirm
+                        } else {
+                            t!("forward-confirm-count", label = confirm.as_ref(), count = count).into()
+                        };
                         Button::new("forward-confirm").primary().label(label).disabled(count == 0).on_click(
                             cx.listener(|this, _, _, cx| {
                                 let picked =

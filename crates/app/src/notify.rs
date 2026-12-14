@@ -268,7 +268,7 @@ mod platform {
             let mut shown = notify_rust::Notification::new();
             shown.appname(crate::APP_NAME).summary(&notification.title).body(&notification.body);
             if room.is_some() {
-                shown.action("default", "Open");
+                shown.action("default", &t!("common-open"));
             }
             #[cfg(target_os = "linux")]
             shown

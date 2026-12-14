@@ -50,11 +50,11 @@ pub fn open(session: Session, room_id: OwnedRoomId, room_name: String, intent: C
     }
 
     let window = gtk::Window::new(gtk::WindowType::Toplevel);
-    window.set_title(&format!("Call \u{2014} {room_name}"));
+    window.set_title(&t!("call-window-title", room = room_name.as_str()));
     window.set_default_size(1000, 680);
     window.set_size_request(480, 360);
     let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let status = gtk::Label::new(Some("Starting the call\u{2026}"));
+    let status = gtk::Label::new(Some(t!("call-starting").as_str()));
     container.pack_start(&status, true, true, 0);
     window.add(&container);
 
@@ -111,7 +111,7 @@ fn attach(
     let webview = match built {
         Ok(webview) => Rc::new(webview),
         Err(error) => {
-            status.set_text(&format!("The call view didn\u{2019}t start: {error}"));
+            status.set_text(&t!("call-view-failed", error = error.to_string()));
             return;
         }
     };

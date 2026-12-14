@@ -27,6 +27,11 @@ pub fn short(full: &str) -> String {
     short_of(&status::split(full))
 }
 
+/// A message from someone, in a line: "Anna: see you".
+pub fn sender_line(sender: &str, text: &str) -> String {
+    t!("sender-line", name = short(sender), text = text)
+}
+
 fn short_of(parts: &status::Name<'_>) -> String {
     match parts.user_id {
         Some(user_id) => format!("{} {user_id}", parts.name),

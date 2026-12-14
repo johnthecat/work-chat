@@ -18,7 +18,7 @@ pub struct PinnedMessage {
     pub event_id: OwnedEventId,
     pub sender_name: String,
     /// One line for the bar.
-    pub text: String,
+    pub text: crate::timeline::Summary,
 }
 
 impl Session {
@@ -75,7 +75,7 @@ async fn describe(room: &Room, event_id: &EventId) -> PinnedMessage {
     let unknown = || PinnedMessage {
         event_id: event_id.to_owned(),
         sender_name: String::new(),
-        text: "Message not available".to_owned(),
+        text: crate::timeline::Summary::Unavailable,
     };
     let Ok(event) = room.load_or_fetch_event(event_id, None).await else { return unknown() };
     let Some((sender, text)) = summarize(&event) else { return unknown() };
@@ -83,13 +83,13 @@ async fn describe(room: &Room, event_id: &EventId) -> PinnedMessage {
     PinnedMessage { event_id: event_id.to_owned(), sender_name, text }
 }
 
-pub(crate) fn summarize(event: &TimelineEvent) -> Option<(matrix_sdk::ruma::OwnedUserId, String)> {
+pub(crate) fn summarize(event: &TimelineEvent) -> Option<(matrix_sdk::ruma::OwnedUserId, crate::timeline::Summary)> {
     let event = event.raw().deserialize().ok()?;
     let sender = event.sender().to_owned();
     let text = match &event {
         AnySyncTimelineEvent::MessageLike(event) => crate::timeline::event_summary(event),
         _ => None,
     }
-    .unwrap_or_else(|| "Message".to_owned());
-    Some((sender, text.split_whitespace().collect::<Vec<_>>().join(" ")))
+    .unwrap_or(crate::timeline::Summary::Message);
+    Some((sender, text.map_text(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))))
 }

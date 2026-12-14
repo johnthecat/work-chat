@@ -26,24 +26,24 @@ pub enum EditEvent {
 
 /// One text field of the form.
 pub struct Field {
-    pub label: &'static str,
+    pub label: SharedString,
     pub value: String,
-    pub placeholder: &'static str,
+    pub placeholder: SharedString,
     /// Typed text shows as dots (passwords).
     pub masked: bool,
 }
 
 impl Field {
-    pub fn text(label: &'static str, value: impl Into<String>) -> Self {
-        Self { label, value: value.into(), placeholder: "", masked: false }
+    pub fn text(label: impl Into<SharedString>, value: impl Into<String>) -> Self {
+        Self { label: label.into(), value: value.into(), placeholder: SharedString::default(), masked: false }
     }
 
-    pub fn secret(label: &'static str) -> Self {
-        Self { label, value: String::new(), placeholder: "", masked: true }
+    pub fn secret(label: impl Into<SharedString>) -> Self {
+        Self { label: label.into(), value: String::new(), placeholder: SharedString::default(), masked: true }
     }
 
-    pub fn placeholder(mut self, placeholder: &'static str) -> Self {
-        self.placeholder = placeholder;
+    pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.placeholder = placeholder.into();
         self
     }
 }
@@ -86,13 +86,13 @@ impl EditDialog {
                         .masked(field.masked)
                         .default_value(field.value)
                 });
-                (SharedString::from(field.label), input)
+                (field.label, input)
             })
             .collect();
         Self {
             title: title.into(),
             description: None,
-            save_label: "Save".into(),
+            save_label: t!("common-save").into(),
             fields,
             checks: Vec::new(),
             busy: false,
@@ -171,7 +171,7 @@ impl Render for EditDialog {
                     .child(
                         Button::new("edit-cancel")
                             .ghost()
-                            .label("Cancel")
+                            .label(t!("common-cancel"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(EditEvent::Close))),
                     )
                     .child(

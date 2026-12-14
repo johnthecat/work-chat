@@ -104,15 +104,15 @@ impl ProfilePanel {
         // Nobody is removed from, or banned in, a one-to-one chat.
         let direct = self.direct_chat.is_some();
         if user.can_remove && !direct {
-            actions.push(("Remove from chat", Lucide::UserMinus, Moderation::Remove));
+            actions.push(("remove-from-chat", t!("profile-remove-from-chat"), Lucide::UserMinus, Moderation::Remove));
         }
         if user.can_ban && !direct {
-            actions.push(("Ban", Lucide::Ban, Moderation::Ban));
+            actions.push(("ban-user", t!("common-ban"), Lucide::Ban, Moderation::Ban));
         }
         actions.push(if user.is_ignored {
-            ("Stop ignoring", Lucide::Eye, Moderation::Unignore)
+            ("stop-ignoring", t!("profile-stop-ignoring"), Lucide::Eye, Moderation::Unignore)
         } else {
-            ("Ignore", Lucide::EyeOff, Moderation::Ignore)
+            ("ignore-user", t!("common-ignore"), Lucide::EyeOff, Moderation::Ignore)
         });
         let name = user.display_name().to_owned();
         let report_id = user.id.clone();
@@ -123,14 +123,14 @@ impl ProfilePanel {
                 Button::new("report-user")
                     .ghost()
                     .icon(Lucide::ShieldAlert)
-                    .label("Report\u{2026}")
+                    .label(t!("common-report"))
                     .text_color(theme::danger())
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(ProfileEvent::Report(report_id.clone())))),
             )
-            .children(actions.into_iter().map(|(label, icon, action)| {
+            .children(actions.into_iter().map(|(id, label, icon, action)| {
                 let name = name.clone();
                 let user_id = user.id.clone();
-                Button::new(SharedString::from(label))
+                Button::new(id)
                     .ghost()
                     .icon(icon)
                     .label(label)
@@ -138,24 +138,24 @@ impl ProfilePanel {
                     .on_click(cx.listener(move |_, _, window, cx| {
                         let (title, description, ok) = match action {
                             Moderation::Remove => (
-                                format!("Remove {name} from this chat?"),
-                                "They can join again if the chat allows it.",
-                                "Remove",
+                                t!("profile-remove-title", name = name.as_str()),
+                                t!("profile-remove-description"),
+                                t!("profile-remove-ok"),
                             ),
                             Moderation::Ban => (
-                                format!("Ban {name}?"),
-                                "They will be removed and can\u{2019}t come back until unbanned.",
-                                "Ban",
+                                t!("profile-ban-title", name = name.as_str()),
+                                t!("profile-ban-description"),
+                                t!("common-ban"),
                             ),
                             Moderation::Ignore => (
-                                format!("Ignore {name}?"),
-                                "You won\u{2019}t see their messages or invitations anywhere. They are not told.",
-                                "Ignore",
+                                t!("profile-ignore-title", name = name.as_str()),
+                                t!("profile-ignore-description"),
+                                t!("common-ignore"),
                             ),
                             Moderation::Unignore => (
-                                format!("Show {name} again?"),
-                                "Their messages and invitations will show again.",
-                                "Show again",
+                                t!("profile-unignore-title", name = name.as_str()),
+                                t!("profile-unignore-description"),
+                                t!("profile-unignore-ok"),
                             ),
                         };
                         let panel = cx.entity().downgrade();
@@ -177,27 +177,25 @@ impl ProfilePanel {
         let own = user.own_power_level;
         let name = user.display_name().to_owned();
         let user_id = user.id.clone();
-        let button = Button::new("change-role").ghost().icon(Lucide::Shield).label("Change role\u{2026}");
+        let button = Button::new("change-role").ghost().icon(Lucide::Shield).label(t!("profile-change-role"));
         super::float::dropdown("change-role-menu", button, false, move |menu, _, _| {
             roles.iter().fold(menu, |menu, level| {
-                    let level = *level;
-                    let (panel, name, user_id) = (panel.clone(), name.clone(), user_id.clone());
-                    menu.item(
-                        PopupMenuItem::new(role(level))
-                            .checked(level == current)
-                            .disabled(level == current)
-                            .on_click(move |_, window, cx| {
-                                let (panel, user_id, name) = (panel.clone(), user_id.clone(), name.clone());
-                                super::float::in_parent(window, cx, move |window, cx| {
+                let level = *level;
+                let (panel, name, user_id) = (panel.clone(), name.clone(), user_id.clone());
+                menu.item(
+                    PopupMenuItem::new(role(level)).checked(level == current).disabled(level == current).on_click(
+                        move |_, window, cx| {
+                            let (panel, user_id, name) = (panel.clone(), user_id.clone(), name.clone());
+                            super::float::in_parent(window, cx, move |window, cx| {
                                 let lasting = own == Some(level);
                                 let description = if lasting {
-                                    "They\u{2019}ll have as much power as you, so you won\u{2019}t be able to change their role back."
+                                    t!("profile-role-lasting")
                                 } else if level < current {
-                                    "They\u{2019}ll lose the powers of their current role."
+                                    t!("profile-role-lower")
                                 } else {
-                                    "Everyone in the chat will see the change."
+                                    t!("profile-role-higher")
                                 };
-                                let title = format!("Make {name} {}?", role(level).to_lowercase());
+                                let title = t!("profile-role-title", name = name.as_str(), role = role_key(level));
                                 let danger = lasting || level < current;
                                 super::confirm(
                                     window,
@@ -205,14 +203,15 @@ impl ProfilePanel {
                                     panel,
                                     title,
                                     description,
-                                    "Change role",
+                                    t!("profile-change-role-ok"),
                                     danger,
                                     move |panel, _, cx| panel.set_role(user_id.clone(), level, cx),
                                 );
-                                });
-                            }),
-                    )
-                })
+                            });
+                        },
+                    ),
+                )
+            })
         })
     }
 
@@ -356,22 +355,24 @@ impl ProfilePanel {
         let Some(members) = &self.members else {
             return v_flex()
                 .gap_2()
-                .child(section_title("Members".to_owned()))
+                .child(section_title(t!("common-members")))
                 .child(h_flex().justify_center().py_2().child(Spinner::new()));
         };
         let shown = members.len().min(MEMBERS_SHOWN);
         let hidden = members.len() - shown;
         v_flex()
             .gap_1()
-            .child(section_title(format!("{} members", members.len())))
+            .child(section_title(crate::format::members(members.len() as u64)))
             .children(members.iter().take(shown).enumerate().map(|(ix, person)| member_row(person, room_id, ix, cx)))
             .when(hidden > 0, |this| {
-                this.child(Button::new("show-all-members").ghost().label(format!("Show all ({hidden} more)")).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.show_all_members = true;
-                        cx.notify();
-                    }),
-                ))
+                this.child(
+                    Button::new("show-all-members").ghost().label(t!("profile-show-all", count = hidden)).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.show_all_members = true;
+                            cx.notify();
+                        }),
+                    ),
+                )
             })
     }
 
@@ -430,11 +431,11 @@ fn section_title(text: String) -> impl IntoElement {
     div().pt_2().text_small().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_muted()).child(text)
 }
 
-fn field(label: &'static str, value: impl Into<SharedString>) -> impl IntoElement {
+fn field(label: impl Into<SharedString>, value: impl Into<SharedString>) -> impl IntoElement {
     v_flex()
         .gap_0p5()
         .child(div().text_body().child(value.into()))
-        .child(div().text_small().text_color(theme::text_muted()).child(label))
+        .child(div().text_small().text_color(theme::text_muted()).child(label.into()))
 }
 
 /// After making someone as powerful as oneself, nothing more can be done
@@ -443,11 +444,16 @@ fn this_own_level_reached(user: &UserDetails, level: i64) -> bool {
     user.own_power_level.is_some_and(|own| level >= own)
 }
 
-fn role(power_level: i64) -> &'static str {
+fn role(power_level: i64) -> String {
+    t!("profile-role", role = role_key(power_level))
+}
+
+/// The role, for the selectors of messages that name it.
+fn role_key(power_level: i64) -> &'static str {
     match power_level {
-        100.. => "Admin",
-        50..=99 => "Moderator",
-        _ => "Member",
+        100.. => "admin",
+        50..=99 => "moderator",
+        _ => "member",
     }
 }
 
@@ -469,9 +475,9 @@ impl Render for ProfilePanel {
         };
         // A direct chat loads as the person.
         let title = match (&self.loaded, &self.target) {
-            _ if all_members.is_some() => "Members",
-            (Loaded::User(_), _) | (_, ProfileTarget::User { .. }) => "User info",
-            _ => "Chat info",
+            _ if all_members.is_some() => t!("common-members"),
+            (Loaded::User(_), _) | (_, ProfileTarget::User { .. }) => t!("profile-title-user"),
+            _ => t!("profile-title-chat"),
         };
         // Filling the window, it goes back to the chat, from the left.
         let header = h_flex()
@@ -544,21 +550,26 @@ impl Render for ProfilePanel {
                                         div().text_body().text_color(theme::text_muted()).child(status.to_owned())
                                     })),
                             )
-                            .child(field("Matrix ID", user.id.to_string()))
+                            .child(field(t!("profile-matrix-id"), user.id.to_string()))
                             // Roles mean nothing between two people.
                             .when_some(user.power_level.filter(|_| !direct), |this, level| {
-                                this.child(field("Role in this chat", format!("{} ({level})", role(level))))
+                                this.child(field(
+                                    t!("profile-role-in-chat"),
+                                    t!("profile-role-with-level", role = role(level), level = level),
+                                ))
                             })
                             .when(!user.roles.is_empty() && !direct, |this| this.child(self.role_menu(user, cx)))
                             .child(field(
-                                "Identity",
+                                t!("profile-identity"),
                                 match user.is_verified {
-                                    Some(true) => "Verified",
-                                    Some(false) => "Not verified",
-                                    None => "Unknown (no cross-signing keys)",
+                                    Some(true) => t!("common-verified"),
+                                    Some(false) => t!("common-not-verified"),
+                                    None => t!("profile-identity-unknown"),
                                 },
                             ))
-                            .when_some(chat_encryption, |this, encryption| this.child(field("Chat", encryption)))
+                            .when_some(chat_encryption, |this, encryption| {
+                                this.child(field(t!("profile-chat"), encryption))
+                            })
                             // Already in the chat with them.
                             .when(user.id != self.own_user && !direct, |this| {
                                 let user_id = user.id.clone();
@@ -566,7 +577,7 @@ impl Render for ProfilePanel {
                                     Button::new("message-user")
                                         .primary()
                                         .icon(Lucide::MessageSquare)
-                                        .label("Send message")
+                                        .label(t!("profile-send-message"))
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             cx.emit(ProfileEvent::Message(user_id.clone()))
                                         })),
@@ -578,7 +589,7 @@ impl Render for ProfilePanel {
                                     Button::new("verify-user")
                                         .outline()
                                         .icon(Lucide::ShieldCheck)
-                                        .label("Verify")
+                                        .label(t!("common-verify"))
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             cx.emit(ProfileEvent::Verify(user_id.clone()))
                                         })),
@@ -604,13 +615,13 @@ impl Render for ProfilePanel {
                                     div()
                                         .text_small()
                                         .text_color(theme::text_muted())
-                                        .child(format!("{} members", room.member_count)),
+                                        .child(crate::format::members(room.member_count)),
                                 ),
                         )
-                        .when_some(room.topic.clone(), |this, topic| this.child(field("Description", topic)))
-                        .when_some(room.alias.clone(), |this, alias| this.child(field("Address", alias)))
-                        .child(field("Encryption", encryption(room.is_encrypted)))
-                        .child(field("Room ID", room.id.to_string()))
+                        .when_some(room.topic.clone(), |this, topic| this.child(field(t!("common-description"), topic)))
+                        .when_some(room.alias.clone(), |this, alias| this.child(field(t!("common-address"), alias)))
+                        .child(field(t!("common-encryption"), encryption(room.is_encrypted)))
+                        .child(field(t!("profile-room-id"), room.id.to_string()))
                         .when(!room.is_direct, |this| {
                             let room_id = room.id.clone();
                             let room_name = room.name.clone();
@@ -618,7 +629,7 @@ impl Render for ProfilePanel {
                                 Button::new("invite-people")
                                     .outline()
                                     .icon(Icon::new(Lucide::Mail))
-                                    .label("Invite people")
+                                    .label(t!("profile-invite-people"))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.emit(ProfileEvent::Invite {
                                             room_id: room_id.clone(),
@@ -633,7 +644,7 @@ impl Render for ProfilePanel {
                                 Button::new("room-photo")
                                     .outline()
                                     .icon(Icon::new(Lucide::Camera))
-                                    .label("Change photo")
+                                    .label(t!("profile-change-photo"))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.emit(ProfileEvent::ChangePhoto(photo_room.clone()))
                                     })),
@@ -646,7 +657,7 @@ impl Render for ProfilePanel {
                                 Button::new("edit-room")
                                     .outline()
                                     .icon(Icon::new(Lucide::Pencil))
-                                    .label("Edit name and description")
+                                    .label(t!("profile-edit-room"))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.emit(ProfileEvent::EditRoom {
                                             room_id: room_id.clone(),
@@ -662,7 +673,7 @@ impl Render for ProfilePanel {
                                 Button::new("room-settings")
                                     .outline()
                                     .icon(Icon::new(Lucide::Settings))
-                                    .label("Room settings")
+                                    .label(t!("common-room-settings"))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.emit(ProfileEvent::RoomSettings(room_id.clone()))
                                     })),
@@ -692,6 +703,6 @@ impl Render for ProfilePanel {
 }
 
 /// How a chat is protected, in words.
-fn encryption(is_encrypted: bool) -> &'static str {
-    if is_encrypted { "End-to-end encrypted" } else { "Not encrypted" }
+fn encryption(is_encrypted: bool) -> String {
+    if is_encrypted { t!("common-encrypted") } else { t!("common-not-encrypted") }
 }

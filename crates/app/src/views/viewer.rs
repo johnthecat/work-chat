@@ -200,7 +200,7 @@ impl MediaViewer {
             }
             Err(error) => {
                 tracing::warn!("could not play video: {error:#}");
-                Video::Failed("This video can't be played".into())
+                Video::Failed(t!("video-cannot-play").into())
             }
         };
     }
@@ -216,7 +216,7 @@ impl MediaViewer {
             }
             Err(error) => {
                 tracing::warn!("could not load video: {error:#}");
-                self.video = Video::Failed("This video can't be loaded".into());
+                self.video = Video::Failed(t!("viewer-video-cannot-load").into());
             }
         }
     }
@@ -445,7 +445,7 @@ impl MediaViewer {
             MediaState::Loading => return centered(Spinner::new().into_any_element()),
             MediaState::Failed => {
                 return centered(
-                    div().text_color(night().text_muted).child("Could not load this image").into_any_element(),
+                    div().text_color(night().text_muted).child(t!("viewer-image-failed")).into_any_element(),
                 );
             }
         };
@@ -485,12 +485,18 @@ impl MediaViewer {
             }
             Video::Failed(message) => {
                 let message = message.clone();
-                open_elsewhere(message, "Open in default app", current.item.clone(), None, cx)
+                open_elsewhere(message, t!("viewer-open-default-app"), current.item.clone(), None, cx)
             }
             #[cfg(not(target_os = "macos"))]
             Video::External(path) => {
                 let path = path.clone();
-                open_elsewhere("Playing in your default app".into(), "Open again", current.item.clone(), Some(path), cx)
+                open_elsewhere(
+                    t!("viewer-playing-elsewhere").into(),
+                    t!("viewer-open-again"),
+                    current.item.clone(),
+                    Some(path),
+                    cx,
+                )
             }
             Video::Loading | Video::None => {
                 let poster = current.item.thumbnail.as_ref().and_then(|thumb| {
@@ -624,7 +630,7 @@ fn logical_size(width: u32, height: u32, window: &Window) -> Size<Pixels> {
 /// to the system's player: the copy already decrypted, if there is one.
 fn open_elsewhere(
     message: SharedString,
-    label: &'static str,
+    label: String,
     item: MediaItem,
     decrypted: Option<PathBuf>,
     cx: &mut Context<MediaViewer>,
@@ -732,8 +738,9 @@ impl Render for MediaViewer {
         let controls = self.controls(cx);
         let has_prev = self.index > 0;
         let has_next = self.index + 1 < self.gallery.len();
-        let when = format!("{} at {}", format::day(current.timestamp), format::time(current.timestamp));
-        let counter = (self.gallery.len() > 1).then(|| format!("{} of {}", self.index + 1, self.gallery.len()));
+        let when = format::day_time(current.timestamp);
+        let (index, total) = (self.index + 1, self.gallery.len());
+        let counter = (total > 1).then(|| t!("viewer-counter", index = index, total = total));
         let header_button = |id: &'static str, icon: Lucide| {
             div()
                 .id(id)

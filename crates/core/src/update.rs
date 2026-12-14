@@ -338,17 +338,29 @@ pub struct Installed {
     path: PathBuf,
 }
 
+/// Why this copy can't update itself; the app words it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CannotUpdate {
+    /// Where the app runs from is unknown, for this reason.
+    Unknown(String),
+    /// It runs from outside an app bundle, such as a build folder.
+    NotInstalled,
+    /// It runs from a disk image or a quarantined copy, on macOS.
+    NotMoved,
+    /// It may not write to the folder it is installed in.
+    ReadOnly(PathBuf),
+}
+
 impl Installed {
-    /// This copy's installation, or why it can't update itself (a sentence
-    /// to show).
-    pub fn locate() -> std::result::Result<Self, String> {
+    /// This copy's installation, or why it can't update itself.
+    pub fn locate() -> std::result::Result<Self, CannotUpdate> {
         let exe = std::env::current_exe()
             .and_then(|exe| exe.canonicalize())
-            .map_err(|error| format!("Couldn\u{2019}t find where the app is installed ({error})."))?;
+            .map_err(|error| CannotUpdate::Unknown(error.to_string()))?;
         Self::at(&exe)
     }
 
-    fn at(exe: &Path) -> std::result::Result<Self, String> {
+    fn at(exe: &Path) -> std::result::Result<Self, CannotUpdate> {
         let path = if cfg!(target_os = "macos") {
             let bundle = exe.parent().and_then(Path::parent).and_then(Path::parent);
             let bundle = bundle.filter(|bundle| {
@@ -356,22 +368,19 @@ impl Installed {
                     && exe.parent().is_some_and(|dir| dir.ends_with("Contents/MacOS"))
             });
             let Some(bundle) = bundle else {
-                return Err("This copy isn\u{2019}t an installed app.".to_owned());
+                return Err(CannotUpdate::NotInstalled);
             };
             let text = bundle.to_string_lossy();
             if text.starts_with("/Volumes/") || text.contains("/AppTranslocation/") {
-                return Err("Move Work Chat to the Applications folder to get updates.".to_owned());
+                return Err(CannotUpdate::NotMoved);
             }
             bundle.to_owned()
         } else {
             exe.to_owned()
         };
-        let folder = path.parent().ok_or("The app has no folder.")?;
+        let folder = path.parent().ok_or(CannotUpdate::NotInstalled)?;
         if !writable(folder) {
-            return Err(format!(
-                "Work Chat can\u{2019}t write to \u{201c}{}\u{201d}, where it is installed.",
-                folder.display()
-            ));
+            return Err(CannotUpdate::ReadOnly(folder.to_owned()));
         }
         Ok(Self { path })
     }

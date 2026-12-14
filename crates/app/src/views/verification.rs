@@ -100,9 +100,9 @@ impl VerificationDialog {
 
     fn title(&self) -> SharedString {
         if self.verification.is_self_verification() {
-            "Verify device".into()
+            t!("verify-title-self").into()
         } else {
-            format!("Verify {}", self.other).into()
+            t!("verify-title", name = self.other.to_string()).into()
         }
     }
 
@@ -110,29 +110,23 @@ impl VerificationDialog {
         let is_self = self.verification.is_self_verification();
         let other = self.other.clone();
         match &self.step {
-            None | Some(VerificationStep::Starting) => waiting("Preparing the comparison…").into_any_element(),
+            None | Some(VerificationStep::Starting) => waiting(t!("verify-preparing")).into_any_element(),
             Some(VerificationStep::ShowQr(_)) => v_flex()
                 .gap_3()
                 .items_center()
-                .child(text(if is_self {
-                    "On your other device, scan this code.".to_owned()
-                } else {
-                    format!("Ask {other} to scan this code with their app.")
-                }))
+                .child(text(if is_self { t!("verify-scan-self") } else { t!("verify-scan", name = other.to_string()) }))
                 .children(self.qr_image.clone().map(|image| {
                     div().p_2().rounded_lg().bg(theme::white()).child(img(ImageSource::Image(image)).size(px(220.)))
                 }))
                 .into_any_element(),
-            Some(VerificationStep::QrScanned) => text(if is_self {
-                "Does your other device say the code was scanned and verified?".to_owned()
-            } else {
-                format!("Does {other}\u{2019}s app say the code was scanned and verified?")
-            })
-            .into_any_element(),
+            Some(VerificationStep::QrScanned) => {
+                text(if is_self { t!("verify-scanned-self") } else { t!("verify-scanned", name = other.to_string()) })
+                    .into_any_element()
+            }
             Some(VerificationStep::Waiting) => waiting(if is_self {
-                "Open the app on another device signed in to this account and accept the request there.".to_owned()
+                t!("verify-waiting-self")
             } else {
-                format!("Waiting for {other} to accept…")
+                t!("verify-waiting", name = other.to_string())
             })
             .into_any_element(),
             Some(VerificationStep::Incoming { device }) => {
@@ -143,9 +137,9 @@ impl VerificationDialog {
                 v_flex()
                     .gap_3()
                     .child(text(if is_self {
-                        "Another device signed in to your account asks to verify this one. Accept only if you started this on that device.".to_owned()
+                        t!("verify-incoming-self")
                     } else {
-                        format!("{other} asks to verify each other. Accept only if you expect it.")
+                        t!("verify-incoming", name = other.to_string())
                     }))
                     .when_some(device, |this, device| {
                         this.child(
@@ -162,7 +156,7 @@ impl VerificationDialog {
             }
             Some(VerificationStep::Compare(emoji)) => v_flex()
                 .gap_4()
-                .child(text("Check that the other side shows the same emoji in the same order.".to_owned()))
+                .child(text(t!("verify-compare")))
                 .child(h_flex().justify_center().gap_1().children(emoji.iter().map(|emoji| {
                     v_flex()
                         .w(px(56.))
@@ -172,26 +166,21 @@ impl VerificationDialog {
                         .child(div().text_caption().text_color(theme::text_muted()).child(emoji.description))
                 })))
                 .into_any_element(),
-            Some(VerificationStep::Confirmed) => waiting("Waiting for the other side to confirm…").into_any_element(),
+            Some(VerificationStep::Confirmed) => waiting(t!("verify-confirming")).into_any_element(),
             Some(VerificationStep::Done) => v_flex()
                 .items_center()
                 .gap_3()
                 .py_2()
                 .child(Icon::new(Lucide::ShieldCheck).size(px(48.)).text_color(theme::success()))
-                .child(text(if is_self {
-                    "This device is verified. Your other devices can now share encryption keys with it.".to_owned()
-                } else {
-                    format!("{other} is verified.")
-                }))
+                .child(text(if is_self { t!("verify-done-self") } else { t!("verify-done", name = other.to_string()) }))
                 .into_any_element(),
             Some(VerificationStep::Cancelled { reason, by_us }) => v_flex()
                 .gap_2()
-                .child(text(if *by_us {
-                    "Verification was cancelled.".to_owned()
-                } else {
-                    "The other side cancelled the verification.".to_owned()
-                }))
-                .child(div().text_caption().text_color(theme::text_muted()).child(reason.clone()))
+                .child(text(if *by_us { t!("verify-cancelled") } else { t!("verify-cancelled-by-them") }))
+                .children(
+                    crate::summary::cancel_reason(*reason)
+                        .map(|reason| div().text_caption().text_color(theme::text_muted()).child(reason)),
+                )
                 .into_any_element(),
         }
     }
@@ -204,14 +193,14 @@ impl VerificationDialog {
                 .child(
                     Button::new("decline")
                         .ghost()
-                        .label("Decline")
+                        .label(t!("common-decline"))
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                 )
                 .child(
                     Button::new("accept")
                         .primary()
-                        .label("Accept")
+                        .label(t!("common-accept"))
                         .loading(busy)
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.act(cx, |v| async move { v.accept().await }))),
@@ -220,14 +209,14 @@ impl VerificationDialog {
                 .child(
                     Button::new("mismatch")
                         .danger()
-                        .label("They don't match")
+                        .label(t!("verify-mismatch"))
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.act(cx, |v| async move { v.mismatch().await }))),
                 )
                 .child(
                     Button::new("match")
                         .primary()
-                        .label("They match")
+                        .label(t!("verify-match"))
                         .loading(busy)
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.act(cx, |v| async move { v.confirm().await }))),
@@ -236,13 +225,13 @@ impl VerificationDialog {
                 .child(
                     Button::new("cancel")
                         .ghost()
-                        .label("Cancel")
+                        .label(t!("common-cancel"))
                         .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                 )
                 .child(
                     Button::new("use-emoji")
                         .outline()
-                        .label("Compare emoji instead")
+                        .label(t!("verify-use-emoji"))
                         .loading(busy)
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.act(cx, |v| async move { v.use_emoji().await }))),
@@ -251,23 +240,29 @@ impl VerificationDialog {
                 .child(
                     Button::new("qr-no")
                         .danger()
-                        .label("No")
+                        .label(t!("verify-no"))
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.act(cx, |v| async move { v.mismatch().await }))),
                 )
                 .child(
                     Button::new("qr-yes")
                         .primary()
-                        .label("Yes")
+                        .label(t!("verify-yes"))
                         .loading(busy)
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.act(cx, |v| async move { v.confirm().await }))),
                 ),
             Some(VerificationStep::Done | VerificationStep::Cancelled { .. }) => row.child(
-                Button::new("close").primary().label("Close").on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                Button::new("close")
+                    .primary()
+                    .label(t!("common-close"))
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             ),
             _ => row.child(
-                Button::new("cancel").ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                Button::new("cancel")
+                    .ghost()
+                    .label(t!("common-cancel"))
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             ),
         }
         .into_any_element()

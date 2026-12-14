@@ -37,7 +37,7 @@ pub enum RecoveryMode {
 enum Stage {
     /// Explain, and wait for the user to go ahead.
     Intro,
-    Working(&'static str),
+    Working(String),
     /// The server wants the account password to confirm the reset.
     Password(IdentityReset),
     /// Approving the reset in the browser.
@@ -60,7 +60,7 @@ impl EventEmitter<RecoveryEvent> for RecoveryDialog {}
 
 impl RecoveryDialog {
     pub fn new(session: Session, mode: RecoveryMode, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let password = cx.new(|cx| InputState::new(window, cx).placeholder("Password").masked(true));
+        let password = cx.new(|cx| InputState::new(window, cx).placeholder(t!("common-password")).masked(true));
         cx.subscribe_in(&password, window, |this, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.finish_reset(cx);
@@ -75,11 +75,11 @@ impl RecoveryDialog {
         let session = self.session.clone();
         match self.mode {
             RecoveryMode::SetUp => {
-                self.stage = Stage::Working("Backing up your keys\u{2026}");
+                self.stage = Stage::Working(t!("recovery-backing-up"));
                 self.await_key(async move { session.enable_recovery().await }, cx);
             }
             RecoveryMode::Reset => {
-                self.stage = Stage::Working("Resetting\u{2026}");
+                self.stage = Stage::Working(t!("recovery-resetting"));
                 self._task =
                     Some(runtime::run(cx, async move { session.reset_identity().await }, move |this, result, cx| {
                         match result {
@@ -105,13 +105,13 @@ impl RecoveryDialog {
         let Stage::Password(reset) = &self.stage else { return };
         let password = self.password.read(cx).value().to_string();
         if password.is_empty() {
-            self.error = Some("Enter your password.".into());
+            self.error = Some(t!("recovery-password-empty").into());
             cx.notify();
             return;
         }
         let reset = reset.clone();
         self.finish(reset, Some(password), cx);
-        self.stage = Stage::Working("Confirming\u{2026}");
+        self.stage = Stage::Working(t!("recovery-confirming"));
         cx.notify();
     }
 
@@ -157,11 +157,11 @@ impl RecoveryDialog {
         }
     }
 
-    fn title(&self) -> &'static str {
+    fn title(&self) -> String {
         match (&self.stage, self.mode) {
-            (Stage::Key(_), _) => "Your recovery key",
-            (_, RecoveryMode::SetUp) => "Back up your encryption keys",
-            (_, RecoveryMode::Reset) => "Reset your encryption identity",
+            (Stage::Key(_), _) => t!("recovery-key-title"),
+            (_, RecoveryMode::SetUp) => t!("common-back-up-keys"),
+            (_, RecoveryMode::Reset) => t!("recovery-reset-title"),
         }
     }
 
@@ -169,40 +169,29 @@ impl RecoveryDialog {
     fn body(&self, mono: gpui::SharedString) -> gpui::AnyElement {
         match &self.stage {
             Stage::Intro => match self.mode {
-                RecoveryMode::SetUp => text(
-                    "Your encryption keys are kept on the server, locked with a recovery key that \
-                     only you have. With it you can read your message history on a new device, \
-                     or if you lose this one.",
-                )
-                .into_any_element(),
+                RecoveryMode::SetUp => text(t!("recovery-set-up-description")).into_any_element(),
                 RecoveryMode::Reset => v_flex()
                     .gap_2()
-                    .child(text(
-                        "Do this only if you have no other signed-in device and lost your \
-                         recovery key.",
-                    ))
-                    .child(div().text_small().line_height(px(20.)).text_color(theme::danger()).child(
-                        "Messages you can\u{2019}t read on this device now will stay \
-                                 unreadable. Your other devices and the people you verified \
-                                 will have to verify you again.",
-                    ))
+                    .child(text(t!("recovery-reset-description")))
+                    .child(
+                        div()
+                            .text_small()
+                            .line_height(px(20.))
+                            .text_color(theme::danger())
+                            .child(t!("recovery-reset-warning")),
+                    )
                     .into_any_element(),
             },
-            Stage::Working(label) => waiting(*label).into_any_element(),
+            Stage::Working(label) => waiting(label.clone()).into_any_element(),
             Stage::Password(_) => v_flex()
                 .gap_2()
-                .child(text("Enter your account password to confirm."))
+                .child(text(t!("recovery-password-prompt")))
                 .child(Input::new(&self.password))
                 .into_any_element(),
-            Stage::Browser(_) => {
-                waiting("Approve the reset on the page that opened in your browser.").into_any_element()
-            }
+            Stage::Browser(_) => waiting(t!("recovery-approve-in-browser")).into_any_element(),
             Stage::Key(key) => v_flex()
                 .gap_3()
-                .child(text(
-                    "Save this key somewhere safe, such as a password manager. It is shown only \
-                     once, and nobody can recover it for you.",
-                ))
+                .child(text(t!("recovery-key-description")))
                 .child(
                     div()
                         .id("recovery-key")
@@ -215,12 +204,7 @@ impl RecoveryDialog {
                         .child(key.clone()),
                 )
                 .when(self.copied, |this| {
-                    this.child(
-                        div()
-                            .text_caption()
-                            .text_color(theme::text_muted())
-                            .child("Copied. Clear your clipboard once it\u{2019}s saved."),
-                    )
+                    this.child(div().text_caption().text_color(theme::text_muted()).child(t!("recovery-copied")))
                 })
                 .into_any_element(),
         }
@@ -230,13 +214,13 @@ impl RecoveryDialog {
         let row = h_flex().justify_end().gap_2();
         let cancel = Button::new("recovery-cancel")
             .ghost()
-            .label("Cancel")
+            .label(t!("common-cancel"))
             .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
         match &self.stage {
             Stage::Intro => row.child(cancel).child(
                 match self.mode {
-                    RecoveryMode::SetUp => Button::new("recovery-start").primary().label("Set up"),
-                    RecoveryMode::Reset => Button::new("recovery-start").danger().label("Reset"),
+                    RecoveryMode::SetUp => Button::new("recovery-start").primary().label(t!("common-set-up")),
+                    RecoveryMode::Reset => Button::new("recovery-start").danger().label(t!("recovery-reset")),
                 }
                 .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
             ),
@@ -244,7 +228,7 @@ impl RecoveryDialog {
             Stage::Password(_) => row.child(cancel).child(
                 Button::new("recovery-confirm")
                     .danger()
-                    .label("Confirm reset")
+                    .label(t!("recovery-confirm"))
                     .on_click(cx.listener(|this, _, _, cx| this.finish_reset(cx))),
             ),
             Stage::Browser(_) => row.child(cancel),
@@ -252,13 +236,13 @@ impl RecoveryDialog {
                 .child(
                     Button::new("recovery-copy")
                         .outline()
-                        .label("Copy")
+                        .label(t!("recovery-copy"))
                         .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
                 )
                 .child(
                     Button::new("recovery-done")
                         .primary()
-                        .label("I saved it")
+                        .label(t!("recovery-saved"))
                         .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                 ),
         }

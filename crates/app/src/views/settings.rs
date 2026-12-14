@@ -74,15 +74,15 @@ impl Section {
         &[Section::Updates],
     ];
 
-    fn title(self) -> &'static str {
+    fn title(self) -> String {
         match self {
-            Section::Account => "Account",
-            Section::Appearance => "Appearance",
-            Section::Notifications => "Notifications",
-            Section::Privacy => "Privacy and security",
-            Section::Devices => "Devices",
-            Section::Agents => "AI agents",
-            Section::Updates => "Updates",
+            Section::Account => t!("settings-account"),
+            Section::Appearance => t!("settings-appearance"),
+            Section::Notifications => t!("settings-notifications"),
+            Section::Privacy => t!("settings-privacy"),
+            Section::Devices => t!("settings-devices"),
+            Section::Agents => t!("settings-agents"),
+            Section::Updates => t!("settings-updates"),
         }
     }
 
@@ -137,12 +137,23 @@ enum Secret {
 }
 
 /// The notification choices, in the order they are offered.
-pub const NOTIFICATION_CHOICES: [(&str, NotificationContent); 4] = [
-    ("Chat and sender", NotificationContent::Sender),
-    ("Chat, sender and message", NotificationContent::Message),
-    ("Only \u{201c}New message\u{201d}", NotificationContent::Hidden),
-    ("Off", NotificationContent::Off),
-];
+pub fn notification_choices() -> [(String, NotificationContent); 4] {
+    [
+        (t!("notify-sender"), NotificationContent::Sender),
+        (t!("notify-message"), NotificationContent::Message),
+        (t!("notify-hidden"), NotificationContent::Hidden),
+        (t!("notify-off"), NotificationContent::Off),
+    ]
+}
+
+/// A theme's name, under its preview.
+fn theme_name(choice: ThemeChoice) -> String {
+    match choice {
+        ThemeChoice::System => t!("theme-system"),
+        ThemeChoice::Day => t!("theme-day"),
+        ThemeChoice::Night => t!("theme-night"),
+    }
+}
 
 /// The window's size when it opens, and the least it can be made.
 const SIZE: (f32, f32) = (860., 640.);
@@ -154,7 +165,7 @@ const HEADER_HEIGHT: f32 = 52.;
 /// The settings window's options, centred over `parent`.
 pub fn window_options(parent: &Window) -> WindowOptions {
     window::options(
-        "Settings",
+        &t!("common-settings"),
         window::centred_over(parent, size(px(SIZE.0), px(SIZE.1))),
         size(px(MIN_SIZE.0), px(MIN_SIZE.1)),
     )
@@ -203,9 +214,9 @@ impl SettingsView {
     ) -> Self {
         // The update status line follows the updater.
         cx.observe(&crate::update::updater(cx), |_, _, cx| cx.notify()).detach();
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Your name"));
-        let status = cx.new(|cx| InputState::new(window, cx).placeholder("OOO, on leave, back Monday…"));
-        let keywords = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. release, outage, my-team"));
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder(t!("settings-name-placeholder")));
+        let status = cx.new(|cx| InputState::new(window, cx).placeholder(t!("settings-status-placeholder")));
+        let keywords = cx.new(|cx| InputState::new(window, cx).placeholder(t!("settings-keywords-placeholder")));
         // Each is saved on Enter, or on leaving the field.
         for field in [&name, &status] {
             cx.subscribe(field, |this, _, event: &InputEvent, cx| {
@@ -284,7 +295,7 @@ impl SettingsView {
             return;
         }
         if name.is_empty() {
-            self.profile_error = Some("Your name can\u{2019}t be empty.".into());
+            self.profile_error = Some(t!("settings-name-empty").into());
             cx.notify();
             return;
         }
@@ -330,7 +341,7 @@ impl SettingsView {
     fn action_row(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: impl Into<SharedString>,
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
@@ -363,7 +374,7 @@ impl SettingsView {
         runtime::run_in(window, cx, page, |this, result, window, cx| match result {
             Ok(Some(url)) => {
                 cx.open_url(url.as_str());
-                this.show_notice("Change your password on your account page, opened in the browser.", cx);
+                this.show_notice(t!("settings-password-in-browser"), cx);
             }
             Ok(None) => this.ask_secret(Secret::Password, window, cx),
             Err(error) => this.show_notice(format!("{error:#}"), cx),
@@ -381,7 +392,7 @@ impl SettingsView {
             let path = cx.prompt_for_new_path(&start, Some(&name));
             cx.spawn(async move |_, _| path.await.ok().and_then(Result::ok).flatten())
         } else {
-            let picked = super::pick_one_file(cx, "Import");
+            let picked = super::pick_one_file(cx, &t!("settings-keys-import"));
             cx.spawn(async move |_, _| picked.await)
         };
         cx.spawn_in(window, async move |this, cx| {
@@ -400,27 +411,25 @@ impl SettingsView {
     fn ask_secret(&mut self, secret: Secret, window: &mut Window, cx: &mut Context<Self>) {
         let (title, description, save, fields) = match &secret {
             Secret::ExportKeys(_) => (
-                "Export message keys",
-                "Every message key on this device goes into the file, locked with this passphrase (at least 12 \
-                 characters). Anyone with the file and the passphrase can read your encrypted messages: keep both \
-                 safe, and delete the file once you\u{2019}ve used it.",
-                "Export",
-                vec![Field::secret("Passphrase"), Field::secret("Repeat passphrase")],
+                t!("settings-keys-export-title"),
+                t!("settings-keys-export-description"),
+                t!("settings-keys-export"),
+                vec![Field::secret(t!("settings-passphrase")), Field::secret(t!("settings-passphrase-again"))],
             ),
             Secret::ImportKeys(_) => (
-                "Import message keys",
-                "The passphrase the file was exported with. Keys this device already has are skipped.",
-                "Import",
-                vec![Field::secret("Passphrase")],
+                t!("settings-keys-import-title"),
+                t!("settings-keys-import-description"),
+                t!("settings-keys-import"),
+                vec![Field::secret(t!("settings-passphrase"))],
             ),
             Secret::Password => (
-                "Change password",
-                "At least 8 characters. Your other sessions stay signed in.",
-                "Change password",
+                t!("common-change-password"),
+                t!("settings-password-description"),
+                t!("common-change-password"),
                 vec![
-                    Field::secret("Current password"),
-                    Field::secret("New password"),
-                    Field::secret("New password again"),
+                    Field::secret(t!("settings-password-current")),
+                    Field::secret(t!("settings-password-new")),
+                    Field::secret(t!("settings-password-new-again")),
                 ],
             ),
         };
@@ -438,19 +447,19 @@ impl SettingsView {
                 let work = async move {
                     match secret {
                         Secret::Password => {
-                            anyhow::ensure!(values[1] == values[2], "the new passwords differ");
+                            anyhow::ensure!(values[1] == values[2], t!("settings-passwords-differ"));
                             session.change_password(&values[0], &values[1]).await?;
-                            Ok("Password changed".to_owned())
+                            Ok(t!("settings-password-changed"))
                         }
                         Secret::ExportKeys(path) => {
-                            anyhow::ensure!(values[0] == values[1], "the passphrases differ");
+                            anyhow::ensure!(values[0] == values[1], t!("settings-passphrases-differ"));
                             let name = path.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
                             session.export_room_keys(path, &values[0]).await?;
-                            Ok(format!("Keys exported to {name}"))
+                            Ok(t!("settings-keys-exported", file = name))
                         }
                         Secret::ImportKeys(path) => {
                             let (new, total) = session.import_room_keys(path, &values[0]).await?;
-                            Ok(format!("Imported {new} new keys of {total}"))
+                            Ok(t!("settings-keys-imported", new = new, total = total))
                         }
                     }
                 };
@@ -485,7 +494,7 @@ impl SettingsView {
             this.link_device = None;
             match outcome {
                 QrOutcome::Done(()) => {
-                    this.show_notice("The new device is signed in and verified.", cx);
+                    this.show_notice(t!("settings-device-linked"), cx);
                     // The devices list shows the new one.
                     if let Some(devices) = &this.devices {
                         devices.update(cx, DevicesList::reload);
@@ -584,7 +593,7 @@ impl SettingsView {
         let user_id = self.session.user_id();
         let name = self.name_and_status().map_or_else(|| user_id.localpart().to_owned(), |(name, _)| name);
         let photo = self.profile.as_ref().and_then(|p| p.avatar.clone());
-        let field = |label: &'static str, input: &Entity<InputState>| {
+        let field = |label: String, input: &Entity<InputState>| {
             h_flex()
                 .gap_4()
                 .px_4()
@@ -609,17 +618,17 @@ impl SettingsView {
                 .child(
                     Button::new("settings-photo")
                         .small()
-                        .label("Change Photo\u{2026}")
+                        .label(t!("settings-change-photo"))
                         .on_click(cx.listener(|this, _, _, cx| this.change_photo(cx))),
                 )
                 .into_any_element(),
             v_flex()
                 .gap_1p5()
-                .child(group([field("Name", &self.name), field("Status", &self.status)]))
+                .child(group([field(t!("common-name"), &self.name), field(t!("settings-status"), &self.status)]))
                 .children(self.profile_error.clone().map(error_note))
-                .child(note("Your status shows after your name, everywhere people see it."))
+                .child(note(t!("settings-status-note")))
                 .into_any_element(),
-            group([link_row("settings-sign-out", "Sign Out", true).on_click(cx.listener(
+            group([link_row("settings-sign-out", t!("settings-sign-out"), true).on_click(cx.listener(
                 |_, event: &ClickEvent, _, cx| {
                     if event.standard_click() {
                         cx.emit(SettingsEvent::SignOut);
@@ -632,11 +641,11 @@ impl SettingsView {
 
     fn appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         vec![
-            titled("Theme", group([self.themes(cx)])),
+            titled(t!("settings-theme"), group([self.themes(cx)])),
             group([toggle(
                 "settings-mention-chips",
-                "Mentions as blocks",
-                "A person you pick after @ goes in as one block, deleted as a whole, instead of text you can edit.",
+                t!("settings-mention-chips"),
+                t!("settings-mention-chips-description"),
                 crate::settings::get(cx).mention_chips,
                 |settings| settings.mention_chips = !settings.mention_chips,
             )])
@@ -686,7 +695,7 @@ impl SettingsView {
                                 .child(Icon::new(Lucide::Check).size(px(14.)).text_color(theme::accent()))
                         })
                         .when(!checked, |this| this.text_color(theme::text_muted()))
-                        .child(choice.name()),
+                        .child(theme_name(choice)),
                 )
                 .on_click(move |event: &ClickEvent, _, cx| {
                     if event.standard_click() {
@@ -698,8 +707,7 @@ impl SettingsView {
 
     fn notifications(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let current = crate::settings::get(cx).notifications;
-        let choices = NOTIFICATION_CHOICES.iter().enumerate().map(|(ix, (label, value))| {
-            let value = *value;
+        let choices = notification_choices().into_iter().enumerate().map(|(ix, (label, value))| {
             let checked = current == value;
             h_flex()
                 .id(("notify", ix))
@@ -708,22 +716,19 @@ impl SettingsView {
                 .py_2p5()
                 .cursor_pointer()
                 .hover(|this| this.bg(theme::hover()))
-                .child(div().flex_1().child(*label))
+                .child(div().flex_1().child(label))
                 .child(radio(checked))
                 .on_click(move |_, _, cx| crate::settings::update(cx, |s| s.notifications = value))
         });
         vec![
-            titled("Show in notifications", group(choices)),
+            titled(t!("settings-show-in-notifications"), group(choices)),
             titled(
-                "Alert keywords",
+                t!("settings-keywords"),
                 v_flex()
                     .gap_1p5()
                     .child(group([div().px_4().py_2().child(Input::new(&self.keywords))]))
                     .children(self.keywords_error.clone().map(error_note))
-                    .child(note(
-                        "Messages containing any of these words, separated by commas, notify you like a mention, \
-                         even in chats set to mentions only.",
-                    )),
+                    .child(note(t!("settings-keywords-note"))),
             ),
         ]
     }
@@ -734,32 +739,38 @@ impl SettingsView {
             group([
                 toggle(
                     "settings-previews",
-                    "Link previews",
-                    "Your server fetches every link to preview it, so it learns what was shared, even in encrypted chats.",
+                    t!("settings-link-previews"),
+                    t!("settings-link-previews-description"),
                     settings.link_previews,
                     |s| s.link_previews = !s.link_previews,
                 ),
                 toggle(
                     "settings-verified-only",
-                    "Verified sessions only",
-                    "Share keys only with verified sessions, and refuse messages from unverified ones. Applies after a restart.",
+                    t!("settings-verified-only"),
+                    t!("settings-verified-only-description"),
                     settings.verified_sessions_only,
                     |s| s.verified_sessions_only = !s.verified_sessions_only,
                 ),
             ])
             .into_any_element(),
             titled(
-                "Message keys",
+                t!("settings-message-keys"),
                 group([
-                    self.action_row("settings-export", "Export Message Keys\u{2026}", |this, window, cx| {
-                        this.move_keys(true, window, cx)
-                    }, cx),
-                    self.action_row("settings-import", "Import Message Keys\u{2026}", |this, window, cx| {
-                        this.move_keys(false, window, cx)
-                    }, cx),
+                    self.action_row(
+                        "settings-export",
+                        t!("settings-export-keys"),
+                        |this, window, cx| this.move_keys(true, window, cx),
+                        cx,
+                    ),
+                    self.action_row(
+                        "settings-import",
+                        t!("settings-import-keys"),
+                        |this, window, cx| this.move_keys(false, window, cx),
+                        cx,
+                    ),
                 ]),
             ),
-            group([self.action_row("settings-password", "Change Password\u{2026}", Self::change_password, cx)])
+            group([self.action_row("settings-password", t!("settings-change-password"), Self::change_password, cx)])
                 .into_any_element(),
         ]
     }
@@ -769,7 +780,7 @@ impl SettingsView {
         let list = self.devices.get_or_insert_with(|| cx.new(|cx| DevicesList::new(session, window, cx))).clone();
         vec![
             list.into_any_element(),
-            group([self.action_row("settings-link", "Link a New Device\u{2026}", Self::link_device, cx)])
+            group([self.action_row("settings-link", t!("settings-link-device"), Self::link_device, cx)])
                 .into_any_element(),
         ]
     }
@@ -778,8 +789,8 @@ impl SettingsView {
     /// this window; `on_pick` gets them.
     pub fn pick_chats(
         &mut self,
-        title: &'static str,
-        confirm: &'static str,
+        title: impl Into<SharedString>,
+        confirm: impl Into<SharedString>,
         rooms: Vec<RoomEntry>,
         on_pick: impl Fn(&[RoomEntry], &mut App) + 'static,
         window: &mut Window,
@@ -804,18 +815,16 @@ impl SettingsView {
         let mut page = vec![
             group([toggle(
                 "settings-ai-agents",
-                "AI agents",
-                "Lets AI apps that support MCP, once you approve each, read your chats, messages and files, and \
-                 open them here. The server runs on this computer only. What they read may go to the AI service \
-                 behind them.",
+                t!("settings-agents"),
+                t!("settings-agents-description"),
                 crate::settings::get(cx).ai_agents,
                 |s| s.ai_agents = !s.ai_agents,
             )])
             .into_any_element(),
         ];
         for (title, blocks) in [
-            ("Security", crate::mcp::security(cx.entity().downgrade(), cx)),
-            ("Connections", crate::mcp::connections(cx)),
+            (t!("settings-agents-security"), crate::mcp::security(cx.entity().downgrade(), cx)),
+            (t!("settings-agents-connections"), crate::mcp::connections(cx)),
         ] {
             if !blocks.is_empty() {
                 page.push(titled(title, v_flex().gap_3().children(blocks)));
@@ -833,13 +842,13 @@ impl SettingsView {
         };
         let button = match phase {
             Phase::Ready { .. } => {
-                Button::new("settings-update-restart").small().primary().label("Restart to Update").on_click({
+                Button::new("settings-update-restart").small().primary().label(t!("update-restart")).on_click({
                     let updater = updater.clone();
                     move |_, _, cx| updater.update(cx, |updater, cx| updater.restart(cx))
                 })
             }
             Phase::Available { .. } => {
-                Button::new("settings-update-page").small().label("Open Release Page").on_click(move |_, _, _| {
+                Button::new("settings-update-page").small().label(t!("update-open-page")).on_click(move |_, _, _| {
                     if let Some(page) = &page {
                         crate::external::open_web(page.as_str());
                     }
@@ -847,7 +856,7 @@ impl SettingsView {
             }
             _ => Button::new("settings-update-check")
                 .small()
-                .label("Check Now")
+                .label(t!("update-check-now"))
                 .disabled(matches!(phase, Phase::Off | Phase::Checking | Phase::Downloading { .. }))
                 .on_click(move |_, _, cx| updater.update(cx, |updater, cx| updater.check(cx))),
         };
@@ -867,7 +876,7 @@ impl SettingsView {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().child(format!("Work Chat {}", crate::update::VERSION)))
+                            .child(div().child(t!("update-version", version = crate::update::VERSION)))
                             .child(div().text_small().text_color(theme::text_muted()).child(status)),
                     )
                     .child(button)]))
@@ -875,9 +884,8 @@ impl SettingsView {
                 .into_any_element(),
             group([toggle(
                 "settings-auto-update",
-                "Check for updates automatically",
-                "Downloads new versions in the background, checks they are signed by the project, and installs them \
-                 when you restart.",
+                t!("update-automatically"),
+                t!("update-automatically-description"),
                 crate::settings::get(cx).check_for_updates,
                 |s| s.check_for_updates = !s.check_for_updates,
             )])
@@ -960,7 +968,7 @@ impl Render for SettingsView {
             .child(panel)
         });
         self.frame
-            .render("Settings", body, window, cx)
+            .render(t!("common-settings"), body, window, cx)
             .children(self.chat_picker.clone())
             .children(self.secret.clone())
             .children(link_device)
@@ -1000,10 +1008,17 @@ pub(crate) fn group<E: IntoElement + gpui::Styled>(rows: impl IntoIterator<Item 
 }
 
 /// `content` under a small heading.
-fn titled(title: &'static str, content: impl IntoElement) -> AnyElement {
+fn titled(title: impl Into<SharedString>, content: impl IntoElement) -> AnyElement {
     v_flex()
         .gap_1p5()
-        .child(div().px_1().text_small().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_muted()).child(title))
+        .child(
+            div()
+                .px_1()
+                .text_small()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text_muted())
+                .child(title.into()),
+        )
         .child(content)
         .into_any_element()
 }
@@ -1019,7 +1034,7 @@ fn error_note(text: SharedString) -> gpui::Div {
 
 /// A row that does something: its label, then a chevron (none on a
 /// dangerous one).
-fn link_row(id: &'static str, label: &'static str, danger: bool) -> gpui::Stateful<gpui::Div> {
+fn link_row(id: &'static str, label: impl Into<SharedString>, danger: bool) -> gpui::Stateful<gpui::Div> {
     h_flex()
         .id(id)
         .gap_3()
@@ -1028,18 +1043,19 @@ fn link_row(id: &'static str, label: &'static str, danger: bool) -> gpui::Statef
         .cursor_pointer()
         .hover(|this| this.bg(theme::hover()))
         .when(danger, |this| this.text_color(theme::danger()))
-        .child(div().flex_1().child(label))
+        .child(div().flex_1().child(label.into()))
         .when(!danger, |this| this.child(Icon::new(Lucide::ChevronRight).size(px(16.)).text_color(theme::text_muted())))
 }
 
 /// A setting turned on and off, with what it does.
 fn toggle(
     id: &'static str,
-    label: &'static str,
-    description: &'static str,
+    label: impl Into<SharedString>,
+    description: impl Into<SharedString>,
     checked: bool,
     flip: fn(&mut Settings),
 ) -> gpui::Stateful<gpui::Div> {
+    let label = label.into();
     h_flex()
         .id(id)
         .gap_4()
@@ -1056,8 +1072,8 @@ fn toggle(
                 .flex_1()
                 .min_w_0()
                 .gap_0p5()
-                .child(div().child(label))
-                .child(div().text_small().text_color(theme::text_muted()).child(description)),
+                .child(div().child(label.clone()))
+                .child(div().text_small().text_color(theme::text_muted()).child(description.into())),
         )
         .child(
             Switch::new(SharedString::from(format!("{id}-switch")))
@@ -1132,22 +1148,22 @@ pub fn quick_menu(
 ) -> gpui_component::menu::PopupMenu {
     use gpui_component::menu::PopupMenuItem;
     let current = crate::settings::get(cx).notifications;
-    let mut menu = menu.label("Notifications");
-    for (label, value) in NOTIFICATION_CHOICES {
+    let mut menu = menu.label(t!("settings-notifications"));
+    for (label, value) in notification_choices() {
         menu = menu.item(
             PopupMenuItem::new(label)
                 .checked(current == value)
                 .on_click(move |_, _, cx| crate::settings::update(cx, |s| s.notifications = value)),
         );
     }
-    let item = |label: &'static str, icon: Lucide, action: SettingsAction| {
+    let item = |label: String, icon: Lucide, action: SettingsAction| {
         let emit = emit.clone();
         PopupMenuItem::new(label).icon(Icon::new(icon)).on_click(move |_, _, cx| emit(action, cx))
     };
     menu.separator()
-        .item(item("Edit name\u{2026}", Lucide::Pencil, SettingsAction::EditProfile))
-        .item(item("Devices\u{2026}", Lucide::Monitor, SettingsAction::Open(Section::Devices)))
+        .item(item(t!("quick-edit-name"), Lucide::Pencil, SettingsAction::EditProfile))
+        .item(item(t!("quick-devices"), Lucide::Monitor, SettingsAction::Open(Section::Devices)))
         .separator()
-        .item(item("All settings\u{2026}", Lucide::Settings, SettingsAction::Open(Section::Account)))
-        .item(item("Sign out", Lucide::LogOut, SettingsAction::SignOut))
+        .item(item(t!("quick-all-settings"), Lucide::Settings, SettingsAction::Open(Section::Account)))
+        .item(item(t!("common-sign-out"), Lucide::LogOut, SettingsAction::SignOut))
 }

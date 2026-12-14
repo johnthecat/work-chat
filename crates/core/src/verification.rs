@@ -59,14 +59,39 @@ pub enum VerificationStep {
     Confirmed,
     Done,
     Cancelled {
-        reason: String,
+        reason: CancelReason,
         by_us: bool,
     },
 }
 
+/// Why a verification stopped; the app words it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CancelReason {
+    /// Someone pressed Cancel or declined.
+    User,
+    TimedOut,
+    /// The emoji, keys or person didn't match: someone may be in between.
+    Mismatch,
+    /// Another of the user's sessions took the request.
+    AcceptedElsewhere,
+    /// The other app sent something this one didn't expect.
+    Failed,
+}
+
 impl VerificationStep {
     fn cancelled(info: &matrix_sdk::encryption::verification::CancelInfo) -> Self {
-        Self::Cancelled { reason: info.reason().to_owned(), by_us: info.cancelled_by_us() }
+        use matrix_sdk::ruma::events::key::verification::cancel::CancelCode;
+        let reason = match info.cancel_code() {
+            CancelCode::User => CancelReason::User,
+            CancelCode::Timeout => CancelReason::TimedOut,
+            CancelCode::KeyMismatch
+            | CancelCode::UserMismatch
+            | CancelCode::MismatchedCommitment
+            | CancelCode::MismatchedSas => CancelReason::Mismatch,
+            CancelCode::Accepted => CancelReason::AcceptedElsewhere,
+            _ => CancelReason::Failed,
+        };
+        Self::Cancelled { reason, by_us: info.cancelled_by_us() }
     }
 
     /// Nothing comes after it.

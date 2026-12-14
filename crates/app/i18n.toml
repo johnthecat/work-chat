@@ -1,0 +1,6 @@
+# The app's text (src/i18n.rs): Fluent files under i18n/<language>/, the
+# English one the fallback that `t!` checks every message against.
+fallback_language = "en"
+
+[fluent]
+assets_dir = "i18n"

@@ -122,7 +122,7 @@ impl<T: Send + 'static> QrPanel<T> {
         let QrStep::EnterCheckCode(sender) = &self.step else { return };
         let typed = self.check.read(cx).value().trim().to_owned();
         let Some(code) = parse_check_code(&typed) else {
-            self.error = Some("Type the two digits shown on the other device.".into());
+            self.error = Some(t!("qr-check-code-invalid").into());
             cx.notify();
             return;
         };
@@ -139,18 +139,10 @@ impl<T: Send + 'static> QrPanel<T> {
         cx.notify();
     }
 
-    fn instructions(&self) -> (&'static str, &'static str) {
+    fn instructions(&self) -> (String, String) {
         match self.mode {
-            QrMode::SignIn => (
-                "Scan with a signed-in device",
-                "On your phone, open Element, go to Settings \u{2192} Link new device, and scan \
-                 this code.",
-            ),
-            QrMode::LinkDevice => (
-                "Link a new device",
-                "On the new device, choose \u{201c}Sign in with QR code\u{201d} and scan this \
-                 code. It will get your messages and keys, and will be verified.",
-            ),
+            QrMode::SignIn => (t!("qr-sign-in-title"), t!("qr-sign-in-hint")),
+            QrMode::LinkDevice => (t!("qr-link-title"), t!("qr-link-hint")),
         }
     }
 }
@@ -163,7 +155,7 @@ fn parse_check_code(typed: &str) -> Option<u8> {
 impl<T: Send + 'static> Render for QrPanel<T> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (title, scan_hint) = self.instructions();
-        let waiting = |text: &'static str| {
+        let waiting = |text: String| {
             h_flex()
                 .gap_2()
                 .py_6()
@@ -173,7 +165,7 @@ impl<T: Send + 'static> Render for QrPanel<T> {
                 .into_any_element()
         };
         let body = match &self.step {
-            QrStep::Preparing => waiting("Getting a code\u{2026}"),
+            QrStep::Preparing => waiting(t!("qr-preparing")),
             QrStep::ShowCode(_) => v_flex()
                 .gap_3()
                 .items_center()
@@ -184,12 +176,7 @@ impl<T: Send + 'static> Render for QrPanel<T> {
                 .into_any_element(),
             QrStep::EnterCheckCode(_) => v_flex()
                 .gap_3()
-                .child(
-                    div()
-                        .text_small()
-                        .text_color(theme::text_muted())
-                        .child("The other device shows a two-digit code. Type it here."),
-                )
+                .child(div().text_small().text_color(theme::text_muted()).child(t!("qr-check-code-prompt")))
                 .child(
                     h_flex()
                         .gap_2()
@@ -197,16 +184,16 @@ impl<T: Send + 'static> Render for QrPanel<T> {
                         .child(
                             Button::new("qr-check")
                                 .primary()
-                                .label("Continue")
+                                .label(t!("common-continue"))
                                 .loading(self.checking)
                                 .disabled(self.checking)
                                 .on_click(cx.listener(|this, _, _, cx| this.send_check_code(cx))),
                         ),
                 )
                 .into_any_element(),
-            QrStep::ApproveOnOtherDevice => waiting("Approve the sign-in on your other device."),
-            QrStep::ApproveInBrowser(_) => waiting("Approve the new device on the page that opened in your browser."),
-            QrStep::SyncingSecrets => waiting("Handing over encryption keys\u{2026}"),
+            QrStep::ApproveOnOtherDevice => waiting(t!("qr-approve-on-other-device")),
+            QrStep::ApproveInBrowser(_) => waiting(t!("qr-approve-in-browser")),
+            QrStep::SyncingSecrets => waiting(t!("qr-syncing-secrets")),
         };
         v_flex()
             .gap_3()
@@ -218,7 +205,7 @@ impl<T: Send + 'static> Render for QrPanel<T> {
             .child(
                 Button::new("qr-cancel")
                     .ghost()
-                    .label("Cancel")
+                    .label(t!("common-cancel"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(QrOutcome::Cancelled))),
             )
     }

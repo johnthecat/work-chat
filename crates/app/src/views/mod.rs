@@ -65,13 +65,13 @@ pub fn confirm<T: 'static>(
     view: gpui::WeakEntity<T>,
     title: impl Into<gpui::SharedString>,
     description: impl Into<gpui::SharedString>,
-    ok: &'static str,
+    ok: impl Into<gpui::SharedString>,
     danger: bool,
     on_ok: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) {
     use gpui::prelude::FluentBuilder as _;
     use gpui_component::{WindowExt as _, button::ButtonVariant};
-    let (title, description, on_ok) = (title.into(), description.into(), std::rc::Rc::new(on_ok));
+    let (title, description, ok, on_ok) = (title.into(), description.into(), ok.into(), std::rc::Rc::new(on_ok));
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (view, on_ok) = (view.clone(), on_ok.clone());
         alert
@@ -81,7 +81,7 @@ pub fn confirm<T: 'static>(
             // Like every dialog: a close button, and Escape closes it.
             .close_button(true)
             .keyboard(true)
-            .ok_text(ok)
+            .ok_text(ok.clone())
             .when(danger, |alert| alert.ok_variant(ButtonVariant::Danger))
             .on_ok(move |_, window, cx| {
                 view.update(cx, |this, cx| on_ok(this, window, cx)).ok();
@@ -132,14 +132,14 @@ fn change_photo<V: 'static>(
     cx: &mut gpui::Context<V>,
     done: impl FnOnce(&mut V, bool, String, &mut gpui::Context<V>) + 'static,
 ) {
-    let picked = pick_one_file(cx, "Use as photo");
+    let picked = pick_one_file(cx, &t!("app-use-as-photo"));
     cx.spawn(async move |this, cx| {
         let Some(path) = picked.await else { return };
         this.update(cx, |_, cx| {
             let set = async move { session.set_photo(room_id.as_deref(), &path).await };
             runtime::run(cx, set, |this, result, cx| match result {
-                Ok(()) => done(this, true, "Photo changed".to_owned(), cx),
-                Err(error) => done(this, false, format!("Could not change the photo: {error:#}"), cx),
+                Ok(()) => done(this, true, t!("app-photo-changed"), cx),
+                Err(error) => done(this, false, t!("app-photo-failed", error = format!("{error:#}")), cx),
             })
             .detach();
         })
@@ -158,17 +158,17 @@ pub fn set_menus(cx: &mut gpui::App) {
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     let name = crate::APP_NAME;
     cx.set_menus([Menu::new(name).items([
-        MenuItem::action("Check for Updates\u{2026}", CheckForUpdates),
+        MenuItem::action(t!("menu-check-for-updates"), CheckForUpdates),
         MenuItem::separator(),
-        MenuItem::action("Settings\u{2026}", OpenSettings),
+        MenuItem::action(t!("menu-settings"), OpenSettings),
         MenuItem::separator(),
-        MenuItem::os_submenu("Services", SystemMenuType::Services),
+        MenuItem::os_submenu(t!("menu-services"), SystemMenuType::Services),
         MenuItem::separator(),
-        MenuItem::action(format!("Hide {name}"), Hide),
-        MenuItem::action("Hide Others", HideOthers),
-        MenuItem::action("Show All", ShowAll),
+        MenuItem::action(t!("menu-hide", app = name), Hide),
+        MenuItem::action(t!("menu-hide-others"), HideOthers),
+        MenuItem::action(t!("menu-show-all"), ShowAll),
         MenuItem::separator(),
-        MenuItem::action(format!("Quit {name}"), Quit),
+        MenuItem::action(t!("menu-quit", app = name), Quit),
     ])]);
 }
 

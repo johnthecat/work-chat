@@ -15,7 +15,7 @@ pub struct ThreadInfo {
     pub sender_id: OwnedUserId,
     pub sender_name: String,
     pub sender_avatar: Option<crate::media::Media>,
-    pub text: String,
+    pub text: crate::timeline::Summary,
     pub replies: u32,
     /// When the thread last moved, in milliseconds since the Unix epoch.
     pub last_activity: u64,

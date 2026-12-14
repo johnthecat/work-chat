@@ -112,9 +112,10 @@ impl SpaceHome {
                     Ok(None) => {}
                     Err(error) => {
                         tracing::warn!(room = %child.id, "could not join: {error:#}");
-                        cx.emit(SpaceHomeEvent::Failed(format!(
-                            "Could not join \u{201c}{}\u{201d}: {error:#}",
-                            child.name
+                        cx.emit(SpaceHomeEvent::Failed(t!(
+                            "space-join-failed",
+                            name = crate::format::room_name(child.name.as_deref()),
+                            error = format!("{error:#}")
                         )));
                     }
                 }
@@ -148,7 +149,7 @@ impl SpaceHome {
             Membership::Joined | Membership::Invited => Button::new(("open", hash(&id)))
                 .ghost()
                 .when(!large, |b| b.small())
-                .label(if membership == Membership::Joined { "Open" } else { "View invitation" })
+                .label(if membership == Membership::Joined { t!("common-open") } else { t!("space-view-invitation") })
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(SpaceHomeEvent::Open(id.clone()))))
                 .into_any_element(),
             Membership::Joining => h_flex()
@@ -156,20 +157,20 @@ impl SpaceHome {
                 .text_small()
                 .text_color(theme::text_muted())
                 .child(Spinner::new())
-                .child("Joining\u{2026}")
+                .child(t!("common-joining"))
                 .into_any_element(),
             Membership::Knocked => h_flex()
                 .gap_1()
                 .text_small()
                 .text_color(theme::text_muted())
                 .child(Icon::new(Lucide::Clock).size(px(14.)))
-                .child("Request sent")
+                .child(t!("space-request-sent"))
                 .into_any_element(),
             Membership::None if child.access == Access::Knock => {
                 let child = child.clone();
                 Button::new(("knock", hash(&id)))
                     .when(!large, |b| b.small())
-                    .label("Ask to join")
+                    .label(t!("common-ask-to-join"))
                     .on_click(cx.listener(move |this, _, _, cx| this.join(child.clone(), cx)))
                     .into_any_element()
             }
@@ -178,7 +179,7 @@ impl SpaceHome {
                 Button::new(("join", hash(&id)))
                     .primary()
                     .when(!large, |b| b.small())
-                    .label("Join")
+                    .label(t!("common-join"))
                     .on_click(cx.listener(move |this, _, _, cx| this.join(child.clone(), cx)))
                     .into_any_element()
             }
@@ -187,7 +188,7 @@ impl SpaceHome {
                 .text_small()
                 .text_color(theme::text_muted())
                 .child(Icon::new(Lucide::Lock).size(px(14.)))
-                .child("Invite only")
+                .child(t!("space-invite-only"))
                 .into_any_element(),
         }
     }
@@ -200,15 +201,26 @@ impl SpaceHome {
             .items_center()
             .gap_2()
             .text_center()
-            .child(avatar(space.id.as_str(), &space.name, space.avatar.as_ref(), px(96.), cx))
-            .child(div().text_display().font_weight(FontWeight::SEMIBOLD).child(space.name.clone()))
-            .children(space.alias.clone().map(|alias| div().text_small().text_color(theme::text_muted()).child(alias)))
+            .child(avatar(
+                space.id.as_str(),
+                &crate::format::room_name(space.name.as_deref()),
+                space.avatar.as_ref(),
+                px(96.),
+                cx,
+            ))
             .child(
                 div()
-                    .text_small()
-                    .text_color(theme::text_muted())
-                    .child(format!("{} members \u{b7} {rooms} rooms \u{b7} you are in {joined}", space.members)),
+                    .text_display()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(crate::format::room_name(space.name.as_deref())),
             )
+            .children(space.alias.clone().map(|alias| div().text_small().text_color(theme::text_muted()).child(alias)))
+            .child(div().text_small().text_color(theme::text_muted()).child(t!(
+                "space-summary",
+                members = space.members,
+                rooms = rooms,
+                joined = joined
+            )))
             .children(space.topic.clone().map(|topic| div().max_w(px(560.)).text_small().child(topic)))
             .when(data.can_manage, |this| this.child(self.add_room_button(data, cx)))
     }
@@ -219,7 +231,7 @@ impl SpaceHome {
         let mut inside: HashSet<OwnedRoomId> = data.children.iter().map(|c| c.id.clone()).collect();
         inside.insert(self.space.clone());
         let (home, chat_list) = (cx.entity().downgrade(), self.chat_list.clone());
-        let button = Button::new("space-add-room").outline().icon(Icon::new(Lucide::Plus)).label("Add a room");
+        let button = Button::new("space-add-room").outline().icon(Icon::new(Lucide::Plus)).label(t!("space-add-room"));
         // The user's rooms are listed only once the menu opens.
         super::float::dropdown("space-add-room-menu", button, false, move |menu, _, cx| {
             let candidates: Vec<(OwnedRoomId, String)> = chat_list
@@ -231,7 +243,7 @@ impl SpaceHome {
                 .collect();
             let menu = menu.scrollable(true).max_h(px(360.)).min_w(px(260.));
             if candidates.is_empty() {
-                return menu.label("No other rooms to add");
+                return menu.label(t!("space-no-rooms-to-add"));
             }
             candidates.iter().fold(menu, |menu, (id, name)| {
                 let (home, id) = (home.clone(), id.clone());
@@ -279,12 +291,23 @@ impl SpaceHome {
             .child(
                 h_flex()
                     .gap_3()
-                    .child(avatar(child.id.as_str(), &child.name, child.avatar.as_ref(), px(56.), cx))
+                    .child(avatar(
+                        child.id.as_str(),
+                        &crate::format::room_name(child.name.as_deref()),
+                        child.avatar.as_ref(),
+                        px(56.),
+                        cx,
+                    ))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_title().font_weight(FontWeight::SEMIBOLD).child(child.name.clone()))
+                            .child(
+                                div()
+                                    .text_title()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(crate::format::room_name(child.name.as_deref())),
+                            )
                             .child(div().text_small().text_color(theme::text_muted()).child(about(child))),
                     )
                     .child(self.action(child, membership, true, cx)),
@@ -306,8 +329,14 @@ impl SpaceHome {
                 .pt_4()
                 .pb_1()
                 .gap_2()
-                .child(avatar(child.id.as_str(), &child.name, child.avatar.as_ref(), px(24.), cx))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(child.name.clone()))
+                .child(avatar(
+                    child.id.as_str(),
+                    &crate::format::room_name(child.name.as_deref()),
+                    child.avatar.as_ref(),
+                    px(24.),
+                    cx,
+                ))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(crate::format::room_name(child.name.as_deref())))
                 .into_any_element();
         }
         let focused = self.focus.as_ref() == Some(&child.id);
@@ -322,12 +351,23 @@ impl SpaceHome {
             .cursor_pointer()
             .when(focused, |this| this.bg(theme::hover()))
             .when(!focused, |this| this.hover(|this| this.bg(theme::hover())))
-            .child(avatar(child.id.as_str(), &child.name, child.avatar.as_ref(), px(40.), cx))
+            .child(avatar(
+                child.id.as_str(),
+                &crate::format::room_name(child.name.as_deref()),
+                child.avatar.as_ref(),
+                px(40.),
+                cx,
+            ))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(child.name.clone()))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(crate::format::room_name(child.name.as_deref())),
+                    )
                     .child(div().truncate().text_small().text_color(theme::text_muted()).child(match &child.topic {
                         Some(topic) => crate::format::one_line(topic),
                         None => about(child),
@@ -335,14 +375,14 @@ impl SpaceHome {
             )
             .child(self.action(child, membership, false, cx))
             .when(can_manage && child.parent.as_ref() == Some(&self.space), |this| {
-                let (room_id, name) = (child.id.clone(), child.name.clone());
+                let (room_id, name) = (child.id.clone(), crate::format::room_name(child.name.as_deref()));
                 let home = cx.entity().downgrade();
                 this.child(
                     Button::new(("space-remove", hash(&child.id)))
                         .ghost()
                         .small()
                         .icon(Icon::new(Lucide::X))
-                        .on_hover(super::float::tip("Take out of the space"))
+                        .on_hover(super::float::tip(t!("space-take-out-tip")))
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             let room_id = room_id.clone();
@@ -350,9 +390,9 @@ impl SpaceHome {
                                 window,
                                 cx,
                                 home.clone(),
-                                format!("Take {name} out of the space?"),
-                                "The room stays as it is, with its members; it just won\u{2019}t be listed here.",
-                                "Take out",
+                                t!("space-take-out-title", name = name.as_str()),
+                                t!("space-take-out-description"),
+                                t!("space-take-out-ok"),
                                 false,
                                 move |home, _, cx| home.change_rooms(room_id.clone(), false, cx),
                             );
@@ -390,13 +430,15 @@ impl Render for SpaceHome {
                 .gap_3()
                 .text_small()
                 .text_color(theme::text_muted())
-                .when(loading || error.is_none(), |this| this.child(Spinner::new()).child("Loading the space\u{2026}"))
+                .when(loading || error.is_none(), |this| this.child(Spinner::new()).child(t!("space-loading")))
                 .when_some(error.filter(|_| !loading), |this, error| {
-                    this.child(format!("Could not load the space: {error}")).child(
-                        Button::new("space-retry").label("Try again").on_click(cx.listener(move |this, _, _, cx| {
-                            let space = space.clone();
-                            this.chat_list.update(cx, |list, cx| list.load_directory(space, cx));
-                        })),
+                    this.child(t!("space-load-failed", error = error)).child(
+                        Button::new("space-retry").label(t!("space-try-again")).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                let space = space.clone();
+                                this.chat_list.update(cx, |list, cx| list.load_directory(space, cx));
+                            },
+                        )),
                     )
                 })
                 .into_any_element();
@@ -457,7 +499,7 @@ impl Render for SpaceHome {
                                     .text_small()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme::text_muted())
-                                    .child("Rooms"),
+                                    .child(t!("space-rooms")),
                             )
                             .when(empty, |this| {
                                 this.child(
@@ -465,7 +507,7 @@ impl Render for SpaceHome {
                                         .py_2()
                                         .text_small()
                                         .text_color(theme::text_muted())
-                                        .child("This space has no rooms you can see."),
+                                        .child(t!("space-no-rooms")),
                                 )
                             })
                             .children(rows),

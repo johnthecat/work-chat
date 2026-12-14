@@ -76,7 +76,7 @@ impl PeoplePicker {
         cx: &mut Context<Self>,
     ) -> Self {
         let name = matches!(mode, PickerMode::Group)
-            .then(|| cx.new(|cx| InputState::new(window, cx).placeholder("Group name")));
+            .then(|| cx.new(|cx| InputState::new(window, cx).placeholder(t!("people-group-name"))));
         if let Some(name) = &name {
             cx.subscribe(name, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -85,7 +85,7 @@ impl PeoplePicker {
             })
             .detach();
         }
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search by name or @user:server"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder(t!("people-search")));
         cx.subscribe_in(&query, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => this.search(cx),
             InputEvent::PressEnter { .. } => {
@@ -123,9 +123,9 @@ impl PeoplePicker {
 
     fn title(&self) -> String {
         match &self.mode {
-            PickerMode::Message => "New message".to_owned(),
-            PickerMode::Group => "New group".to_owned(),
-            PickerMode::Invite { room_name, .. } => format!("Invite to {room_name}"),
+            PickerMode::Message => t!("common-new-message"),
+            PickerMode::Group => t!("common-new-group"),
+            PickerMode::Invite { room_name, .. } => t!("people-invite-to", room = room_name.as_str()),
         }
     }
 
@@ -205,7 +205,7 @@ impl PeoplePicker {
         let act = async move {
             match mode {
                 PickerMode::Message => {
-                    let user_id = people.first().cloned().ok_or_else(|| anyhow::anyhow!("pick someone"))?;
+                    let user_id = people.first().cloned().ok_or_else(|| anyhow::anyhow!(t!("people-pick-someone")))?;
                     session.direct_chat_with(&user_id).await.map(PickerEvent::Open)
                 }
                 PickerMode::Group => session.create_group(&name, people).await.map(PickerEvent::Open),
@@ -306,31 +306,26 @@ impl Render for PeoplePicker {
         let nothing = offered.is_empty() && !self.loading && !self.searched.is_empty();
         let confirm_label = match self.mode {
             PickerMode::Message => None,
-            PickerMode::Group => Some("Create"),
-            PickerMode::Invite { .. } => Some("Invite"),
+            PickerMode::Group => Some(t!("common-create")),
+            PickerMode::Invite { .. } => Some(t!("people-invite")),
         };
         Modal::new("people-picker", modal::emit(cx, || PickerEvent::Close))
             .title(self.title())
             .width(px(440.))
             .height(px(600.))
             .when(matches!(self.mode, PickerMode::Group), |this| {
-                this.child(
-                    div()
-                        .text_caption()
-                        .text_color(theme::text_muted())
-                        .child("Groups are private and end-to-end encrypted."),
-                )
+                this.child(div().text_caption().text_color(theme::text_muted()).child(t!("people-group-note")))
             })
             .children(self.name.as_ref().map(Input::new))
             .child(theme::search_field(Input::new(&self.query)))
             .list(
                 v_flex()
                     .children(picked)
-                    .when(recent, |this| this.child(section("Recent")))
+                    .when(recent, |this| this.child(section(t!("people-recent"))))
                     .children(offered)
                     .when(self.loading, |this| this.child(h_flex().justify_center().py_3().child(Spinner::new())))
                     .when(nothing, |this| {
-                        this.child(div().p_4().text_small().text_color(theme::text_muted()).child("Nobody found"))
+                        this.child(div().p_4().text_small().text_color(theme::text_muted()).child(t!("people-none")))
                     }),
             )
             .error(self.error.clone())
@@ -350,7 +345,7 @@ impl Render for PeoplePicker {
 }
 
 /// A heading across the list, e.g. "Recent".
-fn section(label: &'static str) -> impl IntoElement {
+fn section(label: impl Into<SharedString>) -> impl IntoElement {
     div()
         .flex_none()
         .px_4()
@@ -359,5 +354,5 @@ fn section(label: &'static str) -> impl IntoElement {
         .text_caption()
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme::text_muted())
-        .child(label)
+        .child(label.into())
 }

@@ -50,7 +50,7 @@ pub enum Phase {
 
 pub struct Updater {
     config: Option<UpdateConfig>,
-    installed: Result<Installed, String>,
+    installed: Result<Installed, work_chat_core::update::CannotUpdate>,
     phase: Phase,
     /// The update waiting to go in. Taken when it does, so it goes in once.
     staged: Option<Arc<Staged>>,
@@ -139,7 +139,7 @@ impl Updater {
                 Err(error) => {
                     tracing::warn!("checking for updates failed: {error:#}");
                     if !matches!(this.phase, Phase::Ready { .. }) {
-                        this.phase = Phase::Failed(format!("Couldn\u{2019}t check for updates: {}", plain(&error)));
+                        this.phase = Phase::Failed(t!("update-check-failed", error = plain(&error)));
                     }
                 }
             }
@@ -161,12 +161,12 @@ impl Updater {
         }
         let installed = match (&self.installed, release.has_download()) {
             (_, false) => {
-                let why = "This release has no download for this computer.".to_owned();
+                let why = t!("update-no-download");
                 self.phase = Phase::Available { release, why };
                 return;
             }
             (Err(why), _) => {
-                self.phase = Phase::Available { release, why: why.clone() };
+                self.phase = Phase::Available { release, why: crate::summary::cannot_update(why) };
                 return;
             }
             (Ok(installed), true) => installed.clone(),
@@ -199,7 +199,7 @@ impl Updater {
                 }
                 Err(error) => {
                     tracing::warn!("the update failed: {error:#}");
-                    this.phase = Phase::Failed(format!("The update failed: {}", plain(&error)));
+                    this.phase = Phase::Failed(t!("update-failed", error = plain(&error)));
                 }
             }
             cx.notify();
@@ -233,7 +233,7 @@ impl Updater {
             Ok(()) => cx.quit(),
             Err(error) => {
                 tracing::warn!("restarting into the update failed: {error:#}");
-                self.phase = Phase::Failed(format!("The update failed: {}", plain(&error)));
+                self.phase = Phase::Failed(t!("update-failed", error = plain(&error)));
                 cx.notify();
             }
         }
@@ -254,19 +254,21 @@ impl Updater {
     pub fn status(&self) -> String {
         let checked = self.last_checked.map(|at| at.format("%H:%M").to_string());
         match &self.phase {
-            Phase::Off => "Development build: no updates".to_owned(),
-            Phase::Idle => "Not checked yet".to_owned(),
-            Phase::Checking => "Checking for updates\u{2026}".to_owned(),
+            Phase::Off => t!("update-status-off"),
+            Phase::Idle => t!("update-status-idle"),
+            Phase::Checking => t!("update-checking"),
             Phase::UpToDate => match checked {
-                Some(at) => format!("Up to date \u{b7} checked at {at}"),
-                None => "Up to date".to_owned(),
+                Some(at) => t!("update-status-up-to-date-at", time = at),
+                None => t!("update-status-up-to-date"),
             },
-            Phase::Available { release, .. } => format!("Version {} is available", release.version),
-            Phase::Downloading { release, received, total } => {
-                format!("Downloading version {} \u{b7} {}%", release.version, percent(*received, *total))
-            }
-            Phase::Ready { release } => format!("Version {} is ready: restart to install", release.version),
-            Phase::Failed(_) => "The last check failed".to_owned(),
+            Phase::Available { release, .. } => t!("update-status-available", version = release.version.to_string()),
+            Phase::Downloading { release, received, total } => t!(
+                "update-status-downloading",
+                version = release.version.to_string(),
+                percent = percent(*received, *total)
+            ),
+            Phase::Ready { release } => t!("update-status-ready", version = release.version.to_string()),
+            Phase::Failed(_) => t!("update-status-failed"),
         }
     }
 }

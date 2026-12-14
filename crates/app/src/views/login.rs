@@ -31,7 +31,7 @@ pub struct LoginView {
 
 enum Status {
     Idle,
-    Busy(&'static str),
+    Busy(SharedString),
     Failed(SharedString),
 }
 
@@ -39,9 +39,10 @@ impl EventEmitter<LoggedIn> for LoginView {}
 
 impl LoginView {
     pub fn new(notice: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let homeserver = cx.new(|cx| InputState::new(window, cx).placeholder("Homeserver").default_value("matrix.org"));
-        let username = cx.new(|cx| InputState::new(window, cx).placeholder("Username or @user:server"));
-        let password = cx.new(|cx| InputState::new(window, cx).placeholder("Password").masked(true));
+        let homeserver =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t!("login-homeserver")).default_value("matrix.org"));
+        let username = cx.new(|cx| InputState::new(window, cx).placeholder(t!("login-username")));
+        let password = cx.new(|cx| InputState::new(window, cx).placeholder(t!("common-password")).masked(true));
         cx.subscribe_in(&password, window, |this, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.login_password(cx);
@@ -105,11 +106,15 @@ impl LoginView {
         let username = self.username.read(cx).value().trim().to_owned();
         let password = self.password.read(cx).value().to_string();
         if username.is_empty() || password.is_empty() {
-            self.status = Status::Failed("Enter your username and password.".into());
+            self.status = Status::Failed(t!("login-empty").into());
             cx.notify();
             return;
         }
-        self.run(async move { login::login_password(&homeserver, &username, &password).await }, "Signing in…", cx);
+        self.run(
+            async move { login::login_password(&homeserver, &username, &password).await },
+            t!("login-signing-in"),
+            cx,
+        );
     }
 
     fn login_browser(&mut self, cx: &mut Context<Self>) {
@@ -127,13 +132,13 @@ impl LoginView {
             login::login_browser(&homeserver, open_url, cancelled).await
         };
         self.cancel_browser = Some(cancel);
-        self.run(login, "Finish signing in in your browser, or cancel.", cx);
+        self.run(login, t!("login-in-browser"), cx);
     }
 
     fn cancel_browser(&mut self, cx: &mut Context<Self>) {
         if let Some(cancel) = self.cancel_browser.take() {
             let _ = cancel.send(());
-            self.status = Status::Busy("Cancelling…");
+            self.status = Status::Busy(t!("login-cancelling").into());
             cx.notify();
         }
     }
@@ -141,10 +146,10 @@ impl LoginView {
     fn run(
         &mut self,
         login: impl Future<Output = anyhow::Result<Session>> + Send + 'static,
-        label: &'static str,
+        label: String,
         cx: &mut Context<Self>,
     ) {
-        self.status = Status::Busy(label);
+        self.status = Status::Busy(label.into());
         self.notice = None;
         cx.notify();
         self._task = Some(runtime::run(cx, login, |this, result, cx| {
@@ -173,7 +178,7 @@ impl Render for LoginView {
         let busy = self.busy();
         let message = match &self.status {
             Status::Idle => None,
-            Status::Busy(label) => Some((SharedString::from(*label), theme::text_muted())),
+            Status::Busy(label) => Some((label.clone(), theme::text_muted())),
             Status::Failed(error) => Some((error.clone(), theme::danger())),
         };
         div()
@@ -189,13 +194,8 @@ impl Render for LoginView {
                     .p_8()
                     .rounded_xl()
                     .bg(theme::panel_bg())
-                    .child(div().text_display().font_weight(FontWeight::SEMIBOLD).child("Sign in to Matrix"))
-                    .child(
-                        div()
-                            .text_small()
-                            .text_color(theme::text_muted())
-                            .child("Use your organisation's homeserver account."),
-                    )
+                    .child(div().text_display().font_weight(FontWeight::SEMIBOLD).child(t!("login-title")))
+                    .child(div().text_small().text_color(theme::text_muted()).child(t!("login-description")))
                     .children(
                         self.notice.clone().map(|notice| div().text_small().text_color(theme::link()).child(notice)),
                     )
@@ -205,7 +205,7 @@ impl Render for LoginView {
                     .child(
                         Button::new("login-password")
                             .primary()
-                            .label("Sign in")
+                            .label(t!("login-sign-in"))
                             .loading(busy)
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, _, cx| this.login_password(cx))),
@@ -213,14 +213,14 @@ impl Render for LoginView {
                     .child(
                         Button::new("login-browser")
                             .outline()
-                            .label("Sign in with browser (SSO)")
+                            .label(t!("login-browser"))
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, _, cx| this.login_browser(cx))),
                     )
                     .child(
                         Button::new("login-qr")
                             .outline()
-                            .label("Sign in with QR code")
+                            .label(t!("login-qr"))
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.login_qr(window, cx))),
                     )
@@ -228,7 +228,7 @@ impl Render for LoginView {
                     .children(self.cancel_browser.is_some().then(|| {
                         Button::new("login-cancel")
                             .ghost()
-                            .label("Cancel")
+                            .label(t!("common-cancel"))
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_browser(cx)))
                     })),
             )

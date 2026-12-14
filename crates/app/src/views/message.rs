@@ -145,11 +145,12 @@ fn row_content(context: &RowContext, ix: usize, kind: RowKind, view: WeakEntity<
             .bg(theme::pill_bg())
             .text_small()
             .text_color(theme::link())
-            .child("Unread messages")
+            .child(t!("message-unread"))
             .into_any_element(),
-        TimelineEntry::TimelineStart => pill("Beginning of the conversation".to_owned()).into_any_element(),
+        TimelineEntry::TimelineStart => pill(t!("message-timeline-start")).into_any_element(),
         TimelineEntry::Event(event) if event.is_service() => {
-            let EventBody::Service { text, .. } = &event.body else { unreachable!() };
+            let EventBody::Service(change) = &event.body else { unreachable!() };
+            let text = &crate::summary::room_change(change);
             match context.notice_runs.get(ix).copied().flatten() {
                 Some(run) if run.len > 1 && ix == run.start => notice_in_run(context, run, text, view),
                 _ => notice(text.clone()).into_any_element(),
@@ -199,7 +200,8 @@ pub fn notice_runs(items: &Vector<TimelineEntry>) -> Vec<Option<NoticeRun>> {
     let foldable: Vec<bool> = items
         .iter()
         .map(|item| {
-            item.as_event().is_some_and(|event| matches!(event.body, EventBody::Service { join_or_leave: false, .. }))
+            item.as_event()
+                .is_some_and(|event| matches!(&event.body, EventBody::Service(change) if !change.is_join_or_leave()))
         })
         .collect();
     runs_of(&foldable)
@@ -253,7 +255,7 @@ fn notice_in_run(context: &RowContext, run: NoticeRun, text: &str, view: WeakEnt
                         .text_color(theme::link())
                         .hover(|this| this.bg(theme::hover()))
                         .on_click(toggle)
-                        .child(format!("Hide {} room changes", run.len))
+                        .child(t!("message-hide-room-changes", count = run.len))
                         .child(Icon::new(Lucide::ChevronUp).size(px(14.))),
                 )
                 .pb(px(NOTICE_GAP)),
@@ -261,6 +263,7 @@ fn notice_in_run(context: &RowContext, run: NoticeRun, text: &str, view: WeakEnt
             .child(notice(text.to_owned()))
             .into_any_element();
     }
+    let others = run.len - 1;
     centred(
         notice_line(h_flex().id(id))
             .gap_2()
@@ -269,7 +272,7 @@ fn notice_in_run(context: &RowContext, run: NoticeRun, text: &str, view: WeakEnt
             .hover(|this| this.bg(theme::hover()))
             .on_click(toggle)
             .child(div().min_w_0().truncate().child(text.to_owned()))
-            .child(div().flex_none().text_color(theme::link()).child(format!("+{} more", run.len - 1)))
+            .child(div().flex_none().text_color(theme::link()).child(t!("message-more-count", count = others)))
             .child(Icon::new(Lucide::ChevronDown).size(px(14.)).text_color(theme::link())),
     )
     .into_any_element()
@@ -317,7 +320,7 @@ fn map_link(id: SharedString, lat: f64, lon: f64, extra: String) -> gpui::Statef
         .text_body()
         .text_color(theme::link())
         .cursor_pointer()
-        .child(format!("{lat:.5}, {lon:.5}{extra} \u{b7} Show on map"))
+        .child(t!("message-show-on-map", place = format!("{lat:.5}, {lon:.5}{extra}")))
         .on_click(move |_, _, _| crate::external::open_web(&url))
 }
 
@@ -675,7 +678,7 @@ const MENU_GAP: f32 = 6.;
 /// Whether reactions can be added to `event`.
 fn reactable(event: &EventEntry) -> bool {
     event.event_id.is_some()
-        && !matches!(event.body, EventBody::Redacted | EventBody::Undecryptable(_) | EventBody::Service { .. })
+        && !matches!(event.body, EventBody::Redacted | EventBody::Undecryptable(_) | EventBody::Service(_))
 }
 
 /// The quick reactions over a message's menu, or `None` when the message
@@ -732,7 +735,7 @@ fn message_menu(
     link: Option<&MenuLink>,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let item = |label: &'static str, icon: Lucide, action: MessageAction| {
+    let item = |label: String, icon: Lucide, action: MessageAction| {
         let view = view.clone();
         let target = target.clone();
         PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
@@ -748,12 +751,16 @@ fn message_menu(
         let (open, view) = (link.clone(), view.clone());
         let url = link.url.clone();
         menu = menu
-            .item(PopupMenuItem::new("Open link").icon(Lucide::ExternalLink).on_click(move |_, window, cx| {
-                let (open, view) = (open.clone(), view.clone());
-                float::in_parent(window, cx, move |window, cx| follow_link(&open.url, &open.hidden, &view, window, cx));
-            }))
+            .item(PopupMenuItem::new(t!("message-open-link")).icon(Lucide::ExternalLink).on_click(
+                move |_, window, cx| {
+                    let (open, view) = (open.clone(), view.clone());
+                    float::in_parent(window, cx, move |window, cx| {
+                        follow_link(&open.url, &open.hidden, &view, window, cx)
+                    });
+                },
+            ))
             .item(
-                PopupMenuItem::new("Copy link")
+                PopupMenuItem::new(t!("common-copy-link"))
                     .icon(Lucide::Link)
                     .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()))),
             )
@@ -761,34 +768,34 @@ fn message_menu(
     }
     if event.send_state == SendState::Failed {
         menu = menu
-            .item(item("Send again", Lucide::RotateCw, MessageAction::Retry))
-            .item(item("Discard", Lucide::Trash, MessageAction::Discard).danger())
+            .item(item(t!("message-send-again"), Lucide::RotateCw, MessageAction::Retry))
+            .item(item(t!("common-discard"), Lucide::Trash, MessageAction::Discard).danger())
             .separator();
     }
     if event.can_reply && event.event_id.is_some() {
-        menu = menu.item(item("Reply", Lucide::Reply, MessageAction::Reply));
+        menu = menu.item(item(t!("message-reply"), Lucide::Reply, MessageAction::Reply));
         if target.thread.is_none() {
-            menu = menu.item(item("Reply in thread", Lucide::MessagesSquare, MessageAction::ReplyInThread));
+            menu = menu.item(item(t!("message-reply-in-thread"), Lucide::MessagesSquare, MessageAction::ReplyInThread));
         }
     }
     if event.text().is_some() {
-        menu = menu.item(item("Copy text", Lucide::Copy, MessageAction::Copy));
+        menu = menu.item(item(t!("message-copy-text"), Lucide::Copy, MessageAction::Copy));
     }
     let forwardable = !matches!(
         event.body,
-        EventBody::Redacted | EventBody::Undecryptable(_) | EventBody::Unsupported(_) | EventBody::Service { .. }
+        EventBody::Redacted | EventBody::Undecryptable(_) | EventBody::Unsupported(_) | EventBody::Service(_)
     );
     if event.event_id.is_some() && forwardable {
-        menu = menu.item(item("Forward", Lucide::Forward, MessageAction::Forward));
+        menu = menu.item(item(t!("message-forward"), Lucide::Forward, MessageAction::Forward));
     }
     if event.event_id.is_some() {
-        menu = menu.item(item("Copy message link", Lucide::Link, MessageAction::CopyLink));
+        menu = menu.item(item(t!("message-copy-message-link"), Lucide::Link, MessageAction::CopyLink));
     }
     if event.can_edit && event.text().is_some() {
-        menu = menu.item(item("Edit", Lucide::Pencil, MessageAction::Edit));
+        menu = menu.item(item(t!("message-edit"), Lucide::Pencil, MessageAction::Edit));
     }
     if event.edited && event.event_id.is_some() {
-        menu = menu.item(item("Edit history", Lucide::Clock, MessageAction::History));
+        menu = menu.item(item(t!("common-edit-history"), Lucide::Clock, MessageAction::History));
     }
     let pin = event
         .event_id
@@ -796,13 +803,13 @@ fn message_menu(
         .filter(|_| forwardable)
         .and_then(|id| view.upgrade().and_then(|chat| chat.read(cx).pin_action(id)));
     match pin {
-        Some(MessageAction::Pin) => menu = menu.item(item("Pin", Lucide::Pin, MessageAction::Pin)),
-        Some(_) => menu = menu.item(item("Unpin", Lucide::PinOff, MessageAction::Unpin)),
+        Some(MessageAction::Pin) => menu = menu.item(item(t!("message-pin"), Lucide::Pin, MessageAction::Pin)),
+        Some(_) => menu = menu.item(item(t!("common-unpin"), Lucide::PinOff, MessageAction::Unpin)),
         None => {}
     }
     let open_poll = matches!(&event.body, EventBody::Poll(poll) if !poll.ended);
     if event.is_own && open_poll && event.event_id.is_some() {
-        menu = menu.item(item("End poll", Lucide::CircleStop, MessageAction::EndPoll));
+        menu = menu.item(item(t!("common-end-poll"), Lucide::CircleStop, MessageAction::EndPoll));
     }
     let interactions = view.upgrade().map_or_default(|chat| chat.read(cx).interactions(target));
     if !interactions.is_empty() {
@@ -815,10 +822,10 @@ fn message_menu(
         menu = menu.separator();
     }
     if report {
-        menu = menu.item(item("Report\u{2026}", Lucide::ShieldAlert, MessageAction::Report).danger());
+        menu = menu.item(item(t!("common-report"), Lucide::ShieldAlert, MessageAction::Report).danger());
     }
     if event.can_redact {
-        menu = menu.item(item("Delete", Lucide::Trash, MessageAction::Delete).danger());
+        menu = menu.item(item(t!("common-delete"), Lucide::Trash, MessageAction::Delete).danger());
     }
     menu
 }
@@ -863,9 +870,9 @@ impl Interactions {
     pub fn label(&self) -> String {
         let (reacted, all) = (self.reacted.len(), self.reacted.len() + self.seen.len());
         match reacted {
-            0 => format!("{all} seen"),
-            _ if reacted == all => format!("{all} reacted"),
-            _ => format!("{reacted}/{all} reacted"),
+            0 => t!("message-seen", all = all),
+            _ if reacted == all => t!("message-reacted-all", all = all),
+            _ => t!("message-reacted", reacted = reacted, all = all),
         }
     }
 }
@@ -962,7 +969,7 @@ fn people_menu(
         );
     }
     if more > 0 {
-        menu = menu.label(format!("and {more} more"));
+        menu = menu.label(t!("message-and-more", count = more));
     }
     menu
 }
@@ -1025,11 +1032,7 @@ fn thread_block(
     });
     // The summary's count can lag behind (or be 0 before the server's
     // aggregation arrives); once expanded, count what is actually there.
-    let count = match summary.replies.max(loaded.as_ref().map_or(0, Vec::len) as u32) {
-        0 => "Thread".to_owned(),
-        1 => "Thread \u{b7} 1 reply".to_owned(),
-        n => format!("Thread \u{b7} {n} replies"),
-    };
+    let count = t!("message-thread", count = summary.replies.max(loaded.as_ref().map_or(0, Vec::len) as u32));
     let toggle = {
         let root_id = root_id.clone();
         tap(view, move |chat, _, cx| chat.toggle_thread(root_id.clone(), cx))
@@ -1040,7 +1043,7 @@ fn thread_block(
         let latest = summary
             .latest
             .as_ref()
-            .map(|latest| format!("{}: {}", super::name::short(&latest.sender_name), latest.text));
+            .map(|latest| super::name::sender_line(&latest.sender_name, &crate::summary::summary(&latest.text)));
         return v_flex()
             .gap_1()
             .child(divider)
@@ -1096,7 +1099,7 @@ fn thread_block(
                 .text_small()
                 .cursor_pointer()
                 .text_color(link)
-                .child("Reply in thread\u{2026}")
+                .child(t!("message-write-in-thread"))
                 .on_click(write),
         )
         .into_any_element()
@@ -1153,11 +1156,13 @@ fn thread_reply(
                         )
                         .child(div().text_caption().text_color(muted).child(format::time(event.timestamp)))
                         .children(shield_label(event, false).map(|label| div().text_caption().flex().child(label)))
-                        .when(event.edited, |this| this.child(div().text_caption().text_color(muted).child("edited")))
+                        .when(event.edited, |this| {
+                            this.child(div().text_caption().text_color(muted).child(t!("message-edited")))
+                        })
                         .when(event.is_own && event.send_state != SendState::Sent, |this| {
                             this.child(div().text_caption().text_color(muted).child(match event.send_state {
-                                SendState::Failed => "⚠ not sent \u{b7} right-click to retry",
-                                _ => "🕓",
+                                SendState::Failed => t!("message-not-sent-retry"),
+                                _ => "🕓".to_owned(),
                             }))
                         }),
                 )
@@ -1185,7 +1190,10 @@ fn reply_quote(reply: &ReplyPreview, own: bool) -> impl IntoElement {
                 .min_w_0()
                 .child(div().text_small().font_weight(FontWeight::SEMIBOLD).text_color(color).child(name))
                 .child(
-                    div().text_small().truncate().child(reply.text.clone().unwrap_or_else(|| "Loading…".to_owned())),
+                    div()
+                        .text_small()
+                        .truncate()
+                        .child(reply.text.as_ref().map_or_else(|| t!("common-loading"), crate::summary::summary)),
                 ),
         )
 }
@@ -1209,13 +1217,11 @@ fn meta(event: &EventEntry, seen: bool, on_media: bool) -> impl IntoElement {
         .text_caption()
         .text_color(if failed { theme::danger() } else { color })
         .children(shield_label(event, on_media))
-        .when(event.edited, |this| this.child("edited"))
+        .when(event.edited, |this| this.child(t!("message-edited")))
         .child(format::time(event.timestamp))
-        .when(failed, |this| this.child(NOT_SENT))
+        .when(failed, |this| this.child(t!("message-not-sent")))
         .children(send_icon(event, seen).map(|icon| Icon::new(icon).size(px(META_ICON))))
 }
-
-const NOT_SENT: &str = "\u{26a0} not sent";
 
 fn send_icon(event: &EventEntry, seen: bool) -> Option<Lucide> {
     match (event.is_own, event.send_state) {
@@ -1232,9 +1238,9 @@ fn meta_width(event: &EventEntry, seen: bool, cx: &App) -> Pixels {
     let failed = event.is_own && event.send_state == SendState::Failed;
     let texts = [
         event.shield.filter(|shield| shield.red).map(shield_text),
-        event.edited.then(|| "edited".to_owned()),
+        event.edited.then(|| t!("message-edited")),
         Some(format::time(event.timestamp)),
-        failed.then(|| NOT_SENT.to_owned()),
+        failed.then(|| t!("message-not-sent")),
     ];
     let icons =
         usize::from(event.shield.is_some_and(|shield| !shield.red)) + usize::from(send_icon(event, seen).is_some());
@@ -1254,7 +1260,7 @@ fn text_width(text: impl Iterator<Item = char>, size: Pixels, cx: &App) -> Pixel
 
 /// The words of a red trust warning; a grey one is only an icon.
 fn shield_text(shield: Shield) -> String {
-    format!("\u{26a0} {}", shield.reason)
+    format!("\u{26a0} {}", crate::summary::shield_label(shield.code))
 }
 
 /// Why a message can't be fully trusted: a real problem in red words
@@ -1265,7 +1271,7 @@ fn shield_label(event: &EventEntry, on_media: bool) -> Option<impl IntoElement +
     let shield = event.shield?;
     let label = div()
         .id(SharedString::from(format!("shield-{}", event.key)))
-        .on_hover(float::tip(format!("{}. {}", shield.reason, shield.detail)));
+        .on_hover(float::tip(crate::summary::shield_tip(shield.code)));
     Some(if shield.red {
         label.text_color(theme::danger()).child(shield_text(shield))
     } else {
@@ -1333,10 +1339,10 @@ fn body(
         EventBody::Sticker(item) => sticker(item, cx),
         EventBody::Audio(item) | EventBody::File(item) => file(&event.key, item, view),
         EventBody::Voice { item, waveform } => voice(&event.key, item, waveform, cx),
-        EventBody::Redacted => muted("Message deleted"),
+        EventBody::Redacted => muted(crate::summary::summary(&work_chat_core::timeline::Summary::Deleted)),
         EventBody::Undecryptable(reason) => muted(undecryptable_text(*reason)),
-        EventBody::Unsupported(text) => muted(text),
-        EventBody::Service { text, .. } => muted(text),
+        EventBody::Unsupported(what) => muted(crate::summary::summary(what)),
+        EventBody::Service(change) => muted(crate::summary::room_change(change)),
         EventBody::Poll(poll) => poll_view(event, poll, view),
         EventBody::Location { description, geo_uri } => location(description, geo_uri),
         EventBody::LiveLocation(live) => live_location(live),
@@ -1352,11 +1358,9 @@ fn poll_view(event: &EventEntry, poll: &work_chat_core::timeline::Poll, view: We
     let can_vote = !poll.ended && event.event_id.is_some();
     let multiple = poll.max_selections > 1;
     let footer = match (poll.ended, poll.total_votes) {
-        (true, 1) => "Poll ended \u{b7} 1 vote".to_owned(),
-        (true, n) => format!("Poll ended \u{b7} {n} votes"),
-        (false, _) if !poll.disclosed => "Results will show when the poll ends".to_owned(),
-        (false, 1) => "1 vote".to_owned(),
-        (false, n) => format!("{n} votes"),
+        (true, n) => t!("message-poll-ended", count = n),
+        (false, _) if !poll.disclosed => t!("message-poll-results-hidden"),
+        (false, n) => t!("message-poll-votes", count = n),
     };
     let leading = poll.answers.iter().map(|a| a.votes).max().unwrap_or(0);
     v_flex()
@@ -1368,7 +1372,7 @@ fn poll_view(event: &EventEntry, poll: &work_chat_core::timeline::Poll, view: We
                 div()
                     .text_caption()
                     .text_color(theme::text_muted())
-                    .child(format!("Choose up to {}", poll.max_selections)),
+                    .child(t!("message-poll-choose-up-to", count = poll.max_selections)),
             )
         })
         .children(poll.answers.iter().enumerate().map(|(ix, answer)| {
@@ -1458,7 +1462,7 @@ pub fn parse_geo(uri: &str) -> Option<(f64, f64)> {
 fn location(description: &str, geo_uri: &str) -> AnyElement {
     let coords = parse_geo(geo_uri);
     let label = if description.trim().is_empty() || description.starts_with("geo:") {
-        "Location".to_owned()
+        t!("message-location")
     } else {
         description.to_owned()
     };
@@ -1480,26 +1484,25 @@ fn call_card(event: &EventEntry, call: &work_chat_core::timeline::Call, view: We
         button::{Button, ButtonVariants as _},
     };
     let title = match (call.legacy, call.video, call.active) {
-        (true, _, _) => "Call",
-        (false, true, true) => "Video call",
-        (false, false, true) => "Voice call",
-        (false, true, false) => "Video call ended",
-        (false, false, false) => "Call ended",
+        (true, _, _) => t!("common-call"),
+        (false, true, true) => t!("common-video-call"),
+        (false, false, true) => t!("common-voice-call"),
+        (false, true, false) => t!("message-call-video-ended"),
+        (false, false, false) => t!("message-call-ended"),
     };
     let detail = if call.legacy {
-        "This kind of call isn\u{2019}t supported here".to_owned()
+        t!("message-call-unsupported")
     } else if call.active {
         match (call.joined, call.members) {
-            (true, _) => "You\u{2019}re in this call".to_owned(),
-            (false, 1) => "1 person in the call".to_owned(),
-            (false, n) => format!("{n} people in the call"),
+            (true, _) => t!("message-call-joined"),
+            (false, n) => t!("message-call-members", count = n),
         }
     } else if call.declined {
-        "You declined".to_owned()
+        t!("message-call-declined")
     } else if event.is_own {
-        "You started it".to_owned()
+        t!("message-call-started-by-you")
     } else {
-        format!("Started by {}", super::name::short(&event.sender_name))
+        t!("message-call-started-by", name = super::name::short(&event.sender_name))
     };
     let can_join = call.active && !call.joined && !call.legacy;
     h_flex()
@@ -1534,7 +1537,7 @@ fn call_card(event: &EventEntry, call: &work_chat_core::timeline::Call, view: We
                 Button::new(SharedString::from(format!("join-call-{}", event.key)))
                     .primary()
                     .small()
-                    .label("Join")
+                    .label(t!("common-join"))
                     .on_click(move |_, _, cx| {
                         emit(&view, ChatEvent::Call(work_chat_core::call::CallIntent::Join), cx);
                     }),
@@ -1546,7 +1549,7 @@ fn call_card(event: &EventEntry, call: &work_chat_core::timeline::Call, view: We
 /// Someone's live location: where they last were, and until when they share.
 fn live_location(live: &work_chat_core::timeline::LiveLocation) -> AnyElement {
     let status =
-        if live.live { format!("Live until {}", format::time(live.until)) } else { "Live location ended".to_owned() };
+        if live.live { t!("message-live-until", time = format::time(live.until)) } else { t!("message-live-ended") };
     let coords = live.geo_uri.as_deref().and_then(parse_geo);
     h_flex()
         .gap_2()
@@ -1563,7 +1566,7 @@ fn live_location(live: &work_chat_core::timeline::LiveLocation) -> AnyElement {
                         live.description
                             .clone()
                             .filter(|d| !d.trim().is_empty())
-                            .unwrap_or_else(|| "Live location".to_owned()),
+                            .unwrap_or_else(|| t!("message-live-location")),
                     ),
                 )
                 .child(div().text_caption().text_color(theme::text_muted()).child(status))
@@ -1575,19 +1578,15 @@ fn live_location(live: &work_chat_core::timeline::LiveLocation) -> AnyElement {
                     None => div()
                         .text_small()
                         .text_color(theme::text_muted())
-                        .child(if live.live {
-                            "Waiting for the first position\u{2026}"
-                        } else {
-                            "No position was shared"
-                        })
+                        .child(if live.live { t!("message-live-waiting") } else { t!("message-live-none") })
                         .into_any_element(),
                 }),
         )
         .into_any_element()
 }
 
-fn muted(text: &str) -> AnyElement {
-    div().italic().text_color(theme::text_muted()).child(text.to_owned()).into_any_element()
+fn muted(text: impl Into<SharedString>) -> AnyElement {
+    div().italic().text_color(theme::text_muted()).child(text.into()).into_any_element()
 }
 
 fn text(
@@ -1765,7 +1764,8 @@ fn spoilers(html: &str, key: &str, revealed: bool) -> String {
             out.push_str("</mark>");
         } else {
             let visible = strip_tags(inner).chars().count().clamp(3, 24);
-            out.push_str(&format!("<a href=\"{SPOILER_LINK}{key}\" title=\"Spoiler: click to show\">"));
+            let title = escape_html(&t!("message-spoiler"));
+            out.push_str(&format!("<a href=\"{SPOILER_LINK}{key}\" title=\"{title}\">"));
             out.push_str(&"\u{2588}".repeat(visible));
             out.push_str("</a>");
         }
@@ -1816,9 +1816,9 @@ fn strip_tags(html: &str) -> String {
 fn follow_link(url: &str, hidden: &[String], chat: &WeakEntity<ChatView>, window: &mut Window, cx: &mut App) {
     if hidden.iter().any(|href| href == url) && crate::external::is_web(url) {
         let url = url.to_owned();
-        let title = "Open this link?";
-        let text = format!("The link\u{2019}s text doesn\u{2019}t match where it goes:\n{url}");
-        super::confirm(window, cx, chat.clone(), title, text, "Open", false, move |_, _, _| {
+        let title = t!("message-link-confirm-title");
+        let text = t!("message-link-confirm-description", url = url.as_str());
+        super::confirm(window, cx, chat.clone(), title, text, t!("common-open"), false, move |_, _, _| {
             crate::external::open_web(&url)
         });
     } else {
@@ -2178,7 +2178,7 @@ fn media_box(
             .items_center()
             .justify_center()
             .text_color(theme::text_muted())
-            .child(if is_video { "Video" } else { "Image unavailable" })
+            .child(if is_video { t!("message-video") } else { t!("message-image-unavailable") })
             .into_any_element(),
     };
     let target = item.clone();
@@ -2262,7 +2262,7 @@ fn voice(key: &str, item: &MediaItem, waveform: &[f32], cx: &mut App) -> AnyElem
             (crate::playback::played(*position, *seconds), format::duration(position.round() as u64))
         }
         VoiceState::Failed(message) => (0.0, message.clone()),
-        _ => (0.0, item.duration_secs.map(format::duration).unwrap_or_else(|| "Voice message".to_owned())),
+        _ => (0.0, item.duration_secs.map(format::duration).unwrap_or_else(|| t!("message-voice"))),
     };
     let icon = match &state {
         VoiceState::Playing { paused: false, .. } => Icon::new(Lucide::Pause),
@@ -2396,21 +2396,21 @@ fn file(key: &str, item: &MediaItem, view: WeakEntity<ChatView>) -> AnyElement {
                     div()
                         .text_small()
                         .text_color(theme::text_muted())
-                        .child(item.size_bytes.map(format::bytes).unwrap_or_else(|| "Open".to_owned())),
+                        .child(item.size_bytes.map(format::bytes).unwrap_or_else(|| t!("common-open"))),
                 ),
         )
         .on_click(tap(&view, move |_, _, cx| cx.emit(ChatEvent::OpenFile(target.clone()))))
         .into_any_element()
 }
 
-fn undecryptable_text(reason: Undecryptable) -> &'static str {
+fn undecryptable_text(reason: Undecryptable) -> String {
     match reason {
-        Undecryptable::Waiting => "🔒 Waiting for the key to decrypt this message",
-        Undecryptable::BeforeJoined => "🔒 Sent before you joined",
-        Undecryptable::UnverifiedSender => "🔒 Hidden: sent from a session its owner did not verify",
-        Undecryptable::SenderChangedIdentity => "🔒 Hidden: the sender’s identity changed",
-        Undecryptable::ThisSessionUnverified => "🔒 Verify this session to read this message",
-        Undecryptable::NoBackup => "🔒 Sent before this session; no key backup to restore it from",
+        Undecryptable::Waiting => t!("message-undecryptable-waiting"),
+        Undecryptable::BeforeJoined => t!("message-undecryptable-before-joined"),
+        Undecryptable::UnverifiedSender => t!("message-undecryptable-unverified-sender"),
+        Undecryptable::SenderChangedIdentity => t!("message-undecryptable-identity-changed"),
+        Undecryptable::ThisSessionUnverified => t!("message-undecryptable-session-unverified"),
+        Undecryptable::NoBackup => t!("message-undecryptable-no-backup"),
     }
 }
 

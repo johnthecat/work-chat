@@ -105,12 +105,9 @@ pub struct Shield {
     /// Red: a real problem (not encrypted, sender mismatch, identity
     /// changed). Grey: only unconfirmed.
     pub red: bool,
-    pub reason: &'static str,
-    /// What it means, in a sentence or two, for a tooltip.
-    pub detail: &'static str,
 }
 
-/// What a [`Shield`] is about.
+/// What a [`Shield`] is about; the app words it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShieldCode {
     SentInClear,
@@ -133,47 +130,22 @@ fn shield(event: &EventTimelineItem) -> Option<Shield> {
         State::Grey { code } => (false, code),
         State::None => return None,
     };
-    let (code, reason, detail) = match code {
-        Code::SentInClear => {
-            (ShieldCode::SentInClear, "Not encrypted", "This message was sent unencrypted in an encrypted chat.")
-        }
-        Code::MismatchedSender => (
-            ShieldCode::MismatchedSender,
-            "Sender not confirmed",
-            "The session that sent this message doesn\u{2019}t belong to the person shown as its sender.",
-        ),
-        Code::VerificationViolation => (
-            ShieldCode::VerificationViolation,
-            "Sender\u{2019}s identity changed",
-            "The sender was verified before, but their identity has changed since. Verify them again.",
-        ),
-        Code::UnverifiedIdentity => {
-            (ShieldCode::UnverifiedIdentity, "Sender not verified", "You haven\u{2019}t verified the sender.")
-        }
-        Code::UnsignedDevice => (
-            ShieldCode::UnsignedDevice,
-            "Unverified session",
-            "The sender hasn\u{2019}t verified the session they sent this from.",
-        ),
-        Code::UnknownDevice => (
-            ShieldCode::UnknownDevice,
-            "Unknown session",
-            "This message was sent from a session that is unknown or deleted.",
-        ),
-        Code::AuthenticityNotGuaranteed => (
-            ShieldCode::AuthenticityNotGuaranteed,
-            "Authenticity not guaranteed",
-            "This message\u{2019}s key came from the key backup, which can\u{2019}t confirm who sent it. \
-             Usual for messages sent before this session signed in.",
-        ),
+    let code = match code {
+        Code::SentInClear => ShieldCode::SentInClear,
+        Code::MismatchedSender => ShieldCode::MismatchedSender,
+        Code::VerificationViolation => ShieldCode::VerificationViolation,
+        Code::UnverifiedIdentity => ShieldCode::UnverifiedIdentity,
+        Code::UnsignedDevice => ShieldCode::UnsignedDevice,
+        Code::UnknownDevice => ShieldCode::UnknownDevice,
+        Code::AuthenticityNotGuaranteed => ShieldCode::AuthenticityNotGuaranteed,
     };
-    Some(Shield { code, red, reason, detail })
+    Some(Shield { code, red })
 }
 
 impl EventEntry {
     /// Service messages (joins, renames, …) render centred, without a bubble.
     pub fn is_service(&self) -> bool {
-        matches!(self.body, EventBody::Service { .. })
+        matches!(self.body, EventBody::Service(_))
     }
 
     /// The plain text of a text message, for copying and editing.
@@ -197,7 +169,7 @@ pub struct ThreadSummary {
 pub struct ThreadLatest {
     pub sender: OwnedUserId,
     pub sender_name: String,
-    pub text: String,
+    pub text: Summary,
     pub timestamp: u64,
 }
 
@@ -236,12 +208,7 @@ pub enum EventBody {
     /// This message cannot be decrypted, for the reason given.
     Undecryptable(Undecryptable),
     /// A centred service line, e.g. "Alice joined".
-    Service {
-        text: String,
-        /// Someone joined or left: shown on its own, never folded into a
-        /// run of other room changes.
-        join_or_leave: bool,
-    },
+    Service(RoomChange),
     Poll(Poll),
     /// A shared location: what the sender wrote and a `geo:` URI.
     Location {
@@ -252,7 +219,8 @@ pub enum EventBody {
     LiveLocation(LiveLocation),
     /// A call was started in the room.
     Call(Call),
-    Unsupported(String),
+    /// Something the app can't show, summed up.
+    Unsupported(Summary),
 }
 
 /// A call, as the room last told about it.
@@ -355,7 +323,7 @@ pub struct ReplyPreview {
     pub event_id: OwnedEventId,
     /// `None` until the replied-to event has been loaded.
     pub sender_name: Option<String>,
-    pub text: Option<String>,
+    pub text: Option<Summary>,
 }
 
 #[derive(Clone, Debug)]
@@ -863,11 +831,14 @@ fn convert_event(key: String, event: &EventTimelineItem, context: &ConvertContex
         Some(EventSendState::SendingFailed { .. }) => SendState::Failed,
     };
     let reply_to = msglike.and_then(|m| m.in_reply_to.as_ref()).map(|reply| match &reply.event {
-        TimelineDetails::Ready(embedded) => ReplyPreview {
-            event_id: reply.event_id.clone(),
-            sender_name: Some(profile_name(&embedded.sender_profile, &embedded.sender)),
-            text: Some(content_summary(&embedded.content)),
-        },
+        TimelineDetails::Ready(embedded) => {
+            let name = profile_name(&embedded.sender_profile, &embedded.sender);
+            ReplyPreview {
+                event_id: reply.event_id.clone(),
+                text: Some(content_summary(&embedded.content, Person::Named(name.clone()), None)),
+                sender_name: Some(name),
+            }
+        }
         _ => ReplyPreview { event_id: reply.event_id.clone(), sender_name: None, text: None },
     });
     let reactions = event
@@ -885,12 +856,15 @@ fn convert_event(key: String, event: &EventTimelineItem, context: &ConvertContex
         // yet. See `RoomTimeline::fetch_thread_count`.
         replies: summary.num_replies,
         latest: match &summary.latest_event {
-            TimelineDetails::Ready(latest) => Some(ThreadLatest {
-                sender: latest.sender.clone(),
-                sender_name: profile_name(&latest.sender_profile, &latest.sender),
-                text: content_summary(&latest.content),
-                timestamp: latest.timestamp.0.into(),
-            }),
+            TimelineDetails::Ready(latest) => {
+                let sender_name = profile_name(&latest.sender_profile, &latest.sender);
+                Some(ThreadLatest {
+                    sender: latest.sender.clone(),
+                    text: content_summary(&latest.content, Person::Named(sender_name.clone()), None),
+                    sender_name,
+                    timestamp: latest.timestamp.0.into(),
+                })
+            }
             _ => None,
         },
     });
@@ -927,15 +901,8 @@ fn convert_event(key: String, event: &EventTimelineItem, context: &ConvertContex
 }
 
 fn event_body(content: &TimelineItemContent, sender_name: &str, own: &OwnedUserId) -> EventBody {
-    if let Some(text) = service_text(content, sender_name, None) {
-        let join_or_leave = matches!(
-            content,
-            TimelineItemContent::MembershipChange(change) if matches!(
-                change.change(),
-                Some(MembershipChange::Joined | MembershipChange::InvitationAccepted | MembershipChange::Left)
-            )
-        );
-        return EventBody::Service { text, join_or_leave };
+    if let Some(change) = room_change(content, Person::Named(sender_name.to_owned()), None) {
+        return EventBody::Service(change);
     }
     match content {
         TimelineItemContent::RtcNotification { call_intent, declined_by, active_call_info } => {
@@ -962,7 +929,7 @@ fn event_body(content: &TimelineItemContent, sender_name: &str, own: &OwnedUserI
         _ => {}
     }
     let Some(msglike) = content.as_msglike() else {
-        return EventBody::Unsupported(content_summary(content));
+        return EventBody::Unsupported(content_summary(content, Person::Named(sender_name.to_owned()), None));
     };
     match &msglike.kind {
         MsgLikeKind::Message(message) => match message.msgtype() {
@@ -1063,7 +1030,7 @@ fn event_body(content: &TimelineItemContent, sender_name: &str, own: &OwnedUserI
         }
         MsgLikeKind::Redacted => EventBody::Redacted,
         MsgLikeKind::UnableToDecrypt(message) => EventBody::Undecryptable(undecryptable(message)),
-        _ => EventBody::Unsupported(content_summary(content)),
+        _ => EventBody::Unsupported(content_summary(content, Person::Named(sender_name.to_owned()), None)),
     }
 }
 
@@ -1071,10 +1038,7 @@ fn live_location(state: &matrix_sdk_ui::timeline::LiveLocationState, sender_name
     let latest = state.latest_location();
     if !state.is_live() && latest.is_none() {
         // The event that ends a share gets its own item.
-        return EventBody::Service {
-            text: format!("{sender_name} stopped sharing their live location"),
-            join_or_leave: false,
-        };
+        return EventBody::Service(RoomChange::StoppedSharingLocation(Person::Named(sender_name.to_owned())));
     }
     let started: u64 = state.ts().get().into();
     EventBody::LiveLocation(LiveLocation {
@@ -1099,10 +1063,9 @@ fn uint(value: matrix_sdk::ruma::UInt) -> u32 {
     u32::try_from(u64::from(value)).unwrap_or(u32::MAX)
 }
 
-/// One line describing an event, for chat-list previews and reply quotes.
 /// A message's text for previews (chat list, notifications, pins). Other
 /// apps keep a spoiler's text in the plain body; it is taken from the
-/// formatted body instead, with each spoiler as "[Spoiler]".
+/// formatted body instead, with each spoiler as [`SPOILER`].
 pub(crate) fn preview_body(msgtype: &MessageType) -> String {
     let formatted = match msgtype {
         MessageType::Text(text) => text.formatted.as_ref(),
@@ -1116,7 +1079,7 @@ pub(crate) fn preview_body(msgtype: &MessageType) -> String {
     }
 }
 
-/// The text of HTML, spoilers replaced by "[Spoiler]" and line breaks kept.
+/// The text of HTML, spoilers replaced by [`SPOILER`] and line breaks kept.
 fn html_without_spoilers(html: &str) -> String {
     let mut out = String::new();
     // How deep inside spans we are, and the depth a spoiler began at.
@@ -1139,7 +1102,7 @@ fn html_without_spoilers(html: &str) -> String {
                 depth += 1;
                 if hidden_at.is_none() && tag.contains("data-mx-spoiler") {
                     hidden_at = Some(depth);
-                    out.push_str("[Spoiler]");
+                    out.push(SPOILER);
                 }
             }
             ("span", true) => {
@@ -1168,95 +1131,262 @@ fn html_without_spoilers(html: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// What a message is: its text (spoilers hidden), or what kind of file it
-/// is. The one wording of the chat list, notifications and pins.
-pub(crate) fn message_summary(msgtype: &MessageType) -> String {
+/// What a message is: its text (each spoiler as [`SPOILER`]), or what kind
+/// of file it is. The one summary of the chat list, notifications and pins.
+pub(crate) fn message_summary(msgtype: &MessageType) -> Summary {
     match msgtype {
-        MessageType::Image(_) => "🖼 Photo".to_owned(),
-        MessageType::Video(_) => "🎬 Video".to_owned(),
-        MessageType::Audio(audio) if audio.voice.is_some() => "🎤 Voice message".to_owned(),
-        MessageType::Audio(_) => "🎵 Audio".to_owned(),
-        MessageType::File(file) => format!("📎 {}", file.filename()),
-        MessageType::Location(_) => "📍 Location".to_owned(),
-        MessageType::Emote(_) => format!("* {}", preview_body(msgtype)),
-        other => preview_body(other),
+        MessageType::Image(_) => Summary::Photo,
+        MessageType::Video(_) => Summary::Video,
+        MessageType::Audio(audio) if audio.voice.is_some() => Summary::Voice,
+        MessageType::Audio(_) => Summary::Audio,
+        MessageType::File(file) => Summary::File(file.filename().to_owned()),
+        MessageType::Location(_) => Summary::Location,
+        MessageType::Emote(_) => Summary::Emote(preview_body(msgtype)),
+        other => Summary::Text(preview_body(other)),
     }
 }
 
-/// What an event straight from the server is, worded as
-/// [`content_summary`] words a timeline item; `None` for events that are
+/// What an event straight from the server is, summed up as
+/// [`content_summary`] sums up a timeline item; `None` for events that are
 /// no message, such as reactions.
-pub(crate) fn event_summary(event: &matrix_sdk::ruma::events::AnySyncMessageLikeEvent) -> Option<String> {
+pub(crate) fn event_summary(event: &matrix_sdk::ruma::events::AnySyncMessageLikeEvent) -> Option<Summary> {
     use matrix_sdk::ruma::events::AnySyncMessageLikeEvent as Event;
     if event.original_content().is_none() {
-        return Some("Message deleted".to_owned());
+        return Some(Summary::Deleted);
     }
     Some(match event {
         Event::RoomMessage(message) => message_summary(&message.as_original()?.content.msgtype),
-        Event::Sticker(_) => "Sticker".to_owned(),
-        Event::UnstablePollStart(_) | Event::PollStart(_) => "📊 Poll".to_owned(),
-        Event::RoomEncrypted(_) => "🔒 Encrypted message".to_owned(),
+        Event::Sticker(_) => Summary::Sticker,
+        Event::UnstablePollStart(_) | Event::PollStart(_) => Summary::Poll,
+        Event::RoomEncrypted(_) => Summary::Encrypted,
         _ => return None,
     })
 }
 
-/// The first line of [`message_summary`], for one-line previews.
-pub(crate) fn message_line(msgtype: &MessageType) -> String {
-    message_summary(msgtype).lines().next().unwrap_or_default().to_owned()
-}
-
-pub(crate) fn content_summary(content: &TimelineItemContent) -> String {
-    if let Some(text) = service_text(content, "", None) {
-        return text.trim().to_owned();
+/// A timeline item in a line. `sender` did it; `own`, when given, is the
+/// user, who is then [`Person::You`] in room changes.
+pub(crate) fn content_summary(content: &TimelineItemContent, sender: Person, own: Option<&UserId>) -> Summary {
+    if let Some(change) = room_change(content, sender, own) {
+        return Summary::Change(change);
     }
     if matches!(content, TimelineItemContent::RtcNotification { .. } | TimelineItemContent::CallInvite) {
-        return "📞 Call".to_owned();
+        return Summary::Call;
     }
-    let Some(msglike) = content.as_msglike() else { return "Unsupported event".to_owned() };
+    let Some(msglike) = content.as_msglike() else { return Summary::UnsupportedEvent };
     match &msglike.kind {
-        MsgLikeKind::Message(message) => message_line(message.msgtype()),
-        MsgLikeKind::Sticker(_) => "Sticker".to_owned(),
-        MsgLikeKind::Poll(_) => "📊 Poll".to_owned(),
-        MsgLikeKind::LiveLocation(state) if state.is_live() => "📍 Live location".to_owned(),
-        MsgLikeKind::LiveLocation(_) => "📍 Live location ended".to_owned(),
-        MsgLikeKind::Redacted => "Message deleted".to_owned(),
-        MsgLikeKind::UnableToDecrypt(_) => "🔒 Encrypted message".to_owned(),
-        _ => "Unsupported message".to_owned(),
+        MsgLikeKind::Message(message) => message_summary(message.msgtype()).first_line(),
+        MsgLikeKind::Sticker(_) => Summary::Sticker,
+        MsgLikeKind::Poll(_) => Summary::Poll,
+        MsgLikeKind::LiveLocation(state) => Summary::LiveLocation { live: state.is_live() },
+        MsgLikeKind::Redacted => Summary::Deleted,
+        MsgLikeKind::UnableToDecrypt(_) => Summary::Encrypted,
+        _ => Summary::UnsupportedMessage,
     }
 }
 
-/// A room event (a join, a rename, a new photo) as a sentence, for the
-/// chat list: "You" for the user, whoever did it.
-pub(crate) fn notice_summary(content: &TimelineItemContent, sender: &str, own: &UserId) -> Option<String> {
-    service_text(content, sender, Some(own)).map(|text| text.trim().to_owned())
+/// Stands for each hidden spoiler in a [`Summary`]'s text, for whoever
+/// words it to put its own word there.
+pub const SPOILER: char = '\u{e000}';
+
+/// What a message or event is, in a line: for the chat list, replies,
+/// threads, pins and notifications. The app words it in the user's
+/// language, the MCP server in English for AI agents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Summary {
+    /// A message's text, each spoiler as [`SPOILER`].
+    Text(String),
+    /// An action ("/me waves"): the text after the sender's name.
+    Emote(String),
+    Photo,
+    Video,
+    Voice,
+    Audio,
+    /// A file, by name.
+    File(String),
+    Location,
+    LiveLocation {
+        live: bool,
+    },
+    Sticker,
+    Poll,
+    Call,
+    Encrypted,
+    Deleted,
+    /// The user is invited to the room.
+    Invitation,
+    Change(RoomChange),
+    UnsupportedMessage,
+    UnsupportedEvent,
+    /// A message that couldn't be loaded.
+    Unavailable,
+    /// A message with nothing more to say about it.
+    Message,
 }
 
-/// `own`, when given, is named "You" (and the caller passes "You" as the
-/// sender of the user's own events).
-fn service_text(content: &TimelineItemContent, sender: &str, own: Option<&UserId>) -> Option<String> {
-    let text = match content {
+impl Summary {
+    /// Its words changed by `change`: the text, the action or the file name.
+    pub fn map_text(self, change: impl FnOnce(&str) -> String) -> Self {
+        match self {
+            Self::Text(text) => Self::Text(change(&text)),
+            Self::Emote(text) => Self::Emote(change(&text)),
+            Self::File(name) => Self::File(change(&name)),
+            other => other,
+        }
+    }
+
+    /// Only the first line of its words.
+    pub fn first_line(self) -> Self {
+        self.map_text(|text| text.lines().next().unwrap_or_default().to_owned())
+    }
+}
+
+/// Someone in a [`RoomChange`]: the user, or someone else by name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Person {
+    You,
+    Named(String),
+}
+
+impl Person {
+    fn new(name: String, user_id: &UserId, own: Option<&UserId>) -> Self {
+        if own == Some(user_id) { Self::You } else { Self::Named(name) }
+    }
+}
+
+/// A room event (a join, a rename, a new photo): who did what. The app
+/// words it as a sentence, the MCP server in English for AI agents.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomChange {
+    Joined(Person),
+    Left(Person),
+    Invited {
+        by: Person,
+        whom: Person,
+    },
+    Removed {
+        by: Person,
+        whom: Person,
+    },
+    Banned {
+        by: Person,
+        whom: Person,
+    },
+    Unbanned {
+        by: Person,
+        whom: Person,
+    },
+    DeclinedInvitation(Person),
+    /// `by` took back `whom`'s invitation.
+    WithdrewInvitation {
+        by: Person,
+        whom: Person,
+    },
+    AskedToJoin(Person),
+    LetIn {
+        by: Person,
+        whom: Person,
+    },
+    NoLongerAsks(Person),
+    /// `by` turned down `whom`'s request to join.
+    DeclinedRequest {
+        by: Person,
+        whom: Person,
+    },
+    /// `who` (by their old name) took a new display name.
+    NewName {
+        who: Person,
+        name: String,
+    },
+    RemovedName(Person),
+    RemovedPhoto(Person),
+    ChangedPhoto(Person),
+    /// Their live location is no longer shared.
+    StoppedSharingLocation(Person),
+    /// The room turned on end-to-end encryption.
+    Encrypted,
+    /// `by` changed one of the room's settings.
+    Room {
+        by: Person,
+        edit: RoomEdit,
+    },
+}
+
+/// What a [`RoomChange::Room`] changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomEdit {
+    Created,
+    RemovedName,
+    Renamed(String),
+    ChangedName,
+    RemovedTopic,
+    ChangedTopic,
+    RemovedPhoto,
+    ChangedPhoto,
+    Pinned,
+    Unpinned,
+    ChangedPins,
+    ChangedPermissions,
+    MadePublic,
+    MadeInviteOnly,
+    LetAsk,
+    LetSpaceMembers,
+    LetSpaceMembersAndAsk,
+    ChangedJoinRule,
+    HistoryToMembers,
+    HistorySinceInvited,
+    HistorySinceJoined,
+    HistoryToAnyone,
+    ChangedHistory,
+    LetGuests,
+    StoppedGuests,
+    ChangedGuests,
+    SetAddress(String),
+    RemovedAddress,
+    ChangedAddress,
+    ChangedServers,
+    Upgraded,
+    /// Invited someone by email or the like, by the name given.
+    InvitedByName(String),
+    ChangedInvitation,
+    RemovedRoomFromSpace,
+    AddedRoomToSpace,
+    RemovedFromSpace,
+    AddedToSpace,
+    ChangedBanList,
+    /// Some other setting.
+    ChangedSettings,
+}
+
+impl RoomChange {
+    /// Someone joined or left: shown on its own, never folded into a run
+    /// of other room changes.
+    pub fn is_join_or_leave(&self) -> bool {
+        matches!(self, Self::Joined(_) | Self::Left(_))
+    }
+}
+
+/// A room event as a [`RoomChange`], or `None` for any other content.
+/// `sender` did it; `own`, when given, is the user, who is then
+/// [`Person::You`].
+fn room_change(content: &TimelineItemContent, sender: Person, own: Option<&UserId>) -> Option<RoomChange> {
+    let change = match content {
         TimelineItemContent::MembershipChange(change) => {
             let name = change.display_name().unwrap_or_else(|| short_id(change.user_id()));
-            // As the subject, as the object, and whose.
-            let (target, them, their) = match own == Some(change.user_id()) {
-                true => ("You".to_owned(), "you".to_owned(), "your".to_owned()),
-                false => (name.clone(), name.clone(), format!("{name}'s")),
-            };
+            let whom = Person::new(name, change.user_id(), own);
+            let by = sender;
             match change.change()? {
-                MembershipChange::Joined | MembershipChange::InvitationAccepted => format!("{target} joined"),
-                MembershipChange::Left => format!("{target} left"),
-                MembershipChange::Invited => format!("{sender} invited {them}"),
-                MembershipChange::Kicked => format!("{sender} removed {them}"),
-                MembershipChange::Banned | MembershipChange::KickedAndBanned => {
-                    format!("{sender} banned {them}")
-                }
-                MembershipChange::Unbanned => format!("{sender} unbanned {them}"),
-                MembershipChange::InvitationRejected => format!("{target} declined the invitation"),
-                MembershipChange::InvitationRevoked => format!("{sender} withdrew {their} invitation"),
-                MembershipChange::Knocked => format!("{target} asked to join"),
-                MembershipChange::KnockAccepted => format!("{sender} let {them} in"),
-                MembershipChange::KnockRetracted => format!("{target} no longer asks to join"),
-                MembershipChange::KnockDenied => format!("{sender} declined {their} request to join"),
+                MembershipChange::Joined | MembershipChange::InvitationAccepted => RoomChange::Joined(whom),
+                MembershipChange::Left => RoomChange::Left(whom),
+                MembershipChange::Invited => RoomChange::Invited { by, whom },
+                MembershipChange::Kicked => RoomChange::Removed { by, whom },
+                MembershipChange::Banned | MembershipChange::KickedAndBanned => RoomChange::Banned { by, whom },
+                MembershipChange::Unbanned => RoomChange::Unbanned { by, whom },
+                MembershipChange::InvitationRejected => RoomChange::DeclinedInvitation(whom),
+                MembershipChange::InvitationRevoked => RoomChange::WithdrewInvitation { by, whom },
+                MembershipChange::Knocked => RoomChange::AskedToJoin(whom),
+                MembershipChange::KnockAccepted => RoomChange::LetIn { by, whom },
+                MembershipChange::KnockRetracted => RoomChange::NoLongerAsks(whom),
+                MembershipChange::KnockDenied => RoomChange::DeclinedRequest { by, whom },
                 // Left out of the timeline (`shown_in_timeline`).
                 MembershipChange::None | MembershipChange::Error | MembershipChange::NotImplemented => {
                     return None;
@@ -1264,107 +1394,97 @@ fn service_text(content: &TimelineItemContent, sender: &str, own: Option<&UserId
             }
         }
         TimelineItemContent::ProfileChange(change) => {
-            let is_own = own == Some(change.user_id());
-            let (who, their) = match is_own {
-                true => ("You".to_owned(), "your"),
-                false => (short_id(change.user_id()), "their"),
-            };
+            let who = Person::new(short_id(change.user_id()), change.user_id(), own);
             if let Some(names) = change.displayname_change() {
-                match &names.new {
-                    Some(new) if is_own => format!("You are now known as {new}"),
-                    Some(new) => format!("{} is now known as {new}", names.old.clone().unwrap_or(who)),
-                    None => format!("{who} removed {their} display name"),
+                match (&names.new, who) {
+                    (Some(new), Person::Named(id)) => {
+                        RoomChange::NewName { who: Person::Named(names.old.clone().unwrap_or(id)), name: new.clone() }
+                    }
+                    (Some(new), who) => RoomChange::NewName { who, name: new.clone() },
+                    (None, who) => RoomChange::RemovedName(who),
                 }
             } else if change.avatar_url_change().is_some_and(|avatar| avatar.new.is_none()) {
-                format!("{who} removed {their} photo")
+                RoomChange::RemovedPhoto(who)
             } else {
-                format!("{who} changed {their} photo")
+                RoomChange::ChangedPhoto(who)
             }
         }
-        TimelineItemContent::OtherState(state) => state_text(state.content(), sender),
+        TimelineItemContent::OtherState(state)
+            if matches!(state.content(), AnyOtherStateEventContentChange::RoomEncryption(_)) =>
+        {
+            RoomChange::Encrypted
+        }
+        TimelineItemContent::OtherState(state) => RoomChange::Room { by: sender, edit: room_edit(state.content()) },
         _ => return None,
     };
-    Some(text)
+    Some(change)
 }
 
-/// What a change to the room's state did, in words.
-fn state_text(content: &AnyOtherStateEventContentChange, sender: &str) -> String {
+/// What a change to the room's state did.
+fn room_edit(content: &AnyOtherStateEventContentChange) -> RoomEdit {
     use AnyOtherStateEventContentChange as State;
     use StateEventContentChange::Original;
-    let did = match content {
-        State::RoomCreate(_) => "created the room".to_owned(),
-        State::RoomName(Original { content, .. }) if content.name.trim().is_empty() => {
-            "removed the room name".to_owned()
-        }
-        State::RoomName(Original { content, .. }) => format!("renamed the room to “{}”", content.name.trim()),
-        State::RoomName(_) => "changed the room name".to_owned(),
-        State::RoomTopic(Original { content, .. }) if content.topic.trim().is_empty() => "removed the topic".to_owned(),
-        State::RoomTopic(_) => "changed the topic".to_owned(),
-        State::RoomAvatar(Original { content, .. }) if content.url.is_none() => "removed the room photo".to_owned(),
-        State::RoomAvatar(_) => "changed the room photo".to_owned(),
-        State::RoomEncryption(_) => return "Messages are end-to-end encrypted".to_owned(),
+    match content {
+        State::RoomCreate(_) => RoomEdit::Created,
+        State::RoomName(Original { content, .. }) if content.name.trim().is_empty() => RoomEdit::RemovedName,
+        State::RoomName(Original { content, .. }) => RoomEdit::Renamed(content.name.trim().to_owned()),
+        State::RoomName(_) => RoomEdit::ChangedName,
+        State::RoomTopic(Original { content, .. }) if content.topic.trim().is_empty() => RoomEdit::RemovedTopic,
+        State::RoomTopic(_) => RoomEdit::ChangedTopic,
+        State::RoomAvatar(Original { content, .. }) if content.url.is_none() => RoomEdit::RemovedPhoto,
+        State::RoomAvatar(_) => RoomEdit::ChangedPhoto,
         State::RoomPinnedEvents(Original { content, prev_content }) => {
             let before = prev_content.as_ref().and_then(|prev| prev.pinned.as_ref()).map_or(0, Vec::len);
             match content.pinned.len().cmp(&before) {
-                std::cmp::Ordering::Greater => "pinned a message",
-                std::cmp::Ordering::Less => "unpinned a message",
-                std::cmp::Ordering::Equal => "changed the pinned messages",
+                std::cmp::Ordering::Greater => RoomEdit::Pinned,
+                std::cmp::Ordering::Less => RoomEdit::Unpinned,
+                std::cmp::Ordering::Equal => RoomEdit::ChangedPins,
             }
-            .to_owned()
         }
-        State::RoomPinnedEvents(_) => "changed the pinned messages".to_owned(),
-        State::RoomPowerLevels(_) => "changed permissions".to_owned(),
+        State::RoomPinnedEvents(_) => RoomEdit::ChangedPins,
+        State::RoomPowerLevels(_) => RoomEdit::ChangedPermissions,
         State::RoomJoinRules(Original { content, .. }) => match content.join_rule {
-            JoinRule::Public => "made the room public",
-            JoinRule::Invite => "made the room invite-only",
-            JoinRule::Knock => "let people ask to join",
-            JoinRule::Restricted(_) => "let members of the space join",
-            JoinRule::KnockRestricted(_) => "let members of the space join and others ask to",
-            _ => "changed who can join",
-        }
-        .to_owned(),
-        State::RoomJoinRules(_) => "changed who can join".to_owned(),
-        State::RoomHistoryVisibility(Original { content, .. }) => match content.history_visibility {
-            HistoryVisibility::Shared => "made the history visible to all members",
-            HistoryVisibility::Invited => "made new messages visible to members from when they were invited",
-            HistoryVisibility::Joined => "made new messages visible to members from when they joined",
-            HistoryVisibility::WorldReadable => "made the history visible to anyone",
-            _ => "changed who can see the history",
-        }
-        .to_owned(),
-        State::RoomHistoryVisibility(_) => "changed who can see the history".to_owned(),
-        State::RoomGuestAccess(Original { content, .. }) => match content.guest_access {
-            matrix_sdk::ruma::events::room::guest_access::GuestAccess::CanJoin => "let guests join",
-            _ => "stopped guests from joining",
-        }
-        .to_owned(),
-        State::RoomGuestAccess(_) => "changed guest access".to_owned(),
-        State::RoomCanonicalAlias(Original { content, .. }) => match &content.alias {
-            Some(alias) => format!("set the room address to {alias}"),
-            None => "removed the room address".to_owned(),
+            JoinRule::Public => RoomEdit::MadePublic,
+            JoinRule::Invite => RoomEdit::MadeInviteOnly,
+            JoinRule::Knock => RoomEdit::LetAsk,
+            JoinRule::Restricted(_) => RoomEdit::LetSpaceMembers,
+            JoinRule::KnockRestricted(_) => RoomEdit::LetSpaceMembersAndAsk,
+            _ => RoomEdit::ChangedJoinRule,
         },
-        State::RoomCanonicalAlias(_) => "changed the room address".to_owned(),
-        State::RoomServerAcl(_) => "changed which servers may take part".to_owned(),
-        State::RoomTombstone(_) => "upgraded the room".to_owned(),
+        State::RoomJoinRules(_) => RoomEdit::ChangedJoinRule,
+        State::RoomHistoryVisibility(Original { content, .. }) => match content.history_visibility {
+            HistoryVisibility::Shared => RoomEdit::HistoryToMembers,
+            HistoryVisibility::Invited => RoomEdit::HistorySinceInvited,
+            HistoryVisibility::Joined => RoomEdit::HistorySinceJoined,
+            HistoryVisibility::WorldReadable => RoomEdit::HistoryToAnyone,
+            _ => RoomEdit::ChangedHistory,
+        },
+        State::RoomHistoryVisibility(_) => RoomEdit::ChangedHistory,
+        State::RoomGuestAccess(Original { content, .. }) => match content.guest_access {
+            matrix_sdk::ruma::events::room::guest_access::GuestAccess::CanJoin => RoomEdit::LetGuests,
+            _ => RoomEdit::StoppedGuests,
+        },
+        State::RoomGuestAccess(_) => RoomEdit::ChangedGuests,
+        State::RoomCanonicalAlias(Original { content, .. }) => match &content.alias {
+            Some(alias) => RoomEdit::SetAddress(alias.to_string()),
+            None => RoomEdit::RemovedAddress,
+        },
+        State::RoomCanonicalAlias(_) => RoomEdit::ChangedAddress,
+        State::RoomServerAcl(_) => RoomEdit::ChangedServers,
+        State::RoomTombstone(_) => RoomEdit::Upgraded,
         State::RoomThirdPartyInvite(Original { content, .. }) if !content.display_name.trim().is_empty() => {
-            format!("invited {}", content.display_name.trim())
+            RoomEdit::InvitedByName(content.display_name.trim().to_owned())
         }
-        State::RoomThirdPartyInvite(_) => "changed an invitation".to_owned(),
-        State::SpaceChild(Original { content, .. }) if content.via.is_empty() => {
-            "removed a room from the space".to_owned()
-        }
-        State::SpaceChild(_) => "added a room to the space".to_owned(),
-        State::SpaceParent(Original { content, .. }) if content.via.is_empty() => {
-            "removed the room from a space".to_owned()
-        }
-        State::SpaceParent(_) => "added the room to a space".to_owned(),
-        State::PolicyRuleUser(_) | State::PolicyRuleRoom(_) | State::PolicyRuleServer(_) => {
-            "changed a ban list rule".to_owned()
-        }
-        // Not shown (`shown_in_timeline`); never the raw type if one slips by.
-        _ => "changed the room settings".to_owned(),
-    };
-    format!("{sender} {did}")
+        State::RoomThirdPartyInvite(_) => RoomEdit::ChangedInvitation,
+        State::SpaceChild(Original { content, .. }) if content.via.is_empty() => RoomEdit::RemovedRoomFromSpace,
+        State::SpaceChild(_) => RoomEdit::AddedRoomToSpace,
+        State::SpaceParent(Original { content, .. }) if content.via.is_empty() => RoomEdit::RemovedFromSpace,
+        State::SpaceParent(_) => RoomEdit::AddedToSpace,
+        State::PolicyRuleUser(_) | State::PolicyRuleRoom(_) | State::PolicyRuleServer(_) => RoomEdit::ChangedBanList,
+        // Not shown (`shown_in_timeline`), or turning on encryption, which
+        // `room_change` takes first; never the raw type if one slips by.
+        _ => RoomEdit::ChangedSettings,
+    }
 }
 
 fn short_id(user_id: &UserId) -> String {
@@ -1493,18 +1613,14 @@ mod tests {
         {
             StateEventContentChange::Original { content, prev_content: None }
         }
-        assert_eq!(
-            state_text(&State::RoomName(original(RoomNameEventContent::new("Ops".into()))), "Anna"),
-            "Anna renamed the room to “Ops”"
-        );
-        assert_eq!(
-            state_text(&State::RoomJoinRules(original(RoomJoinRulesEventContent::new(JoinRule::Invite))), "Anna"),
-            "Anna made the room invite-only"
-        );
+        let renamed = State::RoomName(original(RoomNameEventContent::new(" Ops ".into())));
+        assert_eq!(room_edit(&renamed), RoomEdit::Renamed("Ops".into()));
+        let invite_only = State::RoomJoinRules(original(RoomJoinRulesEventContent::new(JoinRule::Invite)));
+        assert_eq!(room_edit(&invite_only), RoomEdit::MadeInviteOnly);
         let pinned = RoomPinnedEventsEventContent::new(vec![matrix_sdk::ruma::owned_event_id!("$a")]);
-        assert_eq!(state_text(&State::RoomPinnedEvents(original(pinned)), "Anna"), "Anna pinned a message");
+        assert_eq!(room_edit(&State::RoomPinnedEvents(original(pinned))), RoomEdit::Pinned);
         let custom: AnyOtherStateEventContentChange = State::_Custom { event_type: "org.example.x".into() };
-        assert_eq!(state_text(&custom, "Anna"), "Anna changed the room settings", "never the raw type");
+        assert_eq!(room_edit(&custom), RoomEdit::ChangedSettings, "never the raw type");
     }
 
     #[test]
@@ -1523,7 +1639,7 @@ mod tests {
             "plot: the butler did it",
             "<p>plot: <span data-mx-spoiler=\"film\">the <b>butler</b> did it</span> &amp; more</p>",
         );
-        assert_eq!(preview_body(&content.msgtype), "plot: [Spoiler] & more");
+        assert_eq!(preview_body(&content.msgtype), format!("plot: {SPOILER} & more"));
         let plain = RoomMessageEventContentWithoutRelation::text_html("hi", "<b>hi</b>");
         assert_eq!(preview_body(&plain.msgtype), "hi");
     }
@@ -1535,15 +1651,15 @@ mod tests {
             "msgtype": "m.audio", "body": "Voice message", "url": "mxc://a.b/c",
             "org.matrix.msc3245.voice": {},
         }));
-        assert_eq!(message_summary(&voice), "🎤 Voice message");
+        assert_eq!(message_summary(&voice), Summary::Voice);
         let song = message(serde_json::json!({ "msgtype": "m.audio", "body": "song.mp3", "url": "mxc://a.b/d" }));
-        assert_eq!(message_summary(&song), "🎵 Audio");
+        assert_eq!(message_summary(&song), Summary::Audio);
         // An emote's spoiler stays hidden too.
         let emote = message(serde_json::json!({
             "msgtype": "m.emote", "body": "hides the ending", "format": "org.matrix.custom.html",
             "formatted_body": "hides <span data-mx-spoiler>the ending</span>",
         }));
-        assert_eq!(message_summary(&emote), "* hides [Spoiler]");
+        assert_eq!(message_summary(&emote), Summary::Emote(format!("hides {SPOILER}")));
     }
 
     #[test]
@@ -1557,13 +1673,13 @@ mod tests {
         let voice = serde_json::json!({
             "msgtype": "m.audio", "body": "Voice message", "url": "mxc://a.b/c", "org.matrix.msc3245.voice": {},
         });
-        assert_eq!(summary("m.room.message", voice).as_deref(), Some("🎤 Voice message"));
+        assert_eq!(summary("m.room.message", voice), Some(Summary::Voice));
         let sticker = serde_json::json!({ "body": "cat", "url": "mxc://a.b/c", "info": {} });
-        assert_eq!(summary("m.sticker", sticker).as_deref(), Some("Sticker"));
+        assert_eq!(summary("m.sticker", sticker), Some(Summary::Sticker));
         let encrypted = serde_json::json!({
             "algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "x", "session_id": "s", "device_id": "D", "sender_key": "k",
         });
-        assert_eq!(summary("m.room.encrypted", encrypted).as_deref(), Some("🔒 Encrypted message"));
+        assert_eq!(summary("m.room.encrypted", encrypted), Some(Summary::Encrypted));
         let deleted = serde_json::json!({
             "type": "m.room.message", "event_id": "$1", "sender": "@a:b.c", "origin_server_ts": 1, "content": {},
             "unsigned": { "redacted_because": {
@@ -1571,7 +1687,7 @@ mod tests {
                 "redacts": "$1", "content": {},
             } },
         });
-        assert_eq!(event_summary(&serde_json::from_value(deleted).unwrap()).as_deref(), Some("Message deleted"));
+        assert_eq!(event_summary(&serde_json::from_value(deleted).unwrap()), Some(Summary::Deleted));
         let reaction =
             serde_json::json!({ "m.relates_to": { "rel_type": "m.annotation", "event_id": "$0", "key": "👍" } });
         assert_eq!(summary("m.reaction", reaction), None);

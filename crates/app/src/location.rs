@@ -21,14 +21,16 @@ impl Fix {
     }
 }
 
-/// Where the user turns location access back on.
-pub const TURN_ON: &str = if cfg!(target_os = "macos") {
-    "Turn it on in System Settings \u{2192} Privacy & Security \u{2192} Location Services."
-} else if cfg!(windows) {
-    "Turn it on in Settings \u{2192} Privacy & security \u{2192} Location."
-} else {
-    "Turn on location services in the system\u{2019}s privacy settings. It needs GeoClue."
-};
+/// Where the user turns location access back on, in the user's language.
+pub fn turn_on() -> String {
+    if cfg!(target_os = "macos") {
+        t!("location-turn-on-macos")
+    } else if cfg!(windows) {
+        t!("location-turn-on-windows")
+    } else {
+        t!("location-turn-on-linux")
+    }
+}
 
 /// Whether the app may read the location.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

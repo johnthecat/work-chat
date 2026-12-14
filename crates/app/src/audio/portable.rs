@@ -29,19 +29,20 @@ const MAX_PACKET_SAMPLES: usize = 5760;
 
 pub fn encode_opus(samples: &[f32], rate: f64) -> Result<(Vec<Vec<u8>>, u16)> {
     if samples.is_empty() {
-        bail!("nothing was recorded");
+        bail!(t!("audio-nothing-recorded"));
     }
     let mut encoder =
-        Encoder::new(OPUS_RATE, Channels::Mono, Application::Voip).context("Opus encoding is not available")?;
-    encoder.set_bitrate(Bitrate::Bits(BITRATE)).context("setting the bitrate")?;
-    let pre_skip = u16::try_from(encoder.get_lookahead().context("reading the encoder delay")?).unwrap_or(0);
+        Encoder::new(OPUS_RATE, Channels::Mono, Application::Voip).with_context(|| t!("audio-encoding-unavailable"))?;
+    encoder.set_bitrate(Bitrate::Bits(BITRATE)).with_context(|| t!("audio-setting-bitrate"))?;
+    let pre_skip =
+        u16::try_from(encoder.get_lookahead().with_context(|| t!("audio-reading-encoder-delay"))?).unwrap_or(0);
     let mut pcm = resample(samples, rate, f64::from(OPUS_RATE));
     // Whole frames; the last one padded with silence.
     pcm.resize(pcm.len().div_ceil(FRAME) * FRAME, 0.0);
     let mut out = [0u8; 4000];
     let mut packets = Vec::with_capacity(pcm.len() / FRAME);
     for frame in pcm.as_chunks::<FRAME>().0 {
-        let len = encoder.encode_float(frame, &mut out).context("encoding the recording")?;
+        let len = encoder.encode_float(frame, &mut out).with_context(|| t!("audio-encoding"))?;
         packets.push(out[..len].to_vec());
     }
     pcm.fill(0.0);
@@ -51,15 +52,15 @@ pub fn encode_opus(samples: &[f32], rate: f64) -> Result<(Vec<Vec<u8>>, u16)> {
 /// Decode someone's voice message. Mono whatever the stream holds: libopus
 /// mixes stereo down.
 pub fn decode_opus(ogg: &OggOpus) -> Result<Vec<f32>> {
-    let mut decoder = Decoder::new(OPUS_RATE, Channels::Mono).context("Opus decoding is not available")?;
+    let mut decoder = Decoder::new(OPUS_RATE, Channels::Mono).with_context(|| t!("audio-decoding-unavailable"))?;
     let mut out = vec![0.0f32; MAX_PACKET_SAMPLES];
     let mut samples = Vec::with_capacity(ogg.packets.len() * FRAME);
     for packet in &ogg.packets {
-        let len = decoder.decode_float(packet, &mut out, false).context("this voice message is damaged")?;
+        let len = decoder.decode_float(packet, &mut out, false).with_context(|| t!("audio-damaged"))?;
         samples.extend_from_slice(&out[..len]);
         // Fifteen minutes, with room for the last packet.
         if samples.len() > (super::MAX_SECONDS as usize + 1) * OPUS_RATE as usize {
-            bail!("this voice message is too long");
+            bail!(t!("audio-too-long"));
         }
     }
     Ok(samples)
@@ -120,7 +121,9 @@ fn build_input(
                 |error| tracing::warn!("microphone: {error}"),
                 None,
             )
-            .map_err(|error| anyhow!("the microphone didn\u{2019}t start: {error}. {}", super::TURN_ON))
+            .map_err(|error| {
+                anyhow!(t!("audio-microphone-failed-turn-on", error = error.to_string(), turn_on = super::turn_on()))
+            })
     }
     match format {
         SampleFormat::F32 => build::<f32>(device, config, on_data),
@@ -128,7 +131,7 @@ fn build_input(
         SampleFormat::U16 => build::<u16>(device, config, on_data),
         SampleFormat::I32 => build::<i32>(device, config, on_data),
         SampleFormat::F64 => build::<f64>(device, config, on_data),
-        other => bail!("the microphone\u{2019}s format ({other:?}) isn\u{2019}t supported"),
+        other => bail!(t!("audio-microphone-format-unsupported", format = format!("{other:?}"))),
     }
 }
 
@@ -143,11 +146,11 @@ impl Recorder {
     pub fn start() -> Result<Self> {
         let device = cpal::default_host()
             .default_input_device()
-            .with_context(|| format!("no microphone is available. {}", super::TURN_ON))?;
-        let supported = device.default_input_config().context("the microphone can\u{2019}t be used")?;
+            .with_context(|| t!("audio-no-microphone-turn-on", turn_on = super::turn_on()))?;
+        let supported = device.default_input_config().with_context(|| t!("audio-microphone-unusable"))?;
         let (rate, channels) = (f64::from(supported.sample_rate()), usize::from(supported.channels()));
         if rate <= 0.0 || channels == 0 {
-            bail!("no microphone is available");
+            bail!(t!("audio-no-microphone"));
         }
         let capture = Arc::new(Capture::new(rate));
         let into = capture.clone();
@@ -156,7 +159,9 @@ impl Recorder {
                 data.chunks_exact(channels).map(|frame| frame.iter().sum::<f32>() / channels as f32).collect();
             into.push(&mono);
         })?;
-        stream.play().map_err(|error| anyhow!("the microphone didn\u{2019}t start: {error}. {}", super::TURN_ON))?;
+        stream.play().map_err(|error| {
+            anyhow!(t!("audio-microphone-failed-turn-on", error = error.to_string(), turn_on = super::turn_on()))
+        })?;
         Ok(Self { stream: Some(stream), capture })
     }
 
@@ -253,8 +258,8 @@ impl Player {
             playing: AtomicBool::new(false),
             speed: AtomicU32::new(1f32.to_bits()),
         });
-        let device = cpal::default_host().default_output_device().context("no speakers are available")?;
-        let supported = device.default_output_config().context("the speakers can\u{2019}t be used")?;
+        let device = cpal::default_host().default_output_device().with_context(|| t!("audio-no-speakers"))?;
+        let supported = device.default_output_config().with_context(|| t!("audio-speakers-unusable"))?;
         let config = supported.config();
         let (channels, device_rate) = (usize::from(config.channels), f64::from(config.sample_rate));
         let stream = build_output(&device, config, supported.sample_format(), {
@@ -326,7 +331,7 @@ fn build_output(
                 |error| tracing::warn!("speakers: {error}"),
                 None,
             )
-            .map_err(|error| anyhow!("can\u{2019}t play this: {error}"))
+            .map_err(|error| anyhow!(t!("audio-cannot-play", error = error.to_string())))
     }
     match format {
         SampleFormat::F32 => build::<f32>(device, config, fill),
@@ -334,13 +339,13 @@ fn build_output(
         SampleFormat::U16 => build::<u16>(device, config, fill),
         SampleFormat::I32 => build::<i32>(device, config, fill),
         SampleFormat::F64 => build::<f64>(device, config, fill),
-        other => bail!("the speakers\u{2019} format ({other:?}) isn\u{2019}t supported"),
+        other => bail!(t!("audio-speakers-format-unsupported", format = format!("{other:?}"))),
     }
 }
 
 /// The samples and rate of a mono 16-bit PCM WAV file.
 fn read_wav(bytes: &[u8]) -> Result<(Vec<f32>, u32)> {
-    let damaged = || anyhow!("can\u{2019}t play this: not a WAV file this app wrote");
+    let damaged = || anyhow!(t!("audio-not-app-wav"));
     if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err(damaged());
     }

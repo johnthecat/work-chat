@@ -18,7 +18,7 @@ pub fn back_button(id: &'static str) -> gpui_component::button::Button {
     Button::new(id)
         .ghost()
         .icon(gpui_component::Icon::new(gpui_kit_assets::IconName::ChevronLeft))
-        .on_hover(super::float::tip("Back"))
+        .on_hover(super::float::tip(t!("main-back")))
 }
 
 /// How the chat list shows.

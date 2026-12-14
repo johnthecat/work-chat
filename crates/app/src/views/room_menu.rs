@@ -1,7 +1,7 @@
 //! The right-click menus of the chat list (one room) and the folder rail
 //! (every room in a folder).
 
-use gpui::{SharedString, WeakEntity};
+use gpui::WeakEntity;
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit_assets::IconName as Lucide;
 use work_chat_core::rooms::RoomEntry;
@@ -28,31 +28,31 @@ pub enum RoomAction {
 }
 
 impl RoomAction {
-    /// What the action is called in an error message ("Could not …").
-    pub fn verb(self) -> &'static str {
+    /// The notice when the action failed with `error`.
+    pub fn failed(self, error: String) -> String {
         match self {
-            Self::Info => "open room info",
-            Self::MarkRead => "mark as read",
-            Self::MarkUnread => "mark as unread",
-            Self::Pin => "pin",
-            Self::Unpin => "unpin",
-            Self::Mute => "mute",
-            Self::Unmute => "unmute",
-            Self::MentionsOnly | Self::AllMessages => "change notifications",
-            Self::LowPriority | Self::NormalPriority => "change priority",
-            Self::CopyLink => "copy link",
-            Self::Accept => "accept invitation",
-            Self::Decline => "decline invitation",
-            Self::Leave => "leave",
+            Self::Info => t!("room-menu-info-failed", error = error),
+            Self::MarkRead => t!("room-menu-mark-read-failed", error = error),
+            Self::MarkUnread => t!("room-menu-mark-unread-failed", error = error),
+            Self::Pin => t!("room-menu-pin-failed", error = error),
+            Self::Unpin => t!("room-menu-unpin-failed", error = error),
+            Self::Mute => t!("room-menu-mute-failed", error = error),
+            Self::Unmute => t!("room-menu-unmute-failed", error = error),
+            Self::MentionsOnly | Self::AllMessages => t!("room-menu-notifications-failed", error = error),
+            Self::LowPriority | Self::NormalPriority => t!("room-menu-priority-failed", error = error),
+            Self::CopyLink => t!("room-menu-copy-link-failed", error = error),
+            Self::Accept => t!("room-menu-accept-failed", error = error),
+            Self::Decline => t!("room-menu-decline-failed", error = error),
+            Self::Leave => t!("room-menu-leave-failed", error = error),
         }
     }
 }
 
 pub fn room_menu(menu: PopupMenu, room: &RoomEntry, list: &WeakEntity<ChatList>) -> PopupMenu {
-    let item = |label: &str, icon: Lucide, action: RoomAction| {
+    let item = |label: String, icon: Lucide, action: RoomAction| {
         let list = list.clone();
         let room = room.clone();
-        PopupMenuItem::new(SharedString::from(label.to_owned())).icon(icon).on_click(move |_, window, cx| {
+        PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
             let (list, room) = (list.clone(), room.clone());
             super::float::in_parent(window, cx, move |window, cx| {
                 list.update(cx, |list, cx| list.run(action, room, window, cx)).ok();
@@ -62,45 +62,45 @@ pub fn room_menu(menu: PopupMenu, room: &RoomEntry, list: &WeakEntity<ChatList>)
 
     if room.is_invite {
         return menu
-            .item(item("Accept invitation", Lucide::Check, RoomAction::Accept))
-            .item(item("Decline", Lucide::X, RoomAction::Decline).danger());
+            .item(item(t!("room-menu-accept"), Lucide::Check, RoomAction::Accept))
+            .item(item(t!("common-decline"), Lucide::X, RoomAction::Decline).danger());
     }
     if room.is_knocked {
-        return menu.item(item("Withdraw request", Lucide::X, RoomAction::Leave).danger());
+        return menu.item(item(t!("common-withdraw-request"), Lucide::X, RoomAction::Leave).danger());
     }
 
     let has_unread = room.unread > 0 || room.mentions > 0 || room.is_marked_unread;
-    let info = if room.is_direct { "View profile" } else { "Room info" };
-    let leave = if room.is_direct { "Leave chat" } else { "Leave room" };
+    let info = if room.is_direct { t!("room-menu-view-profile") } else { t!("room-menu-room-info") };
+    let leave = if room.is_direct { t!("room-menu-leave-chat") } else { t!("room-menu-leave-room") };
     menu.item(item(info, Lucide::Info, RoomAction::Info))
         .separator()
         .item(if has_unread {
-            item("Mark as read", Lucide::CheckCheck, RoomAction::MarkRead)
+            item(t!("room-menu-mark-read"), Lucide::CheckCheck, RoomAction::MarkRead)
         } else {
-            item("Mark as unread", Lucide::Mail, RoomAction::MarkUnread)
+            item(t!("room-menu-mark-unread"), Lucide::Mail, RoomAction::MarkUnread)
         })
         .item(if room.is_pinned {
-            item("Unpin", Lucide::PinOff, RoomAction::Unpin)
+            item(t!("common-unpin"), Lucide::PinOff, RoomAction::Unpin)
         } else {
-            item("Pin to top", Lucide::Pin, RoomAction::Pin)
+            item(t!("room-menu-pin"), Lucide::Pin, RoomAction::Pin)
         })
         .item(if room.is_muted {
-            item("Unmute", Lucide::Bell, RoomAction::Unmute)
+            item(t!("room-menu-unmute"), Lucide::Bell, RoomAction::Unmute)
         } else {
-            item("Mute", Lucide::BellOff, RoomAction::Mute)
+            item(t!("room-menu-mute"), Lucide::BellOff, RoomAction::Mute)
         })
         .item(if room.is_mentions_only {
-            item("Notify for all messages", Lucide::Bell, RoomAction::AllMessages)
+            item(t!("room-menu-all-messages"), Lucide::Bell, RoomAction::AllMessages)
         } else {
-            item("Notify for mentions only", Lucide::AtSign, RoomAction::MentionsOnly)
+            item(t!("room-menu-mentions-only"), Lucide::AtSign, RoomAction::MentionsOnly)
         })
         .item(if room.is_low_priority {
-            item("Remove from low priority", Lucide::ArrowUp, RoomAction::NormalPriority)
+            item(t!("room-menu-normal-priority"), Lucide::ArrowUp, RoomAction::NormalPriority)
         } else {
-            item("Move to low priority", Lucide::ArrowDown, RoomAction::LowPriority)
+            item(t!("room-menu-low-priority"), Lucide::ArrowDown, RoomAction::LowPriority)
         })
         .separator()
-        .item(item("Copy link", Lucide::Link, RoomAction::CopyLink))
+        .item(item(t!("common-copy-link"), Lucide::Link, RoomAction::CopyLink))
         .separator()
         .item(item(leave, Lucide::LogOut, RoomAction::Leave).danger())
 }
@@ -109,16 +109,18 @@ pub fn folder_menu(menu: PopupMenu, folder: &Folder, list: &WeakEntity<ChatList>
     let menu = {
         let list = list.clone();
         let folder = folder.clone();
-        menu.item(PopupMenuItem::new("Mark all as read").icon(Lucide::CheckCheck).on_click(move |_, window, cx| {
-            let (list, folder) = (list.clone(), folder.clone());
-            super::float::in_parent(window, cx, move |window, cx| {
-                list.update(cx, |list, cx| list.mark_folder_read(&folder, window, cx)).ok();
-            });
-        }))
+        menu.item(PopupMenuItem::new(t!("room-menu-mark-all-read")).icon(Lucide::CheckCheck).on_click(
+            move |_, window, cx| {
+                let (list, folder) = (list.clone(), folder.clone());
+                super::float::in_parent(window, cx, move |window, cx| {
+                    list.update(cx, |list, cx| list.mark_folder_read(&folder, window, cx)).ok();
+                });
+            },
+        ))
     };
     let Folder::Space(space) = folder else { return menu };
     let (list, space) = (list.clone(), space.clone());
-    menu.separator().item(PopupMenuItem::new("Leave space\u{2026}").icon(Lucide::LogOut).danger().on_click(
+    menu.separator().item(PopupMenuItem::new(t!("room-menu-leave-space")).icon(Lucide::LogOut).danger().on_click(
         move |_, _, cx| {
             list.update(cx, |_, cx| cx.emit(super::chat_list::ChatListEvent::LeaveSpace(space.clone()))).ok();
         },

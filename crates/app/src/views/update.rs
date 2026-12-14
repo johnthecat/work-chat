@@ -48,7 +48,7 @@ pub fn check_again(cx: &mut App) {
 }
 
 fn megabytes(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / 1_000_000.)
+    t!("update-megabytes", size = format!("{:.1}", bytes as f64 / 1_000_000.))
 }
 
 impl Render for UpdateDialog {
@@ -57,30 +57,23 @@ impl Render for UpdateDialog {
         let current = update::VERSION;
         let close = cx.listener(|_, _, _, cx| cx.emit(UpdateClosed));
         let (icon, headline, detail): (Option<Lucide>, String, Option<String>) = match &phase {
-            Phase::Off => (
-                Some(Lucide::Info),
-                "This build doesn\u{2019}t update itself".to_owned(),
-                Some(
-                    "Development builds get no updates. Release builds check the project\u{2019}s GitHub releases."
-                        .to_owned(),
-                ),
-            ),
-            Phase::Idle | Phase::Checking => (None, "Checking for updates\u{2026}".to_owned(), None),
-            Phase::UpToDate => (Some(Lucide::CircleCheck), format!("Work Chat {current} is the latest version"), None),
+            Phase::Off => (Some(Lucide::Info), t!("update-off"), Some(t!("update-off-description"))),
+            Phase::Idle | Phase::Checking => (None, t!("update-checking"), None),
+            Phase::UpToDate => (Some(Lucide::CircleCheck), t!("update-up-to-date", version = current), None),
             Phase::Available { release, why } => (
                 Some(Lucide::Download),
-                format!("Work Chat {} is available", release.version),
-                Some(format!("You have {current}. {why} Download it from the release page.")),
+                t!("update-available", version = release.version.to_string()),
+                Some(t!("update-available-description", current = current, why = why.as_str())),
             ),
             Phase::Downloading { release, received, total } => (
                 None,
-                format!("Downloading Work Chat {}\u{2026}", release.version),
-                Some(format!("{} of {}", megabytes(*received), megabytes(*total))),
+                t!("update-downloading", version = release.version.to_string()),
+                Some(t!("update-downloaded-of", received = megabytes(*received), total = megabytes(*total))),
             ),
             Phase::Ready { release } => (
                 Some(Lucide::CircleCheck),
-                format!("Work Chat {} is ready to install", release.version),
-                Some("Restart to finish updating, or it installs when you next quit.".to_owned()),
+                t!("update-ready", version = release.version.to_string()),
+                Some(t!("update-ready-description")),
             ),
             Phase::Failed(error) => (Some(Lucide::TriangleAlert), error.clone(), None),
         };
@@ -97,7 +90,7 @@ impl Render for UpdateDialog {
             buttons.push(
                 Button::new("update-notes")
                     .ghost()
-                    .label("What\u{2019}s new")
+                    .label(t!("update-whats-new"))
                     .on_click(open_page.clone())
                     .into_any_element(),
             );
@@ -105,46 +98,55 @@ impl Render for UpdateDialog {
         }
         match &phase {
             Phase::Available { .. } => {
-                buttons.push(Button::new("update-later").ghost().label("Later").on_click(close).into_any_element());
+                buttons.push(
+                    Button::new("update-later").ghost().label(t!("update-later")).on_click(close).into_any_element(),
+                );
                 buttons.push(
                     Button::new("update-download")
                         .primary()
-                        .label("Download\u{2026}")
+                        .label(t!("update-download"))
                         .on_click(open_page)
                         .into_any_element(),
                 );
             }
             Phase::Ready { .. } => {
-                buttons.push(Button::new("update-later").ghost().label("Later").on_click(close).into_any_element());
+                buttons.push(
+                    Button::new("update-later").ghost().label(t!("update-later")).on_click(close).into_any_element(),
+                );
                 let updater = self.updater.clone();
                 buttons.push(
                     Button::new("update-restart")
                         .primary()
-                        .label("Restart Now")
+                        .label(t!("update-restart-now"))
                         .on_click(move |_, _, cx| updater.update(cx, |updater, cx| updater.restart(cx)))
                         .into_any_element(),
                 );
             }
             Phase::Failed(_) => {
-                buttons.push(Button::new("update-close").ghost().label("Close").on_click(close).into_any_element());
+                buttons.push(
+                    Button::new("update-close").ghost().label(t!("common-close")).on_click(close).into_any_element(),
+                );
                 let updater = self.updater.clone();
                 buttons.push(
                     Button::new("update-retry")
                         .primary()
-                        .label("Try Again")
+                        .label(t!("update-try-again"))
                         .on_click(move |_, _, cx| updater.update(cx, |updater, cx| updater.check(cx)))
                         .into_any_element(),
                 );
             }
             Phase::Downloading { .. } => {
                 // It carries on in the background.
-                buttons.push(Button::new("update-hide").ghost().label("Hide").on_click(close).into_any_element());
+                buttons.push(
+                    Button::new("update-hide").ghost().label(t!("common-hide")).on_click(close).into_any_element(),
+                );
             }
-            _ => buttons.push(Button::new("update-ok").primary().label("OK").on_click(close).into_any_element()),
+            _ => buttons
+                .push(Button::new("update-ok").primary().label(t!("common-ok")).on_click(close).into_any_element()),
         }
 
         Modal::new("software-update", modal::emit(cx, || UpdateClosed))
-            .title("Software Update")
+            .title(t!("update-title"))
             .width(px(420.))
             .child(
                 h_flex()
@@ -188,8 +190,8 @@ impl Render for UpdateDialog {
 pub fn banner(cx: &App) -> Option<AnyElement> {
     let updater = update::updater(cx);
     let (label, ready) = match updater.read(cx).phase() {
-        Phase::Ready { release } => (format!("Restart to update to {}", release.version), true),
-        Phase::Available { release, .. } => (format!("Work Chat {} is available", release.version), false),
+        Phase::Ready { release } => (t!("update-banner-ready", version = release.version.to_string()), true),
+        Phase::Available { release, .. } => (t!("update-available", version = release.version.to_string()), false),
         _ => return None,
     };
     Some(

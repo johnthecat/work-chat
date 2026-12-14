@@ -2,6 +2,9 @@
 // build keeps it for the logs).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+// First: its `t!` macro is used by every module after it.
+#[macro_use]
+mod i18n;
 mod apca;
 mod assets;
 mod audio;
@@ -20,6 +23,7 @@ mod oklch;
 mod playback;
 mod runtime;
 mod settings;
+mod summary;
 mod theme;
 mod update;
 mod video;
@@ -91,6 +95,7 @@ fn main() {
     application.run(move |cx: &mut App| {
         runtime::init(handle, cx);
         gpui_component::init(cx);
+        i18n::init();
         media::MediaCache::init(cx);
         playback::Playback::init(cx);
         link_previews::LinkPreviews::init(cx);
@@ -177,6 +182,7 @@ fn lock_instance(wait: bool) -> anyhow::Result<Option<std::fs::File>> {
 fn already_running() {
     gpui_platform::application().with_assets(assets::AppAssets).run(|cx: &mut App| {
         gpui_component::init(cx);
+        i18n::init();
         theme::apply(work_chat_core::settings::ThemeChoice::System, cx);
         let bounds = Bounds::centered(None, size(px(380.), px(150.)), cx);
         let options = WindowOptions {
@@ -205,9 +211,14 @@ impl gpui::Render for AlreadyRunning {
             .justify_center()
             .bg(theme::chat_bg())
             .text_color(theme::text())
-            .child(format!("{APP_NAME} is already open."))
-            .child(gpui_component::h_flex().justify_end().child(
-                gpui_component::button::Button::new("quit").primary().label("OK").on_click(|_, _, cx| cx.quit()),
-            ))
+            .child(t!("app-already-open", app = APP_NAME))
+            .child(
+                gpui_component::h_flex().justify_end().child(
+                    gpui_component::button::Button::new("quit")
+                        .primary()
+                        .label(t!("common-ok"))
+                        .on_click(|_, _, cx| cx.quit()),
+                ),
+            )
     }
 }

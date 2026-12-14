@@ -144,7 +144,7 @@ fn start(cx: &mut App) {
         Ok(bound) => bound,
         Err(error) => {
             tracing::warn!("AI agents can't connect: {error}");
-            cx.global_mut::<Agents>().error = Some(format!("Could not start: {error}"));
+            cx.global_mut::<Agents>().error = Some(t!("agents-start-failed", error = error.to_string()));
             return;
         }
     };
@@ -225,27 +225,16 @@ fn open_consent(request: ConsentRequest, done: oneshot::Sender<()>, cx: &mut App
         // Nowhere to ask: no (the request is dropped).
         return;
     };
-    let name = request.name.clone();
-    let who = match &request.verified_host {
-        Some(host) => format!("“{name}”, as {host} names it,"),
-        None => format!("An app calling itself “{name}”"),
-    };
+    let (name, redirect) = (request.name.as_str(), request.redirect_host.as_str());
     // Back to this computer, any program here could use the name, even
     // one a website vouches for.
-    let caution = match (&request.verified_host, request.local) {
-        (Some(_), false) => "",
-        (Some(_), true) => {
-            " Any program on this computer can use that name: allow it only if you are connecting it yourself \
-             right now."
+    let description: SharedString = match (&request.verified_host, request.local) {
+        (Some(host), false) => t!("agents-consent-verified", name = name, host = host.as_str(), redirect = redirect),
+        (Some(host), true) => {
+            t!("agents-consent-verified-local", name = name, host = host.as_str(), redirect = redirect)
         }
-        (None, _) => " Its name is not verified: allow it only if you are connecting it yourself right now.",
-    };
-    let description: SharedString = format!(
-        "{who} wants to read your chats, messages, files and people, and open them in Work Chat. What it reads \
-         may go to the AI service behind it. It can send messages, marked as its own, only where Settings allow, \
-         and can't touch the rooms you hide from agents there.{caution}\n\nIts access goes to {}.",
-        request.redirect_host
-    )
+        (None, _) => t!("agents-consent-unverified", name = name, redirect = redirect),
+    }
     .into();
     // Whichever button, Escape or closing the dialog: one answer.
     let reply = Rc::new(RefCell::new(Some((request.reply, done))));
@@ -266,13 +255,13 @@ fn open_consent(request: ConsentRequest, done: oneshot::Sender<()>, cx: &mut App
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (allow, deny, close) = (answer(true), answer(false), answer(false));
             alert
-                .title("Let an AI agent in?")
+                .title(t!("agents-consent-title"))
                 .description(description.clone())
                 .confirm()
                 .close_button(true)
                 .keyboard(false)
-                .ok_text("Allow")
-                .cancel_text("Deny")
+                .ok_text(t!("agents-consent-allow"))
+                .cancel_text(t!("agents-consent-deny"))
                 .on_ok(move |_, _, _| {
                     if shown_at.elapsed() < READ_FIRST {
                         return false;
@@ -384,34 +373,31 @@ fn prompt(port: u16) -> String {
 }
 
 /// Where agents may send messages, as Settings name it.
-fn sending_label(sending: Sending) -> &'static str {
+fn sending_label(sending: Sending) -> String {
     match sending {
-        Sending::Everywhere => "All chats",
-        Sending::DirectChats => "Personal chats only",
-        Sending::GroupChats => "Group chats only",
-        Sending::Nowhere => "Nowhere",
+        Sending::Everywhere => t!("common-all-chats"),
+        Sending::DirectChats => t!("agents-send-direct"),
+        Sending::GroupChats => t!("agents-send-groups"),
+        Sending::Nowhere => t!("agents-send-nowhere"),
     }
 }
 
 /// A group's first row: what it is about, with an action on the right.
-fn heading_row(title: &'static str, description: &'static str) -> gpui::Div {
+fn heading_row(title: impl Into<SharedString>, description: impl Into<SharedString>) -> gpui::Div {
     h_flex().px_4().py_2p5().gap_4().child(
         v_flex()
             .flex_1()
             .min_w_0()
             .gap_0p5()
-            .child(div().child(title))
-            .child(div().text_small().text_color(theme::text_muted()).child(description)),
+            .child(div().child(title.into()))
+            .child(div().text_small().text_color(theme::text_muted()).child(description.into())),
     )
 }
 
 /// Where agents may send messages: a choice drawn like the settings' own.
 fn sending_group(current: Sending) -> AnyElement {
-    let heading = heading_row(
-        "Agents may send messages to",
-        "As you, marked as written by the agent. They go out as notices, which notify no one. Up to 10 a minute.",
-    )
-    .id("settings-ai-agents-send-heading");
+    let heading =
+        heading_row(t!("agents-send-title"), t!("agents-send-description")).id("settings-ai-agents-send-heading");
     let choices = Sending::ALL.into_iter().enumerate().map(|(ix, choice)| {
         h_flex()
             .id(("settings-ai-agents-send", ix))
@@ -436,7 +422,7 @@ fn sending_group(current: Sending) -> AnyElement {
 /// The rooms hidden from agents, each with Show, and a way to hide more.
 fn hidden_group(authority: &Authority, session: Option<&Session>, settings: WeakEntity<SettingsView>) -> AnyElement {
     let hidden = authority.hidden_rooms();
-    let hide = Button::new("settings-ai-agents-hide").small().label("Hide Rooms\u{2026}").on_click({
+    let hide = Button::new("settings-ai-agents-hide").small().label(t!("agents-hide-rooms")).on_click({
         let hidden = hidden.clone();
         move |_, window, cx| {
             let Some((main, _)) = cx.global::<Agents>().main.clone() else { return };
@@ -449,20 +435,17 @@ fn hidden_group(authority: &Authority, session: Option<&Session>, settings: Weak
             };
             settings
                 .update(cx, |settings, cx| {
-                    settings.pick_chats("Hide from AI agents", "Hide", rooms, hide, window, cx);
+                    settings.pick_chats(t!("agents-hide-title"), t!("common-hide"), rooms, hide, window, cx);
                 })
                 .ok();
         }
     });
-    let mut rows = vec![
-        heading_row("Rooms hidden from agents", "Agents can\u{2019}t see these rooms, read them or send to them.")
-            .child(hide),
-    ];
+    let mut rows = vec![heading_row(t!("agents-hidden-title"), t!("agents-hidden-description")).child(hide)];
     for (ix, id) in hidden.into_iter().enumerate() {
         let room = session.and_then(|session| session.client().get_room(&OwnedRoomId::try_from(id.as_str()).ok()?));
         let name = room.and_then(|room| room.cached_display_name()).map_or_else(|| id.clone(), |name| name.to_string());
         rows.push(h_flex().px_4().py_1p5().gap_4().child(div().flex_1().min_w_0().truncate().child(name)).child(
-            Button::new(("settings-ai-agents-show", ix)).ghost().small().label("Show to Agents").on_click(
+            Button::new(("settings-ai-agents-show", ix)).ghost().small().label(t!("agents-show-room")).on_click(
                 move |_, _, cx| {
                     if let Some(authority) = &cx.global::<Agents>().authority {
                         authority.show_room(&id);
@@ -485,7 +468,7 @@ pub fn security(settings: WeakEntity<SettingsView>, cx: &App) -> Vec<AnyElement>
     let mut blocks = Vec::new();
     if let Some(error) = authority.save_error() {
         blocks.push(
-            settings::note(format!("{error}. Changes here are lost when Work Chat quits."))
+            settings::note(t!("agents-save-failed", error = error.to_string()))
                 .text_color(theme::danger())
                 .into_any_element(),
         );
@@ -514,7 +497,7 @@ pub fn connections(cx: &App) -> Vec<AnyElement> {
                     .py_2p5()
                     .gap_4()
                     .child(
-                        v_flex().flex_1().min_w_0().gap_0p5().child(div().child("Server address")).child(
+                        v_flex().flex_1().min_w_0().gap_0p5().child(div().child(t!("agents-server-address"))).child(
                             div()
                                 .font_family(cx.theme().mono_font_family.clone())
                                 .text_small()
@@ -526,41 +509,27 @@ pub fn connections(cx: &App) -> Vec<AnyElement> {
                     .child(
                         Button::new("settings-ai-agents-prompt")
                             .small()
-                            .label("Copy Prompt to Connect")
+                            .label(t!("agents-copy-prompt"))
                             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(prompt(port)))),
                     )])
                 .into_any_element(),
             );
-            blocks.push(
-                settings::note(
-                    "Paste the prompt into any AI app that supports MCP: it sets itself up, then asks you to \
-                     allow it here.",
-                )
-                .into_any_element(),
-            );
+            blocks.push(settings::note(t!("agents-copy-prompt-note")).into_any_element());
         }
         (None, Some(error)) => blocks.push(warning(error.clone())),
         (None, None) => {}
     }
     if let (Some(moved_from), Some(running)) = (agents.moved_from, &agents.server) {
-        blocks.push(warning(format!(
-            "Another program took port {moved_from}, where agents set up before connect: set them up again on {}, \
-             and don't connect them to that program.",
-            running.port
-        )));
+        blocks.push(warning(t!("agents-port-moved", old = moved_from.to_string(), new = running.port.to_string())));
     }
 
     let list: Vec<Agent> = agents.authority.as_ref().map(|authority| authority.agents()).unwrap_or_default();
     let mut rows = vec![heading_row(
-        "Agents let in",
-        if list.is_empty() {
-            "None yet. An agent asks here the first time it connects."
-        } else {
-            "Forget one to end its access: it has to ask again."
-        },
+        t!("agents-list-title"),
+        if list.is_empty() { t!("agents-list-empty") } else { t!("agents-list-description") },
     )];
     for (ix, agent) in list.into_iter().enumerate() {
-        let who = agent.verified_host.clone().unwrap_or_else(|| "name not verified".to_owned());
+        let who = agent.verified_host.clone().unwrap_or_else(|| t!("agents-name-not-verified"));
         let used = crate::format::list_time(agent.last_used_at * 1000);
         let log = agents.log.as_ref().map(|log| log.path(&agent.id)).filter(|path| path.exists());
         let id = agent.id.clone();
@@ -574,22 +543,24 @@ pub fn connections(cx: &App) -> Vec<AnyElement> {
                         .flex_1()
                         .min_w_0()
                         .child(div().truncate().child(agent.name))
-                        .child(muted(format!("{who} · last used {used}")).truncate()),
+                        .child(muted(t!("agents-last-used", who = who, time = used)).truncate()),
                 )
                 .children(log.map(|path| {
                     Button::new(("settings-ai-agent-log", ix))
                         .ghost()
                         .small()
-                        .label("Log")
+                        .label(t!("agents-log"))
                         .on_click(move |_, _, _| crate::external::open_file(&path))
                 }))
-                .child(Button::new(("settings-ai-agent-forget", ix)).ghost().small().label("Forget").on_click(
-                    move |_, _, cx| {
-                        if let Some(authority) = &cx.global::<Agents>().authority {
-                            authority.forget(&id);
-                        }
-                    },
-                )),
+                .child(
+                    Button::new(("settings-ai-agent-forget", ix)).ghost().small().label(t!("agents-forget")).on_click(
+                        move |_, _, cx| {
+                            if let Some(authority) = &cx.global::<Agents>().authority {
+                                authority.forget(&id);
+                            }
+                        },
+                    ),
+                ),
         );
     }
     blocks.push(settings::group(rows).into_any_element());

@@ -29,7 +29,9 @@ use work_chat_core::{
     links::{Permalink, RoomTarget},
     media::MediaSize,
     room_settings, rooms, spaces, status,
-    timeline::{EventBody, EventEntry, MediaItem, RoomTimeline, ShieldCode, TextKind, TimelineEntry, Undecryptable},
+    timeline::{
+        EventBody, EventEntry, MediaItem, RoomTimeline, ShieldCode, Summary, TextKind, TimelineEntry, Undecryptable,
+    },
 };
 
 use crate::{
@@ -422,7 +424,7 @@ impl Backend for SessionBackend {
                     event_id: thread.root.to_string(),
                     sender: thread.sender_id.to_string(),
                     sender_name: thread.sender_name,
-                    text: thread.text,
+                    text: crate::wording::summary(&thread.text),
                     replies: thread.replies,
                     last_activity: time(thread.last_activity),
                 })
@@ -504,7 +506,7 @@ impl Backend for SessionBackend {
                     link: event_link(room_id, &pin.event_id, &via),
                     event_id: pin.event_id.to_string(),
                     sender_name: pin.sender_name,
-                    text: pin.text,
+                    text: crate::wording::summary(&pin.text),
                 })
                 .collect(),
         })
@@ -963,7 +965,7 @@ async fn resolve_replies(
             let Some(reply) = entry.reply_to.as_mut() else { continue };
             if let Some(target) = find(loaded, &reply.event_id) {
                 reply.sender_name = Some(target.sender_name.clone());
-                reply.text = Some(one_line(&target, room_id, via));
+                reply.text = Some(Summary::Text(one_line(&target, room_id, via)));
             } else if let Some(updated) = entry
                 .event_id
                 .as_deref()
@@ -1049,7 +1051,7 @@ fn message_of(entry: &EventEntry, room_id: &RoomId, via: &[OwnedServerName]) -> 
         }
         EventBody::Redacted => (MessageKind::Redacted, None),
         EventBody::Undecryptable(reason) => (MessageKind::Undecryptable, Some(undecryptable(*reason).to_owned())),
-        EventBody::Service { text, .. } => (MessageKind::Event, Some(text.clone())),
+        EventBody::Service(change) => (MessageKind::Event, Some(crate::wording::room_change(change))),
         EventBody::Poll(state) => {
             poll = Some(Poll {
                 question: state.question.clone(),
@@ -1083,7 +1085,7 @@ fn message_of(entry: &EventEntry, room_id: &RoomId, via: &[OwnedServerName]) -> 
             let state = if call.active { format!(", going on with {} people", call.members) } else { String::new() };
             (MessageKind::Call, Some(format!("{what}{state}")))
         }
-        EventBody::Unsupported(what) => (MessageKind::Unsupported, Some(what.clone())),
+        EventBody::Unsupported(what) => (MessageKind::Unsupported, Some(crate::wording::summary(what))),
     };
     Some(Message {
         link: event_link(room_id, event_id, via),
@@ -1099,7 +1101,7 @@ fn message_of(entry: &EventEntry, room_id: &RoomId, via: &[OwnedServerName]) -> 
         reply_to: entry.reply_to.as_ref().map(|reply| ReplyTo {
             event_id: reply.event_id.to_string(),
             sender_name: reply.sender_name.clone(),
-            text: reply.text.clone(),
+            text: reply.text.as_ref().map(crate::wording::summary),
             unavailable: reply.sender_name.is_none(),
         }),
         thread_replies: entry.thread.as_ref().map(|thread| thread.replies),
@@ -1226,7 +1228,7 @@ fn card(session: &Session, room: &spaces::SpaceChild) -> RoomCard {
     };
     RoomCard {
         room_id: room.id.to_string(),
-        name: room.name.clone(),
+        name: room.name.clone().unwrap_or_else(|| "Unnamed room".to_owned()),
         topic: room.topic.clone(),
         alias: room.alias.clone(),
         members: room.members,

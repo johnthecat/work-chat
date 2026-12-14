@@ -192,7 +192,7 @@ impl SendRoute {
         if let Some(previous) = self.previous.take() {
             previous.await.ok();
         }
-        let main = self.main.take().ok_or_else(|| anyhow::anyhow!("the room is not open"))?;
+        let main = self.main.take().ok_or_else(|| anyhow::anyhow!(t!("chat-room-not-open")))?;
         Ok(match (self.thread_root.take(), self.thread.take()) {
             (None, _) => main,
             (Some(_), Some(thread)) => thread,
@@ -488,7 +488,10 @@ impl ChatView {
         cx.observe(&crate::media::MediaCache::global(cx), |_, _, cx| cx.notify()).detach();
 
         let composer = cx.new(|cx| {
-            TextareaState::new(window, cx).auto_grow(1, 10).placeholder("Write a message…").submit_on_enter(true)
+            TextareaState::new(window, cx)
+                .auto_grow(1, 10)
+                .placeholder(t!("chat-composer-placeholder"))
+                .submit_on_enter(true)
         });
         cx.subscribe_in(&composer, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
@@ -836,7 +839,7 @@ impl ChatView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(Icon::new(Lucide::ArrowDown))
-            .on_hover(super::float::tip("Latest messages"))
+            .on_hover(super::float::tip(t!("chat-latest-messages")))
             .on_click(cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
                 this.scroller.update(cx, |scroller, cx| scroller.scroll_to_end(cx));
@@ -933,7 +936,7 @@ impl ChatView {
             self.pending_reveal = None;
             self.pending_restore = None;
             self.opening_at_message = false;
-            self.flash_error("Couldn\u{2019}t load older messages. Check the connection and try again.", cx);
+            self.flash_error(t!("chat-load-older-failed"), cx);
         }
     }
 
@@ -1076,11 +1079,11 @@ impl ChatView {
                 .position(|item| after(item, timestamp).is_some_and(|event| !event.is_service()))
                 .or_else(|| self.items.iter().position(|item| after(item, timestamp).is_some()));
             let Some(ix) = row else {
-                self.flash_error("No messages since that date.", cx);
+                self.flash_error(t!("chat-no-messages-since"), cx);
                 return;
             };
             if !reached && !self.at_start {
-                self.flash_error("History doesn\u{2019}t go back that far here; showing the oldest loaded.", cx);
+                self.flash_error(t!("chat-history-too-short"), cx);
             }
             let shown = self.items[ix].as_event().and_then(|event| event.event_id.clone());
             self.show_row(ix, shown, cx);
@@ -1131,7 +1134,7 @@ impl ChatView {
         if self.at_start || pages >= REVEAL_PAGES {
             self.pending_reveal = None;
             self.opening_at_message = false;
-            self.flash_error("That message is too far back to show here.", cx);
+            self.flash_error(t!("chat-message-too-far"), cx);
             return;
         }
         if self.paginating {
@@ -1213,10 +1216,7 @@ impl ChatView {
             .enumerate()
             .map(|(ix, thread)| {
                 let root = thread.root.clone();
-                let replies = match thread.replies {
-                    1 => "1 reply".to_owned(),
-                    n => format!("{n} replies"),
-                };
+                let replies = t!("chat-thread-replies", count = thread.replies);
                 h_flex()
                     .id(("thread-row", ix))
                     .items_start()
@@ -1258,7 +1258,7 @@ impl ChatView {
                                             .child(format::list_time(thread.last_activity)),
                                     ),
                             )
-                            .child(div().text_body().line_clamp(2).child(thread.text.clone()))
+                            .child(div().text_body().line_clamp(2).child(crate::summary::summary(&thread.text)))
                             .child(div().text_caption().text_color(theme::link()).child(replies)),
                     )
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -1285,7 +1285,7 @@ impl ChatView {
                         .py_2()
                         .border_b_1()
                         .border_color(theme::divider())
-                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Threads"))
+                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(t!("common-threads")))
                         .child(
                             Button::new("thread-list-close")
                                 .ghost()
@@ -1304,11 +1304,7 @@ impl ChatView {
                         .children(rows)
                         .when(empty, |this| {
                             this.child(
-                                div()
-                                    .p_4()
-                                    .text_small()
-                                    .text_color(theme::text_muted())
-                                    .child("No threads in this chat yet."),
+                                div().p_4().text_small().text_color(theme::text_muted()).child(t!("chat-no-threads")),
                             )
                         })
                         .when_some(list.error.clone(), |this, error| {
@@ -1321,7 +1317,7 @@ impl ChatView {
                                     Button::new("thread-list-more")
                                         .ghost()
                                         .small()
-                                        .label("Show older threads")
+                                        .label(t!("chat-older-threads"))
                                         .on_click(cx.listener(|this, _, _, cx| this.load_threads(cx))),
                                 ),
                             )
@@ -1467,7 +1463,7 @@ impl ChatView {
         let timeline = self.timeline_for(thread.as_ref());
         let session = self.session.clone();
         runtime::spawn(cx, async move {
-            let timeline = timeline.ok_or_else(|| anyhow::anyhow!("the chat is not open"))?;
+            let timeline = timeline.ok_or_else(|| anyhow::anyhow!(t!("chat-not-open")))?;
             let to = session.joined_room(&to)?;
             timeline.forward(&event_id, &to).await
         })
@@ -1510,16 +1506,11 @@ impl ChatView {
         let count = self.pinned.len();
         let shown = self.pinned_shown.min(count.checked_sub(1)?);
         let message = self.pinned[count - 1 - shown].clone();
-        let title = if count > 1 {
-            format!("Pinned message {} of {count}", count - shown)
-        } else {
-            "Pinned message".to_owned()
-        };
-        let text = if message.sender_name.is_empty() {
-            message.text.clone()
-        } else {
-            format!("{}: {}", super::name::short(&message.sender_name), message.text)
-        };
+        let index = count - shown;
+        let title = if count > 1 { t!("chat-pinned-of", index = index, count = count) } else { t!("chat-pinned") };
+        let text = crate::summary::summary(&message.text);
+        let text =
+            if message.sender_name.is_empty() { text } else { super::name::sender_line(&message.sender_name, &text) };
         Some(
             h_flex()
                 .id("pinned-bar")
@@ -1561,21 +1552,21 @@ impl ChatView {
         use super::edit_dialog::{EditDialog, EditEvent, Field};
         let dialog = cx.new(|cx| {
             EditDialog::with_fields(
-                "New poll",
+                t!("chat-poll-title"),
                 vec![
-                    Field::text("Question", ""),
-                    Field::text("Option 1", ""),
-                    Field::text("Option 2", ""),
-                    Field::text("Option 3", "").placeholder("Optional"),
-                    Field::text("Option 4", "").placeholder("Optional"),
-                    Field::text("Option 5", "").placeholder("Optional"),
+                    Field::text(t!("chat-poll-question"), ""),
+                    Field::text(t!("chat-poll-option", number = 1), ""),
+                    Field::text(t!("chat-poll-option", number = 2), ""),
+                    Field::text(t!("chat-poll-option", number = 3), "").placeholder(t!("common-optional")),
+                    Field::text(t!("chat-poll-option", number = 4), "").placeholder(t!("common-optional")),
+                    Field::text(t!("chat-poll-option", number = 5), "").placeholder(t!("common-optional")),
                 ],
                 window,
                 cx,
             )
-            .check("Allow several answers", false)
-            .check("Hide results until I end the poll", false)
-            .save_label("Create poll")
+            .check(t!("chat-poll-multiple"), false)
+            .check(t!("chat-poll-hidden"), false)
+            .save_label(t!("chat-poll-create"))
         });
         cx.subscribe(&dialog, |this, dialog, event: &EditEvent, cx| match event {
             EditEvent::Close => {
@@ -1584,9 +1575,7 @@ impl ChatView {
             }
             EditEvent::Save(values) => {
                 let Some(timeline) = this.timeline.clone() else {
-                    dialog.update(cx, |dialog, cx| {
-                        dialog.fail("The chat hasn\u{2019}t loaded yet. Try again in a moment.", cx)
-                    });
+                    dialog.update(cx, |dialog, cx| dialog.fail(t!("chat-poll-not-loaded"), cx));
                     return;
                 };
                 let (question, answers) = (values[0].clone(), values[1..].to_vec());
@@ -1628,7 +1617,7 @@ impl ChatView {
             find.input.update(cx, |input, cx| input.focus(window, cx));
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search in this chat"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("common-search-chat")));
         cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => this.find_changed(cx),
             // Enter goes back in time, like the up arrow; Shift+Enter forward.
@@ -1728,12 +1717,15 @@ impl ChatView {
 
     fn find_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let find = self.find.as_ref()?;
+        let (position, count) = (find.current.map_or(0, |ix| ix + 1), find.hits.len());
         let status: SharedString = match (find.loading, find.current) {
-            (true, _) => "Searching\u{2026}".into(),
-            (false, Some(ix)) if find.hits.len() >= FIND_LIMIT => format!("{} of {}+", ix + 1, find.hits.len()).into(),
-            (false, Some(ix)) => format!("{} of {}", ix + 1, find.hits.len()).into(),
+            (true, _) => t!("chat-find-searching").into(),
+            (false, Some(_)) if count >= FIND_LIMIT => {
+                t!("chat-find-position-more", index = position, count = count).into()
+            }
+            (false, Some(_)) => t!("chat-find-position", index = position, count = count).into(),
             (false, None) if find.query.is_empty() => "".into(),
-            (false, None) => "No results".into(),
+            (false, None) => t!("chat-find-none").into(),
         };
         let can_older = find.current.is_some_and(|ix| ix + 1 < find.hits.len());
         let can_newer = find.current.is_some_and(|ix| ix > 0);
@@ -1753,7 +1745,7 @@ impl ChatView {
                         .ghost()
                         .small()
                         .icon(Icon::new(Lucide::ChevronUp))
-                        .on_hover(super::float::tip("Older match (Enter)"))
+                        .on_hover(super::float::tip(t!("chat-find-older")))
                         .disabled(!can_older)
                         .on_click(cx.listener(|this, _, _, cx| this.step_find(true, cx))),
                 )
@@ -1762,7 +1754,7 @@ impl ChatView {
                         .ghost()
                         .small()
                         .icon(Icon::new(Lucide::ChevronDown))
-                        .on_hover(super::float::tip("Newer match (Shift+Enter)"))
+                        .on_hover(super::float::tip(t!("chat-find-newer")))
                         .disabled(!can_newer)
                         .on_click(cx.listener(|this, _, _, cx| this.step_find(false, cx))),
                 )
@@ -1771,7 +1763,7 @@ impl ChatView {
                         .ghost()
                         .small()
                         .icon(Icon::new(Lucide::X))
-                        .on_hover(super::float::tip("Close (Esc)"))
+                        .on_hover(super::float::tip(t!("chat-find-close")))
                         .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
                 ),
         )
@@ -1816,14 +1808,16 @@ impl ChatView {
                 .gap_2()
                 .map(theme::card)
                 .occlude()
-                .child(h_flex().child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Jump to date")).child(
-                    Button::new("jump-close").ghost().small().icon(Icon::new(Lucide::X)).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.calendar = None;
-                            cx.notify();
-                        },
-                    )),
-                ))
+                .child(
+                    h_flex()
+                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(t!("common-jump-to-date")))
+                        .child(Button::new("jump-close").ghost().small().icon(Icon::new(Lucide::X)).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.calendar = None;
+                                cx.notify();
+                            }),
+                        )),
+                )
                 .child(gpui_component::calendar::Calendar::new(&calendar)),
         )
     }
@@ -1857,9 +1851,9 @@ impl ChatView {
             .rev()
             .map(|(ix, version)| {
                 let label = match ix {
-                    0 => "Original".to_owned(),
-                    ix if ix == last => "Current".to_owned(),
-                    ix => format!("Edit {ix}"),
+                    0 => t!("chat-edit-original"),
+                    ix if ix == last => t!("chat-edit-current"),
+                    ix => t!("chat-edit-number", number = ix),
                 };
                 v_flex()
                     .gap_1()
@@ -1873,7 +1867,7 @@ impl ChatView {
                             .text_caption()
                             .text_color(theme::text_muted())
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-                            .child(format!("{}, {}", format::day(version.timestamp), format::time(version.timestamp))),
+                            .child(format::day_time(version.timestamp)),
                     )
                     .child(div().text_body().child(version.text.clone()))
                     .into_any_element()
@@ -1887,7 +1881,7 @@ impl ChatView {
                     cx.notify();
                 }),
             )
-            .title("Edit history")
+            .title(t!("common-edit-history"))
             .width(px(460.))
             .max_height(px(560.))
             .list(
@@ -1928,35 +1922,25 @@ impl ChatView {
     fn confirm_call(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
         let (title, description) = if self.room.is_direct {
-            (format!("Call {}?", self.room.name), "They\u{2019}ll be notified and can join.".to_owned())
+            (t!("chat-call-direct-title", name = self.room.name.as_str()), t!("chat-call-direct-description"))
         } else {
-            (
-                format!("Start a call in {}?", self.room.name),
-                "Everyone in this chat will be notified and can join. If a call is already going, you\u{2019}ll join it.".to_owned(),
-            )
+            (t!("chat-call-group-title", name = self.room.name.as_str()), t!("chat-call-group-description"))
         };
-        super::confirm(window, cx, view, title, description, "Call", false, |_, _, cx| {
+        super::confirm(window, cx, view, title, description, t!("common-call"), false, |_, _, cx| {
             cx.emit(ChatEvent::Call(work_chat_core::call::CallIntent::Start))
         });
     }
 
     /// Ask before telling the chat where the user is.
-    fn confirm_live_share(
-        &mut self,
-        duration: Duration,
-        label: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn confirm_live_share(&mut self, duration: Duration, label: &str, window: &mut Window, cx: &mut Context<Self>) {
         let room_id = self.room.id.clone();
         super::confirm(
             window,
             cx,
             self.live_shares.downgrade(),
-            format!("Share your live location for {label}?"),
-            "Everyone in this chat will see where you are until you stop or the time runs out. \
-             macOS may ask whether this app can use your location.",
-            "Share",
+            t!("chat-live-share-title", duration = label),
+            t!("chat-live-share-description"),
+            t!("chat-live-share"),
             false,
             move |shares, _, cx| shares.start(room_id.clone(), duration, cx),
         );
@@ -1972,18 +1956,13 @@ impl ChatView {
                 .py_2()
                 .map(theme::top_bar)
                 .child(Icon::new(Lucide::MapPin).text_color(theme::link()))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_small()
-                        .child(format!("You\u{2019}re sharing your live location until {}", format::time(until))),
-                )
-                .child(Button::new("stop-live-share").small().danger().label("Stop").on_click(cx.listener(
-                    |this, _, _, cx| {
+                .child(div().flex_1().text_small().child(t!("chat-live-sharing-until", time = format::time(until))))
+                .child(Button::new("stop-live-share").small().danger().label(t!("chat-live-stop")).on_click(
+                    cx.listener(|this, _, _, cx| {
                         let room_id = this.room.id.clone();
                         this.live_shares.update(cx, |shares, cx| shares.stop(&room_id, cx));
-                    },
-                ))),
+                    }),
+                )),
         )
     }
 
@@ -1992,11 +1971,7 @@ impl ChatView {
         let request = self.join_requests.iter().find(|r| !self.answering.contains(&r.user_id))?.clone();
         let others = self.join_requests.len().saturating_sub(1 + self.answering.len());
         // (`answering` only holds people still in the list.)
-        let title = match others {
-            0 => format!("{} asks to join", request.name),
-            1 => format!("{} and 1 other ask to join", request.name),
-            n => format!("{} and {n} others ask to join", request.name),
-        };
+        let title = t!("chat-join-request", name = request.name.as_str(), others = others);
         let detail = request.reason.clone().unwrap_or_else(|| request.user_id.to_string());
         let (decline_id, admit_id) = (request.user_id.clone(), request.user_id.clone());
         let decline = cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -2019,8 +1994,8 @@ impl ChatView {
                         .child(div().truncate().text_small().font_weight(FontWeight::MEDIUM).child(title))
                         .child(div().truncate().text_caption().text_color(theme::text_muted()).child(detail)),
                 )
-                .child(Button::new("request-decline").ghost().small().label("Decline").on_click(decline))
-                .child(Button::new("request-admit").primary().small().label("Let in").on_click(admit)),
+                .child(Button::new("request-decline").ghost().small().label(t!("common-decline")).on_click(decline))
+                .child(Button::new("request-admit").primary().small().label(t!("chat-join-admit")).on_click(admit)),
         )
     }
 
@@ -2031,17 +2006,10 @@ impl ChatView {
         let warning = self.identity_warnings.first()?.clone();
         let more = self.identity_warnings.len() - 1;
         let text = if warning.was_verified {
-            format!(
-                "{}\u{2019}s verified identity has changed. Verify them again before sharing anything sensitive.",
-                warning.name
-            )
+            t!("chat-identity-changed-verified", name = warning.name.as_str(), more = more)
         } else {
-            format!(
-                "{}\u{2019}s identity has changed. Make sure it is really them before sharing anything sensitive.",
-                warning.name
-            )
+            t!("chat-identity-changed", name = warning.name.as_str(), more = more)
         };
-        let text = if more > 0 { format!("{text} ({more} more people too)") } else { text };
         let verify_id = warning.user_id.clone();
         let accept_id = warning.user_id.clone();
         Some(
@@ -2057,14 +2025,14 @@ impl ChatView {
                     Button::new("identity-verify")
                         .primary()
                         .small()
-                        .label("Verify")
+                        .label(t!("common-verify"))
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::VerifyUser(verify_id.clone())))),
                 )
                 .child(
                     Button::new("identity-accept")
                         .ghost()
                         .small()
-                        .label(if warning.was_verified { "Withdraw verification" } else { "Accept" })
+                        .label(if warning.was_verified { t!("chat-identity-withdraw") } else { t!("common-accept") })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let session = this.session.clone();
                             let user_id = accept_id.clone();
@@ -2334,16 +2302,16 @@ impl ChatView {
 
     fn confirm_delete(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
-        let text = "It will be removed for everyone in the chat.";
-        super::confirm(window, cx, view, "Delete message?", text, "Delete", true, move |this, window, cx| {
+        let (title, text) = (t!("chat-delete-confirm-title"), t!("chat-delete-confirm-description"));
+        super::confirm(window, cx, view, title, text, t!("common-delete"), true, move |this, window, cx| {
             this.delete(target.clone(), window, cx)
         });
     }
 
     fn confirm_end_poll(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity().downgrade();
-        let text = "Nobody can vote after this, and everyone sees the results.";
-        super::confirm(window, cx, view, "End poll?", text, "End poll", false, move |this, window, cx| {
+        let (title, text) = (t!("chat-end-poll-confirm-title"), t!("chat-end-poll-confirm-description"));
+        super::confirm(window, cx, view, title, text, t!("common-end-poll"), false, move |this, window, cx| {
             let Some(timeline) = this.timeline_for(target.thread.as_ref()) else { return };
             let Some(poll) = target.event.event_id.clone() else { return };
             this.report_failure(async move { timeline.end_poll(&poll).await }, window, cx);
@@ -2365,7 +2333,7 @@ impl ChatView {
         match microphone_access() {
             MicAccess::Allowed => self.begin_recording(window, cx),
             MicAccess::Denied => window.push_notification(
-                Notification::error(format!("Microphone access is off for this app. {}", crate::audio::TURN_ON)),
+                Notification::error(t!("chat-microphone-off", turn_on = crate::audio::turn_on())),
                 cx,
             ),
             MicAccess::NotAsked => {
@@ -2458,7 +2426,7 @@ impl ChatView {
             (None, None) => return,
         };
         if (samples.len() as f64) < rate * 0.5 {
-            window.push_notification(Notification::info("Too short to send"), cx);
+            window.push_notification(Notification::info(t!("chat-voice-too-short")), cx);
             return;
         }
         let mut route = self.send_route(cx);
@@ -2478,7 +2446,7 @@ impl ChatView {
         let discard = Button::new("cancel-recording")
             .ghost()
             .icon(Icon::new(Lucide::Trash).size(px(20.)))
-            .on_hover(super::float::tip("Discard"))
+            .on_hover(super::float::tip(t!("common-discard")))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.recording = None;
                 cx.notify();
@@ -2486,7 +2454,7 @@ impl ChatView {
         let send = Button::new("send-recording")
             .primary()
             .icon(Icon::new(Lucide::Send).size(px(18.)))
-            .label("Send")
+            .label(t!("common-send"))
             .on_click(cx.listener(|this, _, window, cx| this.send_recording(window, cx)));
         let Some(recorder) = &recording.recorder else {
             // Recorded: listen before sending.
@@ -2504,7 +2472,11 @@ impl ChatView {
                         Button::new("preview-recording")
                             .ghost()
                             .icon(Icon::new(if playing { Lucide::Pause } else { Lucide::Play }).size(px(20.)))
-                            .on_hover(super::float::tip(if playing { "Pause" } else { "Listen" }))
+                            .on_hover(super::float::tip(if playing {
+                                t!("chat-voice-pause")
+                            } else {
+                                t!("chat-voice-listen")
+                            }))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
                     )
                     .child(progress_bar(played as f32))
@@ -2531,13 +2503,13 @@ impl ChatView {
                 .child(div().w(px(48.)).text_body().child(format::duration(seconds as u64)))
                 .child(progress_bar(level))
                 .when(at_limit, |this| {
-                    this.child(div().text_small().text_color(theme::text_muted()).child("Limit reached"))
+                    this.child(div().text_small().text_color(theme::text_muted()).child(t!("chat-voice-limit")))
                 })
                 .child(
                     Button::new("stop-recording")
                         .ghost()
                         .icon(Icon::new(Lucide::Square).size(px(18.)))
-                        .on_hover(super::float::tip("Stop and listen"))
+                        .on_hover(super::float::tip(t!("chat-voice-stop")))
                         .on_click(cx.listener(|this, _, window, cx| this.review_recording(window, cx))),
                 )
                 .child(send)
@@ -3020,7 +2992,7 @@ impl ChatView {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Attach".into()),
+            prompt: Some(t!("chat-attach-prompt").into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = paths.await {
@@ -3036,8 +3008,10 @@ impl ChatView {
             if !meta.is_file() {
                 continue;
             }
-            let name =
-                path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "file".to_owned());
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| t!("chat-attach-fallback-name"));
             let is_image = path
                 .extension()
                 .and_then(|ext| ext.to_str())
@@ -3053,7 +3027,7 @@ impl ChatView {
     }
 
     fn attach_image(&mut self, image: Image, cx: &mut Context<Self>) {
-        let filename = format!("Pasted image.{}", image.format.extension());
+        let filename = t!("chat-pasted-image", extension = image.format.extension());
         self.attachments.push(Attachment {
             name: filename.clone().into(),
             size: image.bytes.len() as u64,
@@ -3159,13 +3133,15 @@ impl ChatView {
     fn compose_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (icon, title, text) = match &self.compose {
             Compose::Message => return None,
-            Compose::Reply { name, text, .. } => (Lucide::Reply, format!("Reply to {name}"), text.clone()),
-            Compose::Edit { text, .. } => (Lucide::Pencil, "Edit message".to_owned(), text.clone()),
+            Compose::Reply { name, text, .. } => {
+                (Lucide::Reply, t!("chat-reply-to", name = name.as_str()), text.clone())
+            }
+            Compose::Edit { text, .. } => (Lucide::Pencil, t!("chat-edit-message"), text.clone()),
             Compose::ThreadReply { reply_to: Some(_), name, text, .. } => {
-                (Lucide::Reply, format!("Reply to {name} in thread"), text.clone())
+                (Lucide::Reply, t!("chat-reply-to-in-thread", name = name.as_str()), text.clone())
             }
             Compose::ThreadReply { reply_to: None, name, text, .. } => {
-                (Lucide::MessagesSquare, format!("Reply in {name}'s thread"), text.clone())
+                (Lucide::MessagesSquare, t!("chat-reply-in-thread-of", name = name.as_str()), text.clone())
             }
         };
         Some(
@@ -3209,13 +3185,15 @@ impl ChatView {
             .ghost()
             .icon(Icon::new(Lucide::Ellipsis))
             .selected(self.calendar.is_some() || self.thread_list.is_some())
-            .on_hover(super::float::tip("More"));
+            .on_hover(super::float::tip(t!("chat-more")));
         super::float::dropdown("chat-more-menu", button, false, move |menu, _, _| {
             let (calendar, threads) = (view.clone(), view.clone());
-            menu.item(PopupMenuItem::new("Jump to date…").icon(Lucide::CalendarDays).on_click(move |_, window, cx| {
-                calendar.update(cx, |this, cx| this.toggle_calendar(window, cx)).ok();
-            }))
-            .item(PopupMenuItem::new("Threads").icon(Lucide::MessagesSquare).on_click(
+            menu.item(PopupMenuItem::new(t!("chat-menu-jump-to-date")).icon(Lucide::CalendarDays).on_click(
+                move |_, window, cx| {
+                    calendar.update(cx, |this, cx| this.toggle_calendar(window, cx)).ok();
+                },
+            ))
+            .item(PopupMenuItem::new(t!("common-threads")).icon(Lucide::MessagesSquare).on_click(
                 move |_, _, cx| {
                     threads.update(cx, |this, cx| this.toggle_thread_list(cx)).ok();
                 },
@@ -3226,25 +3204,29 @@ impl ChatView {
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let typing = match self.typing.as_slice() {
             [] => None,
-            [_] if self.room.is_direct => Some("typing…".to_owned()),
-            [one] => Some(format!("{one} is typing…")),
-            [one, two] => Some(format!("{one} and {two} are typing…")),
-            [one, rest @ ..] => Some(format!("{one} and {} others are typing…", rest.len())),
+            [_] if self.room.is_direct => Some(t!("chat-typing-direct")),
+            [one] => Some(t!("chat-typing-one", name = one.as_str())),
+            [one, two] => Some(t!("chat-typing-two", first = one.as_str(), second = two.as_str())),
+            [one, rest @ ..] => Some(t!("chat-typing-many", name = one.as_str(), others = rest.len())),
         };
         let subtitle: SharedString = match typing.clone() {
             Some(text) => text.into(),
             None if self.room.is_direct => match self.presence {
-                Some(work_chat_core::people::Presence::Online) => "online".into(),
-                Some(work_chat_core::people::Presence::Away) => "away".into(),
+                Some(work_chat_core::people::Presence::Online) => t!("chat-online").into(),
+                Some(work_chat_core::people::Presence::Away) => t!("chat-away").into(),
                 Some(work_chat_core::people::Presence::LastSeen(secs)) => last_seen(secs).into(),
-                None => "direct chat".into(),
+                None => t!("chat-direct").into(),
             },
             None => {
                 let members = match self.room.members {
-                    0 => "group".to_owned(),
+                    0 => t!("chat-group"),
                     n => format::members(n),
                 };
-                if self.room.is_encrypted { members.into() } else { format!("{members} \u{b7} not encrypted").into() }
+                if self.room.is_encrypted {
+                    members.into()
+                } else {
+                    t!("chat-members-not-encrypted", members = members).into()
+                }
             }
         };
         h_flex()
@@ -3284,7 +3266,7 @@ impl ChatView {
                                         .flex_none()
                                         .text_color(theme::text_muted())
                                         .child(Icon::new(Lucide::Lock).size(px(13.)))
-                                        .on_hover(super::float::tip("End-to-end encrypted")),
+                                        .on_hover(super::float::tip(t!("common-encrypted"))),
                                 )
                             }),
                     )
@@ -3308,7 +3290,7 @@ impl ChatView {
                     Button::new("start-call")
                         .ghost()
                         .icon(Icon::new(Lucide::Phone))
-                        .on_hover(super::float::tip("Call"))
+                        .on_hover(super::float::tip(t!("common-call")))
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.confirm_call(window, cx);
@@ -3319,7 +3301,7 @@ impl ChatView {
                 Button::new("open-find")
                     .ghost()
                     .icon(Icon::new(Lucide::Search))
-                    .on_hover(super::float::tip("Search in this chat"))
+                    .on_hover(super::float::tip(t!("common-search-chat")))
                     .selected(self.find.is_some())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -3336,7 +3318,7 @@ impl ChatView {
                     Button::new("open-calendar")
                         .ghost()
                         .icon(Icon::new(Lucide::CalendarDays))
-                        .on_hover(super::float::tip("Jump to date"))
+                        .on_hover(super::float::tip(t!("common-jump-to-date")))
                         .selected(self.calendar.is_some())
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
@@ -3347,7 +3329,7 @@ impl ChatView {
                     Button::new("open-thread-list")
                         .ghost()
                         .icon(Icon::new(Lucide::MessagesSquare))
-                        .on_hover(super::float::tip("Threads"))
+                        .on_hover(super::float::tip(t!("common-threads")))
                         .selected(self.thread_list.is_some())
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
@@ -3391,27 +3373,34 @@ impl Drop for Recording {
 /// "last seen 5 minutes ago", roughly.
 fn last_seen(secs: u64) -> String {
     match secs {
-        0..60 => "last seen just now".to_owned(),
-        60..3600 => format!("last seen {} min ago", secs / 60),
-        3600..86_400 => format!("last seen {} h ago", secs / 3600),
+        0..60 => t!("chat-last-seen-now"),
+        60..3600 => {
+            let minutes = secs / 60;
+            t!("chat-last-seen-minutes", minutes = minutes)
+        }
+        3600..86_400 => {
+            let hours = secs / 3600;
+            t!("chat-last-seen-hours", hours = hours)
+        }
         _ => match secs / 86_400 {
-            1 => "last seen yesterday".to_owned(),
-            days if days < 7 => format!("last seen {days} days ago"),
-            _ => "last seen a long time ago".to_owned(),
+            1 => t!("chat-last-seen-yesterday"),
+            days if days < 7 => t!("chat-last-seen-days", days = days),
+            _ => t!("chat-last-seen-long-ago"),
         },
     }
 }
 
 /// A one-line quote of a message for the composer banner.
 fn preview_text(event: &EventEntry) -> String {
-    event.text().map(|text| text.lines().next().unwrap_or_default().to_owned()).unwrap_or_else(|| match &event.body {
-        work_chat_core::timeline::EventBody::Image(_) => "🖼 Photo".to_owned(),
-        work_chat_core::timeline::EventBody::Video(_) => "🎬 Video".to_owned(),
-        work_chat_core::timeline::EventBody::File(item) | work_chat_core::timeline::EventBody::Audio(item) => {
-            format!("📎 {}", item.filename)
-        }
-        _ => "Message".to_owned(),
-    })
+    use work_chat_core::timeline::{EventBody, Summary};
+    let summary = match (event.text(), &event.body) {
+        (Some(text), _) => Summary::Text(text.to_owned()).first_line(),
+        (None, EventBody::Image(_)) => Summary::Photo,
+        (None, EventBody::Video(_)) => Summary::Video,
+        (None, EventBody::File(item) | EventBody::Audio(item)) => Summary::File(item.filename.clone()),
+        _ => Summary::Message,
+    };
+    crate::summary::summary(&summary)
 }
 
 impl Render for ChatView {
@@ -3527,17 +3516,17 @@ impl Render for ChatView {
                                 .py_3()
                                 .gap_3()
                                 .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(div().child("This room has been replaced and is no longer active."))
-                                        .children(reason.map(|reason| {
+                                    v_flex().flex_1().min_w_0().child(div().child(t!("chat-replaced"))).children(
+                                        reason.map(|reason| {
                                             div().text_small().text_color(theme::text_muted()).child(reason)
-                                        })),
+                                        }),
+                                    ),
                                 )
-                                .child(Button::new("open-successor").primary().label("Go to the new room").on_click(
-                                    cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::OpenLink(link.clone()))),
-                                )),
+                                .child(
+                                    Button::new("open-successor").primary().label(t!("chat-open-successor")).on_click(
+                                        cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::OpenLink(link.clone()))),
+                                    ),
+                                ),
                         )
                     })
                     .children(self.recording_bar(cx))
@@ -3561,17 +3550,17 @@ impl Render for ChatView {
                                         true,
                                         move |menu, _, _| {
                                             let (files, poll) = (view.clone(), view.clone());
-                                            let live = |label: &'static str, minutes: u64| {
+                                            let live = |label: String, minutes: u64| {
                                                 let view = view.clone();
-                                                PopupMenuItem::new(format!("Live location for {label}"))
+                                                PopupMenuItem::new(t!("chat-live-menu", duration = label.as_str()))
                                                     .icon(Icon::new(Lucide::MapPin))
                                                     .on_click(move |_, window, cx| {
-                                                        let view = view.clone();
+                                                        let (view, label) = (view.clone(), label.clone());
                                                         super::float::in_parent(window, cx, move |window, cx| {
                                                             view.update(cx, |this, cx| {
                                                                 this.confirm_live_share(
                                                                     Duration::from_secs(minutes * 60),
-                                                                    label,
+                                                                    &label,
                                                                     window,
                                                                     cx,
                                                                 )
@@ -3581,14 +3570,14 @@ impl Render for ChatView {
                                                     })
                                             };
                                             menu.item(
-                                                PopupMenuItem::new("Photo or file\u{2026}")
+                                                PopupMenuItem::new(t!("chat-attach-file"))
                                                     .icon(Icon::new(Lucide::Paperclip))
                                                     .on_click(move |_, _, cx| {
                                                         files.update(cx, |this, cx| this.pick_files(cx)).ok();
                                                     }),
                                             )
                                             .item(
-                                                PopupMenuItem::new("Poll\u{2026}")
+                                                PopupMenuItem::new(t!("chat-attach-poll"))
                                                     .icon(Icon::new(Lucide::ChartBar))
                                                     .on_click(move |_, window, cx| {
                                                         let poll = poll.clone();
@@ -3601,9 +3590,9 @@ impl Render for ChatView {
                                                     }),
                                             )
                                             .separator()
-                                            .item(live("15 minutes", 15))
-                                            .item(live("1 hour", 60))
-                                            .item(live("8 hours", 8 * 60))
+                                            .item(live(t!("chat-live-15m"), 15))
+                                            .item(live(t!("chat-live-1h"), 60))
+                                            .item(live(t!("chat-live-8h"), 8 * 60))
                                         },
                                     ))
                                 })
@@ -3624,7 +3613,11 @@ impl Render for ChatView {
                                                     .size(px(22.))
                                                     .text_color(theme::link()),
                                             )
-                                            .on_hover(super::float::tip(if editing { "Save" } else { "Send" }))
+                                            .on_hover(super::float::tip(if editing {
+                                                t!("common-save")
+                                            } else {
+                                                t!("common-send")
+                                            }))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.send(window, cx);
                                                 this.focus_composer(window, cx);
@@ -3637,7 +3630,7 @@ impl Render for ChatView {
                                             .ghost()
                                             .flex_none()
                                             .icon(Icon::new(Lucide::Mic).size(px(22.)))
-                                            .on_hover(super::float::tip("Record a voice message"))
+                                            .on_hover(super::float::tip(t!("chat-record-voice-tip")))
                                             .on_click(
                                                 cx.listener(|this, _, window, cx| this.start_recording(window, cx)),
                                             ),

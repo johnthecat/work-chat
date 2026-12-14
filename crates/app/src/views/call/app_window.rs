@@ -46,7 +46,7 @@ pub fn open(session: Session, room_id: OwnedRoomId, room_name: String, intent: C
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
-            title: Some(format!("Call \u{2014} {room_name}").into()),
+            title: Some(t!("call-window-title", room = room_name.as_str()).into()),
             ..Default::default()
         }),
         window_min_size: Some(size(px(480.), px(360.))),
@@ -87,11 +87,7 @@ impl CallWindow {
             return Self {
                 webview: None,
                 _widget: None,
-                error: Some(
-                    "Calls need the app to run from its bundle (scripts/dev-bundle.sh), \
-                     which tells macOS what the camera and microphone are for."
-                        .to_owned(),
-                ),
+                error: Some(t!("call-needs-bundle")),
                 last_size: None,
                 _tasks: Vec::new(),
             };
@@ -123,7 +119,7 @@ impl CallWindow {
         let webview = match built {
             Ok(webview) => webview,
             Err(error) => {
-                self.error = Some(format!("The call view didn\u{2019}t start: {error}"));
+                self.error = Some(t!("call-view-failed", error = error.to_string()));
                 cx.notify();
                 return;
             }
@@ -169,7 +165,7 @@ impl Render for CallWindow {
         }
         let message = match (&self.error, &self.webview) {
             (Some(error), _) => Some(error.clone()),
-            (None, None) => Some("Starting the call\u{2026}".to_owned()),
+            (None, None) => Some(t!("call-starting")),
             _ => None,
         };
         div()

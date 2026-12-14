@@ -103,7 +103,8 @@ impl Render for LeaveSpaceDialog {
         let rows = others.iter().enumerate().map(|(ix, room)| {
             let id = room.id.clone();
             let checked = self.picked.contains(&room.id);
-            let label = if room.is_space { format!("{} (space)", room.name) } else { room.name.clone() };
+            let label =
+                if room.is_space { t!("leave-space-room", name = room.name.as_str()) } else { room.name.clone() };
             v_flex()
                 .px_4()
                 .py_1()
@@ -119,43 +120,30 @@ impl Render for LeaveSpaceDialog {
                 )))
                 .when(room.is_last_admin, |this| {
                     this.child(
-                        div()
-                            .pl_6()
-                            .text_caption()
-                            .text_color(theme::danger())
-                            .child("You are its only admin: nobody will be able to manage it."),
+                        div().pl_6().text_caption().text_color(theme::danger()).child(t!("leave-room-last-admin")),
                     )
                 })
         });
         let picked = others.iter().filter(|room| self.picked.contains(&room.id)).count();
         let all = picked == others.len();
         Modal::new("leave-space", modal::emit(cx, || LeaveSpaceEvent::Close))
-            .title(format!("Leave \u{201c}{}\u{201d}?", self.name))
+            .title(t!("common-leave-title", name = self.name.as_str()))
             .width(px(460.))
             .max_height(px(600.))
             .when(space_last_admin, |this| {
-                this.child(
-                    div()
-                        .text_small()
-                        .text_color(theme::danger())
-                        .child("You are the space's only admin: nobody will be able to manage it."),
-                )
+                this.child(div().text_small().text_color(theme::danger()).child(t!("leave-space-last-admin")))
             })
             .when(self.loading, |this| this.child(h_flex().justify_center().py_3().child(Spinner::new())))
             .when(!self.loading && !others.is_empty(), |this| {
                 this.child(
                     h_flex()
                         .child(
-                            div()
-                                .flex_1()
-                                .text_small()
-                                .text_color(theme::text_muted())
-                                .child("Also leave these rooms:"),
+                            div().flex_1().text_small().text_color(theme::text_muted()).child(t!("leave-also-rooms")),
                         )
                         .child(
                             Button::new("leave-toggle-all")
                                 .ghost()
-                                .label(if all { "Keep all" } else { "Pick all" })
+                                .label(if all { t!("leave-keep-all") } else { t!("leave-pick-all") })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if all {
                                         this.picked.clear();
@@ -169,7 +157,7 @@ impl Render for LeaveSpaceDialog {
                 .list(v_flex().children(rows))
             })
             .when(!self.loading && others.is_empty() && self.error.is_none(), |this| {
-                this.child(div().text_small().text_color(theme::text_muted()).child("You are in none of its rooms."))
+                this.child(div().text_small().text_color(theme::text_muted()).child(t!("leave-no-rooms")))
             })
             .error(self.error.clone())
             .footer(
@@ -179,17 +167,13 @@ impl Render for LeaveSpaceDialog {
                     .child(
                         Button::new("leave-space-cancel")
                             .ghost()
-                            .label("Cancel")
+                            .label(t!("common-cancel"))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(LeaveSpaceEvent::Close))),
                     )
                     .child(
                         Button::new("leave-space-confirm")
                             .danger()
-                            .label(match picked {
-                                0 => "Leave space".to_owned(),
-                                1 => "Leave space and 1 room".to_owned(),
-                                n => format!("Leave space and {n} rooms"),
-                            })
+                            .label(t!("leave-confirm", count = picked))
                             .loading(self.busy)
                             .disabled(self.loading)
                             .on_click(cx.listener(|this, _, _, cx| this.leave(cx))),

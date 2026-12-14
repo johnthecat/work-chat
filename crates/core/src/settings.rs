@@ -42,14 +42,6 @@ pub enum ThemeChoice {
 impl ThemeChoice {
     /// Every choice, in the order they are offered.
     pub const ALL: [Self; 3] = [Self::System, Self::Day, Self::Night];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::System => "System",
-            Self::Day => "Day",
-            Self::Night => "Night",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

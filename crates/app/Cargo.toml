@@ -31,6 +31,11 @@ chrono.workspace = true
 url.workspace = true
 serde_json.workspace = true
 mime_guess = "2"
+# Text in the user's language (i18n.rs): Fluent files, embedded; `fl!` checks
+# every message and its arguments against the English one at build time.
+i18n-embed = { version = "=0.16.0", features = ["fluent-system", "desktop-requester"] }
+i18n-embed-fl = "=0.10.1"
+rust-embed = "=8.14.0"
 # Calls: Element Call in a native web view (WKWebView, WebView2; WebKitGTK
 # on Linux, below).
 wry = { version = "=0.58.2", default-features = false }

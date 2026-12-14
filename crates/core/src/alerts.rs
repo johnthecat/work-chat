@@ -34,7 +34,7 @@ pub struct Alert {
     /// The message mentions the user (or matches one of their keywords).
     pub is_highlight: bool,
     /// A short, single-line summary of the message, when it could be read.
-    pub text: Option<String>,
+    pub text: Option<crate::timeline::Summary>,
     pub kind: AlertKind,
 }
 
@@ -138,7 +138,7 @@ async fn to_alert(notification: Notification, room: Room, client: &Client) -> Op
 
 /// `None` for events that should not alert at all (edits, reactions, state);
 /// `Some(None)` for messages whose content could not be read.
-fn message_text(event: &AnySyncTimelineEvent) -> Option<Option<String>> {
+fn message_text(event: &AnySyncTimelineEvent) -> Option<Option<crate::timeline::Summary>> {
     let AnySyncTimelineEvent::MessageLike(event) = event else { return None };
     match event {
         AnySyncMessageLikeEvent::RoomMessage(message) => {
@@ -154,6 +154,5 @@ fn message_text(event: &AnySyncTimelineEvent) -> Option<Option<String>> {
         other if other.original_content().is_none() => return None,
         _ => {}
     }
-    let text = crate::timeline::event_summary(event)?;
-    Some(Some(text.lines().next().unwrap_or_default().to_owned()))
+    Some(Some(crate::timeline::event_summary(event)?.first_line()))
 }

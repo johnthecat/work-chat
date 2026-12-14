@@ -127,14 +127,16 @@ pub fn encode(samples: &[f32], rate: f64) -> Result<Voice> {
 
 pub use imp::{Player, Recorder, microphone_access, request_microphone};
 
-/// Where the user turns microphone access back on.
-pub const TURN_ON: &str = if cfg!(target_os = "macos") {
-    "Turn it on in System Settings \u{2192} Privacy & Security \u{2192} Microphone."
-} else if cfg!(windows) {
-    "Check Settings \u{2192} Privacy & security \u{2192} Microphone."
-} else {
-    "Check that a microphone is connected and not muted in the sound settings."
-};
+/// Where the user turns microphone access back on, in the user's language.
+pub fn turn_on() -> String {
+    if cfg!(target_os = "macos") {
+        t!("audio-turn-on-macos")
+    } else if cfg!(windows) {
+        t!("audio-turn-on-windows")
+    } else {
+        t!("audio-turn-on-linux")
+    }
+}
 
 /// Whether the app may use the microphone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,7 +194,7 @@ mod imp {
         };
         // SAFETY: the description outlives the call, which copies it.
         unsafe { AVAudioFormat::initWithStreamDescription(AVAudioFormat::alloc(), NonNull::from_mut(&mut desc)) }
-            .context("the Opus format is not available")
+            .with_context(|| t!("audio-opus-unavailable"))
     }
 
     fn float_format(rate: f64, channels: u32) -> Result<Retained<AVAudioFormat>> {
@@ -206,26 +208,26 @@ mod imp {
                 false,
             )
         }
-        .context("the audio format is not available")
+        .with_context(|| t!("audio-format-unavailable"))
     }
 
     pub fn encode_opus(samples: &[f32], rate: f64) -> Result<(Vec<Vec<u8>>, u16)> {
         if samples.is_empty() {
-            bail!("nothing was recorded");
+            bail!(t!("audio-nothing-recorded"));
         }
         let input_format = float_format(rate, 1)?;
         let opus = opus_format(1)?;
-        let frames = u32::try_from(samples.len()).context("the recording is too long")?;
+        let frames = u32::try_from(samples.len()).with_context(|| t!("audio-recording-too-long"))?;
         // SAFETY: AVFoundation calls with live objects; the buffer is filled
         // within its capacity, and the input block runs only during
         // `convert`, while everything it touches is alive.
         unsafe {
             let converter = AVAudioConverter::initFromFormat_toFormat(AVAudioConverter::alloc(), &input_format, &opus)
-                .context("Opus encoding is not available")?;
+                .with_context(|| t!("audio-encoding-unavailable"))?;
             converter.setBitRate(BITRATE);
             let pcm =
                 AVAudioPCMBuffer::initWithPCMFormat_frameCapacity(AVAudioPCMBuffer::alloc(), &input_format, frames)
-                    .context("allocating audio")?;
+                    .with_context(|| t!("audio-allocating"))?;
             let channel = *pcm.floatChannelData();
             std::ptr::copy_nonoverlapping(samples.as_ptr(), channel.as_ptr(), samples.len());
             pcm.setFrameLength(frames);
@@ -255,13 +257,16 @@ mod imp {
                     &*block as *const _ as *mut _,
                 );
                 if status == AVAudioConverterOutputStatus::Error {
-                    return Err(anyhow!("encoding failed: {}", error.as_deref().map_or_default(describe)));
+                    return Err(anyhow!(t!(
+                        "audio-encoding-failed",
+                        error = error.as_deref().map_or_default(describe)
+                    )));
                 }
                 let data = out.data().as_ptr().cast::<u8>();
                 let descriptions = out.packetDescriptions();
                 for index in 0..out.packetCount() as usize {
                     let desc = *descriptions.add(index);
-                    let start = usize::try_from(desc.mStartOffset).context("a bad packet")?;
+                    let start = usize::try_from(desc.mStartOffset).with_context(|| t!("audio-bad-packet"))?;
                     let bytes = std::slice::from_raw_parts(data.add(start), desc.mDataByteSize as usize);
                     packets.push(bytes.to_vec());
                 }
@@ -277,7 +282,7 @@ mod imp {
     pub fn decode_opus(ogg: &OggOpus) -> Result<Vec<f32>> {
         let channels = u32::from(ogg.channels);
         if !(1..=2).contains(&channels) {
-            bail!("voice messages with {channels} channels aren\u{2019}t supported");
+            bail!(t!("audio-channels-unsupported", channels = channels));
         }
         let opus = opus_format(channels)?;
         let output_format = float_format(f64::from(OPUS_RATE), channels)?;
@@ -285,7 +290,7 @@ mod imp {
         // `current` until the converter asks for the next one.
         unsafe {
             let converter = AVAudioConverter::initFromFormat_toFormat(AVAudioConverter::alloc(), &opus, &output_format)
-                .context("Opus decoding is not available")?;
+                .with_context(|| t!("audio-decoding-unavailable"))?;
             let next = Cell::new(0usize);
             let current: RefCell<Option<Retained<AVAudioCompressedBuffer>>> = RefCell::new(None);
             let block = RcBlock::new(|_: u32, status: NonNull<AVAudioConverterInputStatus>| -> *mut AVAudioBuffer {
@@ -324,7 +329,7 @@ mod imp {
                     &output_format,
                     capacity,
                 )
-                .context("allocating audio")?;
+                .with_context(|| t!("audio-allocating"))?;
                 let mut error = None;
                 let status = converter.convertToBuffer_error_withInputFromBlock(
                     &out,
@@ -332,7 +337,10 @@ mod imp {
                     &*block as *const _ as *mut _,
                 );
                 if status == AVAudioConverterOutputStatus::Error {
-                    return Err(anyhow!("decoding failed: {}", error.as_deref().map_or_default(describe)));
+                    return Err(anyhow!(t!(
+                        "audio-decoding-failed",
+                        error = error.as_deref().map_or_default(describe)
+                    )));
                 }
                 let frames = out.frameLength() as usize;
                 let data = out.floatChannelData();
@@ -396,7 +404,7 @@ mod imp {
                 let rate = format.sampleRate();
                 let channels = format.channelCount() as usize;
                 if rate <= 0.0 || channels == 0 {
-                    bail!("no microphone is available");
+                    bail!(t!("audio-no-microphone"));
                 }
                 let capture = Arc::new(Capture::new(rate));
                 let tap_capture = capture.clone();
@@ -420,7 +428,7 @@ mod imp {
                 engine.prepare();
                 engine
                     .startAndReturnError()
-                    .map_err(|error| anyhow!("the microphone didn\u{2019}t start: {}", describe(&error)))?;
+                    .map_err(|error| anyhow!(t!("audio-microphone-failed", error = describe(&error))))?;
                 Ok(Self { engine, capture })
             }
         }
@@ -466,7 +474,7 @@ mod imp {
             let data = NSData::with_bytes(wav);
             // SAFETY: plain AVFoundation calls.
             let player = unsafe { AVAudioPlayer::initWithData_error(AVAudioPlayer::alloc(), &data) }
-                .map_err(|error| anyhow!("can\u{2019}t play this: {}", describe(&error)))?;
+                .map_err(|error| anyhow!(t!("audio-cannot-play", error = describe(&error))))?;
             // SAFETY: as above.
             unsafe {
                 player.setEnableRate(true);

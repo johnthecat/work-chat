@@ -92,7 +92,7 @@ mod macos {
                     self.item
                         .error()
                         .map(|error| error.localizedDescription().to_string())
-                        .unwrap_or_else(|| "This video can't be played".to_owned())
+                        .unwrap_or_else(|| t!("video-cannot-play"))
                 })
             }
         }

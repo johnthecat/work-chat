@@ -71,7 +71,7 @@ impl LiveShares {
         self.ensure_locator();
         if self.locator.as_ref().is_some_and(|l| l.access() == Access::Denied) {
             self.end_all_if_idle();
-            cx.emit(LiveShareFailed(format!("Location access is off for this app. {}", crate::location::TURN_ON)));
+            cx.emit(LiveShareFailed(t!("live-access-off", turn_on = crate::location::turn_on())));
             return;
         }
         self.starting.insert(room_id.clone());
@@ -172,18 +172,13 @@ impl LiveShares {
         match locator.access() {
             Access::Denied => {
                 self.stop_all(cx);
-                cx.emit(LiveShareFailed(format!(
-                    "Location isn\u{2019}t available, so live location sharing stopped. {}",
-                    crate::location::TURN_ON
-                )));
+                cx.emit(LiveShareFailed(t!("live-unavailable", turn_on = crate::location::turn_on())));
                 return;
             }
             Access::Asking => {
                 if self.asking_since.is_some_and(|since| since.elapsed() > ACCESS_WAIT) {
                     self.stop_all(cx);
-                    cx.emit(LiveShareFailed(
-                        "No answer to the location permission question, so sharing stopped.".to_owned(),
-                    ));
+                    cx.emit(LiveShareFailed(t!("live-no-answer")));
                 }
                 return;
             }

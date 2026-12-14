@@ -30,7 +30,7 @@ pub fn render(list: &ChatList, _: &mut Window, cx: &mut Context<ChatList>) -> im
     let mut items: Vec<AnyElement> = vec![
         item(
             "folder-all",
-            "All chats",
+            t!("common-all-chats"),
             Icon::new(IconName::Inbox).size(px(26.)).into_any_element(),
             Folder::All,
             &current,
@@ -39,7 +39,7 @@ pub fn render(list: &ChatList, _: &mut Window, cx: &mut Context<ChatList>) -> im
         ),
         item(
             "folder-people",
-            "People",
+            t!("common-people"),
             Icon::new(IconName::User).size(px(26.)).into_any_element(),
             Folder::People,
             &current,
@@ -76,7 +76,7 @@ pub fn render(list: &ChatList, _: &mut Window, cx: &mut Context<ChatList>) -> im
                 .text_color(theme::text_muted())
                 .hover(|this| this.text_color(theme::text()))
                 .child(Icon::new(Lucide::Settings).size(px(22.)))
-                .child(div().text_caption().child("Settings"))
+                .child(div().text_caption().child(t!("common-settings")))
                 .on_click(cx.listener(|_, event: &ClickEvent, _, cx| {
                     if event.standard_click() {
                         cx.emit(ChatListEvent::Settings(SettingsAction::Open(settings::Section::Account)));
@@ -92,16 +92,19 @@ fn account_button(list: &ChatList, cx: &mut Context<ChatList>) -> impl IntoEleme
     let user_id = list.session_user_id();
     let name = list.me().and_then(|me| me.name.clone()).unwrap_or_else(|| user_id.localpart().to_owned());
     let photo = list.me().and_then(|me| me.avatar.clone());
-    let button =
-        Button::new("rail-account").ghost().mx_1().py_2().h_auto().on_hover(super::float::tip("Your account")).child(
-            v_flex().items_center().gap_1().text_color(theme::text_muted()).child(avatar(
-                user_id.as_str(),
-                &name,
-                photo.as_ref(),
-                px(36.),
-                cx,
-            )),
-        );
+    let button = Button::new("rail-account")
+        .ghost()
+        .mx_1()
+        .py_2()
+        .h_auto()
+        .on_hover(super::float::tip(t!("rail-account")))
+        .child(v_flex().items_center().gap_1().text_color(theme::text_muted()).child(avatar(
+            user_id.as_str(),
+            &name,
+            photo.as_ref(),
+            px(36.),
+            cx,
+        )));
     super::float::dropdown("rail-account-menu", button, true, move |menu, _, cx| {
         let weak = weak.clone();
         settings::quick_menu(
@@ -116,7 +119,7 @@ fn account_button(list: &ChatList, cx: &mut Context<ChatList>) -> impl IntoEleme
 
 fn item(
     id: impl Into<gpui::ElementId>,
-    label: &str,
+    label: impl Into<SharedString>,
     icon: AnyElement,
     folder: Folder,
     current: &Folder,
@@ -127,7 +130,7 @@ fn item(
     let list = cx.entity().downgrade();
     let menu_folder = folder.clone();
     let color = if active { theme::link() } else { theme::text_muted() };
-    let label: SharedString = label.to_owned().into();
+    let label: SharedString = label.into();
     v_flex()
         .id(id.into())
         .relative()

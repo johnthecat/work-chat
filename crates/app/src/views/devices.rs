@@ -49,7 +49,7 @@ pub struct DevicesList {
 
 impl DevicesList {
     pub fn new(session: Session, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let password = cx.new(|cx| InputState::new(window, cx).placeholder("Your account password").masked(true));
+        let password = cx.new(|cx| InputState::new(window, cx).placeholder(t!("devices-password")).masked(true));
         cx.subscribe(&password, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.confirm(cx);
@@ -144,13 +144,13 @@ impl DevicesList {
     ) -> impl IntoElement + gpui::Styled + use<> {
         let name = device.label().to_owned();
         let (shield, shield_color, trust) = match device.is_verified {
-            Some(true) => (Lucide::ShieldCheck, theme::accent(), "Verified"),
-            Some(false) => (Lucide::ShieldAlert, theme::danger(), "Not verified"),
-            None => (Lucide::ShieldAlert, theme::text_muted(), "Unknown"),
+            Some(true) => (Lucide::ShieldCheck, theme::accent(), t!("common-verified")),
+            Some(false) => (Lucide::ShieldAlert, theme::danger(), t!("common-not-verified")),
+            None => (Lucide::ShieldAlert, theme::text_muted(), t!("devices-unknown")),
         };
         let mut details = vec![device.id.to_string()];
         if let Some(seen) = device.last_seen {
-            details.push(format!("last active {}", format::list_time(seen)));
+            details.push(t!("devices-last-active", time = format::list_time(seen)));
         }
         if let Some(ip) = &device.last_seen_ip {
             details.push(ip.clone());
@@ -166,14 +166,12 @@ impl DevicesList {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
-                            .when(device.is_current, |this| {
-                                this.child(div().text_caption().text_color(theme::link()).child("This device"))
-                            }),
-                    )
+                    .child(h_flex().gap_2().child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name)).when(
+                        device.is_current,
+                        |this| {
+                            this.child(div().text_caption().text_color(theme::link()).child(t!("devices-this-device")))
+                        },
+                    ))
                     .child(
                         h_flex()
                             .gap_1()
@@ -191,7 +189,7 @@ impl DevicesList {
                     Button::new(("device-sign-out", ix))
                         .ghost()
                         .small()
-                        .label("Sign out")
+                        .label(t!("common-sign-out"))
                         .disabled(self.busy || self.pending.is_some())
                         .on_click(cx.listener(move |this, _, _, cx| this.sign_out(target.clone(), None, cx))),
                 )
@@ -201,24 +199,9 @@ impl DevicesList {
     fn pending_step(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let pending = self.pending.as_ref()?;
         let (text, with_password) = match pending {
-            Pending::Password { device, .. } => (
-                format!(
-                    "Enter your password to sign out \u{201c}{}\u{201d}.",
-                    device.label()
-                ),
-                true,
-            ),
-            Pending::Browser { device, .. } => (
-                format!(
-                    "Confirm in the browser window that opened, then press Continue to sign out \u{201c}{}\u{201d}.",
-                    device.label()
-                ),
-                false,
-            ),
-            Pending::AccountPage => (
-                "Your account is managed by your sign-in provider. Finish signing the session out on the page that opened, then press Continue.".to_owned(),
-                false,
-            ),
+            Pending::Password { device, .. } => (t!("devices-sign-out-password", name = device.label()), true),
+            Pending::Browser { device, .. } => (t!("devices-sign-out-browser", name = device.label()), false),
+            Pending::AccountPage => (t!("devices-sign-out-account-page"), false),
         };
         Some(
             v_flex()
@@ -232,7 +215,7 @@ impl DevicesList {
                     h_flex()
                         .justify_end()
                         .gap_2()
-                        .child(Button::new("devices-step-cancel").ghost().small().label("Cancel").on_click(
+                        .child(Button::new("devices-step-cancel").ghost().small().label(t!("common-cancel")).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.pending = None;
                                 cx.notify();
@@ -242,7 +225,7 @@ impl DevicesList {
                             Button::new("devices-step-continue")
                                 .primary()
                                 .small()
-                                .label(if with_password { "Sign out" } else { "Continue" })
+                                .label(if with_password { t!("common-sign-out") } else { t!("common-continue") })
                                 .loading(self.busy)
                                 .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                         ),
@@ -264,7 +247,7 @@ impl Render for DevicesList {
         let step = self.pending_step(cx);
         v_flex()
             .gap_1p5()
-            .child(note("Everywhere your account is signed in. Sign out any session you don\u{2019}t recognise."))
+            .child(note(t!("devices-description")))
             .when(unverified > 0, |this| {
                 this.child(
                     h_flex()
@@ -273,11 +256,7 @@ impl Render for DevicesList {
                         .text_small()
                         .text_color(theme::danger())
                         .child(Icon::new(Lucide::ShieldAlert).size(px(16.)))
-                        .child(if unverified == 1 {
-                            "1 session is not verified.".to_owned()
-                        } else {
-                            format!("{unverified} sessions are not verified.")
-                        }),
+                        .child(t!("devices-unverified", count = unverified)),
                 )
             })
             .children(step)
