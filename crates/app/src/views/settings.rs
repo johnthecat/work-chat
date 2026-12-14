@@ -3,6 +3,8 @@
 //! devices, AI agents, updates), each shown as rounded groups of rows. The
 //! rail's quick menu keeps the most used of these.
 
+use std::path::PathBuf;
+
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
@@ -21,12 +23,18 @@ use gpui_kit_assets::IconName as Lucide;
 use work_chat_core::{
     Session,
     people::Person,
+    rooms::RoomEntry,
     settings::{NotificationContent, Settings, ThemeChoice},
     status,
 };
 
 use super::avatar::avatar;
 use super::devices::DevicesList;
+use super::edit_dialog::{EditDialog, EditEvent, Field};
+use super::forward::{ForwardDialog, ForwardEvent};
+use super::modal::{self, Modal};
+use super::notice::Notice;
+use super::qr_login::{QrMode, QrOutcome, QrPanel};
 use super::window::{self, Frame};
 use crate::oklch::{hsla, oklch};
 use crate::theme::TextScale as _;
@@ -103,27 +111,29 @@ impl Section {
     }
 }
 
-/// Something picked in the settings window or the quick menu that the main
-/// window does: opening a dialog there, or signing out.
+/// Something picked in the rail's quick menu, for the main window to do.
+/// What the settings window offers it does itself, over itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsAction {
     /// The settings window, at a section.
     Open(Section),
     EditProfile,
-    ChangePhoto,
-    ChangePassword,
-    LinkDevice,
-    /// "Export message keys…" (true) or "Import message keys…" (false).
-    MoveKeys {
-        export: bool,
-    },
     SignOut,
 }
 
 pub enum SettingsEvent {
-    Action(SettingsAction),
+    /// Sign out, once confirmed over the settings window.
+    SignOut,
     /// The name or status was saved.
     ProfileChanged,
+}
+
+/// A secret asked for over the settings window, and what it is for.
+#[derive(Clone)]
+enum Secret {
+    Password,
+    ExportKeys(PathBuf),
+    ImportKeys(PathBuf),
 }
 
 /// The notification choices, in the order they are offered.
@@ -169,6 +179,12 @@ pub struct SettingsView {
     keywords_error: Option<SharedString>,
     /// Made when the Devices section first shows: it asks the server.
     devices: Option<Entity<DevicesList>>,
+    /// Dialogs over this window: chats being picked (the rooms to hide from
+    /// agents), a password or passphrase asked for, a device being linked.
+    chat_picker: Option<Entity<ForwardDialog>>,
+    secret: Option<Entity<EditDialog>>,
+    link_device: Option<Entity<QrPanel<()>>>,
+    notice: Notice,
     focus: FocusHandle,
     frame: Frame,
     _save: Option<Task<()>>,
@@ -226,6 +242,10 @@ impl SettingsView {
             loaded_keywords: None,
             keywords_error: None,
             devices: None,
+            chat_picker: None,
+            secret: None,
+            link_device: None,
+            notice: Notice::default(),
             focus: cx.focus_handle(),
             frame: Frame::default(),
             _save: None,
@@ -306,26 +326,179 @@ impl SettingsView {
         .detach();
     }
 
-    fn emit_on_click(
-        action: SettingsAction,
-        cx: &mut Context<Self>,
-    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-        cx.listener(move |_, event: &ClickEvent, _, cx| {
-            if event.standard_click() {
-                cx.emit(SettingsEvent::Action(action));
-            }
-        })
-    }
-
-    /// A row that opens a dialog in the main window.
+    /// A row that opens a dialog over this window.
     fn action_row(
         &self,
         id: &'static str,
         label: &'static str,
-        action: SettingsAction,
+        open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        link_row(id, label, false).on_click(Self::emit_on_click(action, cx)).into_any_element()
+    ) -> gpui::Stateful<gpui::Div> {
+        link_row(id, label, false).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            if event.standard_click() {
+                open(this, window, cx);
+            }
+        }))
+    }
+
+    fn show_notice(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notice.show(text, |this: &mut Self| &mut this.notice, cx);
+    }
+
+    /// Ask for a picture, then make it the user's photo.
+    fn change_photo(&mut self, cx: &mut Context<Self>) {
+        super::change_photo(self.session.clone(), None, cx, |this, changed, notice, cx| {
+            this.show_notice(notice, cx);
+            if changed {
+                cx.emit(SettingsEvent::ProfileChanged);
+            }
+        });
+    }
+
+    /// Ask for the old and new password, or, for an account that signs in
+    /// through the browser, open its account page there.
+    fn change_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let page = async move { session.password_page().await };
+        runtime::run_in(window, cx, page, |this, result, window, cx| match result {
+            Ok(Some(url)) => {
+                cx.open_url(url.as_str());
+                this.show_notice("Change your password on your account page, opened in the browser.", cx);
+            }
+            Ok(None) => this.ask_secret(Secret::Password, window, cx),
+            Err(error) => this.show_notice(format!("{error:#}"), cx),
+        })
+        .detach();
+    }
+
+    /// Ask where to export the message keys to (`export`) or which file to
+    /// import them from, then for its passphrase.
+    fn move_keys(&mut self, export: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let home = std::env::home_dir().unwrap_or_default();
+        let start = [home.join("Documents"), home].into_iter().find(|dir| dir.is_dir()).unwrap_or_default();
+        let picked = if export {
+            let name = format!("matrix-keys-{}.txt", chrono::Local::now().format("%Y-%m-%d"));
+            let path = cx.prompt_for_new_path(&start, Some(&name));
+            cx.spawn(async move |_, _| path.await.ok().and_then(Result::ok).flatten())
+        } else {
+            let picked = super::pick_one_file(cx, "Import");
+            cx.spawn(async move |_, _| picked.await)
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(path) = picked.await else { return };
+            this.update_in(cx, |this, window, cx| {
+                let secret = if export { Secret::ExportKeys(path) } else { Secret::ImportKeys(path) };
+                this.ask_secret(secret, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Ask for `fields`, then use them for `secret`; what failed shows in the
+    /// dialog, what was done in a notice once it closes.
+    fn ask_secret(&mut self, secret: Secret, window: &mut Window, cx: &mut Context<Self>) {
+        let (title, description, save, fields) = match &secret {
+            Secret::ExportKeys(_) => (
+                "Export message keys",
+                "Every message key on this device goes into the file, locked with this passphrase (at least 12 \
+                 characters). Anyone with the file and the passphrase can read your encrypted messages: keep both \
+                 safe, and delete the file once you\u{2019}ve used it.",
+                "Export",
+                vec![Field::secret("Passphrase"), Field::secret("Repeat passphrase")],
+            ),
+            Secret::ImportKeys(_) => (
+                "Import message keys",
+                "The passphrase the file was exported with. Keys this device already has are skipped.",
+                "Import",
+                vec![Field::secret("Passphrase")],
+            ),
+            Secret::Password => (
+                "Change password",
+                "At least 8 characters. Your other sessions stay signed in.",
+                "Change password",
+                vec![
+                    Field::secret("Current password"),
+                    Field::secret("New password"),
+                    Field::secret("New password again"),
+                ],
+            ),
+        };
+        let dialog =
+            cx.new(|cx| EditDialog::with_fields(title, fields, window, cx).save_label(save).description(description));
+        cx.subscribe(&dialog, move |this, dialog, event: &EditEvent, cx| match event {
+            EditEvent::Close => {
+                this.secret = None;
+                cx.notify();
+            }
+            EditEvent::Save(values) => {
+                let session = this.session.clone();
+                let values = values.clone();
+                let secret = secret.clone();
+                let work = async move {
+                    match secret {
+                        Secret::Password => {
+                            anyhow::ensure!(values[1] == values[2], "the new passwords differ");
+                            session.change_password(&values[0], &values[1]).await?;
+                            Ok("Password changed".to_owned())
+                        }
+                        Secret::ExportKeys(path) => {
+                            anyhow::ensure!(values[0] == values[1], "the passphrases differ");
+                            let name = path.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
+                            session.export_room_keys(path, &values[0]).await?;
+                            Ok(format!("Keys exported to {name}"))
+                        }
+                        Secret::ImportKeys(path) => {
+                            let (new, total) = session.import_room_keys(path, &values[0]).await?;
+                            Ok(format!("Imported {new} new keys of {total}"))
+                        }
+                    }
+                };
+                runtime::run(cx, work, move |this, result, cx| {
+                    match result {
+                        Ok(done) => {
+                            // Only this dialog: the user may have closed it and
+                            // opened another meanwhile.
+                            if this.secret.as_ref() == Some(&dialog) {
+                                this.secret = None;
+                            }
+                            this.show_notice(done, cx);
+                        }
+                        Err(error) => dialog.update(cx, |dialog, cx| dialog.fail(format!("{error:#}"), cx)),
+                    }
+                    cx.notify();
+                })
+                .detach();
+            }
+        })
+        .detach();
+        self.secret = Some(dialog);
+        cx.notify();
+    }
+
+    /// Show a code for a new device to scan, which then signs in as this
+    /// account and is verified.
+    fn link_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        let panel = cx.new(|cx| QrPanel::new(QrMode::LinkDevice, move || session.link_device(), window, cx));
+        cx.subscribe(&panel, |this, _, outcome: &QrOutcome<()>, cx| {
+            this.link_device = None;
+            match outcome {
+                QrOutcome::Done(()) => {
+                    this.show_notice("The new device is signed in and verified.", cx);
+                    // The devices list shows the new one.
+                    if let Some(devices) = &this.devices {
+                        devices.update(cx, DevicesList::reload);
+                    }
+                }
+                QrOutcome::Failed(error) => this.show_notice(error.to_string(), cx),
+                QrOutcome::Cancelled => {}
+            }
+            cx.notify();
+        })
+        .detach();
+        self.link_device = Some(panel);
+        cx.notify();
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -418,7 +591,6 @@ impl SettingsView {
                 .py_2()
                 .child(div().w(px(64.)).flex_none().child(label))
                 .child(div().flex_1().child(Input::new(input)))
-                .into_any_element()
         };
         vec![
             h_flex()
@@ -438,7 +610,7 @@ impl SettingsView {
                     Button::new("settings-photo")
                         .small()
                         .label("Change Photo\u{2026}")
-                        .on_click(Self::emit_on_click(SettingsAction::ChangePhoto, cx)),
+                        .on_click(cx.listener(|this, _, _, cx| this.change_photo(cx))),
                 )
                 .into_any_element(),
             v_flex()
@@ -447,16 +619,20 @@ impl SettingsView {
                 .children(self.profile_error.clone().map(error_note))
                 .child(note("Your status shows after your name, everywhere people see it."))
                 .into_any_element(),
-            group([link_row("settings-sign-out", "Sign Out", true)
-                .on_click(Self::emit_on_click(SettingsAction::SignOut, cx))
-                .into_any_element()])
+            group([link_row("settings-sign-out", "Sign Out", true).on_click(cx.listener(
+                |_, event: &ClickEvent, _, cx| {
+                    if event.standard_click() {
+                        cx.emit(SettingsEvent::SignOut);
+                    }
+                },
+            ))])
             .into_any_element(),
         ]
     }
 
     fn appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         vec![
-            titled("Theme", group([self.themes(cx).into_any_element()])),
+            titled("Theme", group([self.themes(cx)])),
             group([toggle(
                 "settings-mention-chips",
                 "Mentions as blocks",
@@ -471,7 +647,7 @@ impl SettingsView {
     /// A preview of each theme, drawn in its own colours: the chat
     /// background with an incoming and an own message. System shows Day
     /// and Night side by side.
-    fn themes(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn themes(&self, cx: &mut Context<Self>) -> impl IntoElement + gpui::Styled {
         let current = crate::settings::get(cx).theme;
         h_flex().gap_4().px_4().py_3().children(ThemeChoice::ALL.into_iter().enumerate().map(move |(ix, choice)| {
             let checked = current == choice;
@@ -535,7 +711,6 @@ impl SettingsView {
                 .child(div().flex_1().child(*label))
                 .child(radio(checked))
                 .on_click(move |_, _, cx| crate::settings::update(cx, |s| s.notifications = value))
-                .into_any_element()
         });
         vec![
             titled("Show in notifications", group(choices)),
@@ -543,7 +718,7 @@ impl SettingsView {
                 "Alert keywords",
                 v_flex()
                     .gap_1p5()
-                    .child(group([div().px_4().py_2().child(Input::new(&self.keywords)).into_any_element()]))
+                    .child(group([div().px_4().py_2().child(Input::new(&self.keywords))]))
                     .children(self.keywords_error.clone().map(error_note))
                     .child(note(
                         "Messages containing any of these words, separated by commas, notify you like a mention, \
@@ -576,21 +751,15 @@ impl SettingsView {
             titled(
                 "Message keys",
                 group([
-                    self.action_row(
-                        "settings-export",
-                        "Export Message Keys\u{2026}",
-                        SettingsAction::MoveKeys { export: true },
-                        cx,
-                    ),
-                    self.action_row(
-                        "settings-import",
-                        "Import Message Keys\u{2026}",
-                        SettingsAction::MoveKeys { export: false },
-                        cx,
-                    ),
+                    self.action_row("settings-export", "Export Message Keys\u{2026}", |this, window, cx| {
+                        this.move_keys(true, window, cx)
+                    }, cx),
+                    self.action_row("settings-import", "Import Message Keys\u{2026}", |this, window, cx| {
+                        this.move_keys(false, window, cx)
+                    }, cx),
                 ]),
             ),
-            group([self.action_row("settings-password", "Change Password\u{2026}", SettingsAction::ChangePassword, cx)])
+            group([self.action_row("settings-password", "Change Password\u{2026}", Self::change_password, cx)])
                 .into_any_element(),
         ]
     }
@@ -600,9 +769,33 @@ impl SettingsView {
         let list = self.devices.get_or_insert_with(|| cx.new(|cx| DevicesList::new(session, window, cx))).clone();
         vec![
             list.into_any_element(),
-            group([self.action_row("settings-link", "Link a New Device\u{2026}", SettingsAction::LinkDevice, cx)])
+            group([self.action_row("settings-link", "Link a New Device\u{2026}", Self::link_device, cx)])
                 .into_any_element(),
         ]
+    }
+
+    /// Ask for some of `rooms`, ticked, then confirmed with `confirm`, over
+    /// this window; `on_pick` gets them.
+    pub fn pick_chats(
+        &mut self,
+        title: &'static str,
+        confirm: &'static str,
+        rooms: Vec<RoomEntry>,
+        on_pick: impl Fn(&[RoomEntry], &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog = cx.new(|cx| ForwardDialog::new(rooms, false, window, cx).title(title).pick_many(confirm));
+        cx.subscribe(&dialog, move |this, _, event: &ForwardEvent, cx| {
+            this.chat_picker = None;
+            if let ForwardEvent::PickMany(rooms) = event {
+                on_pick(rooms, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        self.chat_picker = Some(dialog);
+        cx.notify();
     }
 
     /// The switch, then while it is on, what agents may do and who is
@@ -620,7 +813,10 @@ impl SettingsView {
             )])
             .into_any_element(),
         ];
-        for (title, blocks) in [("Security", crate::mcp::security(cx)), ("Connections", crate::mcp::connections(cx))] {
+        for (title, blocks) in [
+            ("Security", crate::mcp::security(cx.entity().downgrade(), cx)),
+            ("Connections", crate::mcp::connections(cx)),
+        ] {
             if !blocks.is_empty() {
                 page.push(titled(title, v_flex().gap_3().children(blocks)));
             }
@@ -674,8 +870,7 @@ impl SettingsView {
                             .child(div().child(format!("Work Chat {}", crate::update::VERSION)))
                             .child(div().text_small().text_color(theme::text_muted()).child(status)),
                     )
-                    .child(button)
-                    .into_any_element()]))
+                    .child(button)]))
                 .children(why.map(note))
                 .into_any_element(),
             group([toggle(
@@ -749,7 +944,27 @@ impl Render for SettingsView {
             .on_action(|_: &CloseSettings, window, _| window.remove_window())
             .child(self.sidebar(cx))
             .child(content);
-        self.frame.render("Settings", body, window, cx)
+        // Dialogs, each over the whole window, the newest on top; then the
+        // notice.
+        let link_device = self.link_device.clone().map(|panel| {
+            Modal::new(
+                "settings-link-device",
+                modal::call(cx, |this: &mut Self, _, cx| {
+                    this.link_device = None;
+                    cx.notify();
+                }),
+            )
+            .width(px(400.))
+            .px_6()
+            .pb_6()
+            .child(panel)
+        });
+        self.frame
+            .render("Settings", body, window, cx)
+            .children(self.chat_picker.clone())
+            .children(self.secret.clone())
+            .children(link_device)
+            .children(self.notice.render())
     }
 }
 
@@ -766,14 +981,20 @@ fn tile(section: Section) -> impl IntoElement {
         .child(Icon::new(section.icon()).size(px(15.)).text_color(theme::white()))
 }
 
-/// Rows in a rounded box, divided by lines.
-pub(crate) fn group(rows: impl IntoIterator<Item = AnyElement>) -> gpui::Div {
-    let mut group = v_flex().rounded_xl().bg(theme::list_bg()).overflow_hidden();
-    for (ix, row) in rows.into_iter().enumerate() {
-        if ix > 0 {
+/// Rows in a rounded box, divided by lines. The first and last rows get the
+/// box's corners, so one that highlights fills them: the box doesn't clip
+/// its rows to its rounded corners.
+pub(crate) fn group<E: IntoElement + gpui::Styled>(rows: impl IntoIterator<Item = E>) -> gpui::Div {
+    let mut rows = rows.into_iter().peekable();
+    let mut group = v_flex().rounded_xl().bg(theme::list_bg());
+    let mut first = true;
+    while let Some(row) = rows.next() {
+        if !first {
             group = group.child(div().mx_4().h(px(1.)).bg(theme::divider()));
         }
-        group = group.child(row);
+        let row = if first { row.rounded_t_xl() } else { row };
+        group = group.child(if rows.peek().is_none() { row.rounded_b_xl() } else { row });
+        first = false;
     }
     group
 }
@@ -818,7 +1039,7 @@ fn toggle(
     description: &'static str,
     checked: bool,
     flip: fn(&mut Settings),
-) -> AnyElement {
+) -> gpui::Stateful<gpui::Div> {
     h_flex()
         .id(id)
         .gap_4()
@@ -850,7 +1071,6 @@ fn toggle(
                     crate::settings::update(cx, flip);
                 }),
         )
-        .into_any_element()
 }
 
 /// A radio button's circle.

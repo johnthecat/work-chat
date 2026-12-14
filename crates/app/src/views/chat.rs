@@ -1585,9 +1585,7 @@ impl ChatView {
             EditEvent::Save(values) => {
                 let Some(timeline) = this.timeline.clone() else {
                     dialog.update(cx, |dialog, cx| {
-                        dialog.busy = false;
-                        dialog.error = Some("The chat hasn\u{2019}t loaded yet. Try again in a moment.".into());
-                        cx.notify();
+                        dialog.fail("The chat hasn\u{2019}t loaded yet. Try again in a moment.", cx)
                     });
                     return;
                 };
@@ -1601,11 +1599,7 @@ impl ChatView {
                                 this.poll_dialog = None;
                             }
                         }
-                        Err(error) => dialog.update(cx, |dialog, cx| {
-                            dialog.busy = false;
-                            dialog.error = Some(format!("{error:#}").into());
-                            cx.notify();
-                        }),
+                        Err(error) => dialog.update(cx, |dialog, cx| dialog.fail(format!("{error:#}"), cx)),
                     }
                     cx.notify();
                 })

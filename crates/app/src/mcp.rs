@@ -29,7 +29,10 @@ use work_chat_mcp::{Agent, AuditLog, Authority, ConsentRequest, Sending};
 
 use crate::{
     theme::{self, TextScale as _},
-    views::{MainView, settings},
+    views::{
+        MainView,
+        settings::{self, SettingsView},
+    },
 };
 
 struct Agents {
@@ -408,7 +411,7 @@ fn sending_group(current: Sending) -> AnyElement {
         "Agents may send messages to",
         "As you, marked as written by the agent. They go out as notices, which notify no one. Up to 10 a minute.",
     )
-    .into_any_element();
+    .id("settings-ai-agents-send-heading");
     let choices = Sending::ALL.into_iter().enumerate().map(|(ix, choice)| {
         h_flex()
             .id(("settings-ai-agents-send", ix))
@@ -426,61 +429,54 @@ fn sending_group(current: Sending) -> AnyElement {
                     authority.set_sending(choice);
                 }
             })
-            .into_any_element()
     });
     settings::group(std::iter::once(heading).chain(choices)).into_any_element()
 }
 
 /// The rooms hidden from agents, each with Show, and a way to hide more.
-fn hidden_group(authority: &Authority, session: Option<&Session>) -> AnyElement {
+fn hidden_group(authority: &Authority, session: Option<&Session>, settings: WeakEntity<SettingsView>) -> AnyElement {
     let hidden = authority.hidden_rooms();
     let hide = Button::new("settings-ai-agents-hide").small().label("Hide Rooms\u{2026}").on_click({
         let hidden = hidden.clone();
         move |_, window, cx| {
             let Some((main, _)) = cx.global::<Agents>().main.clone() else { return };
-            let hidden = hidden.clone();
-            let keep = move |room: &RoomEntry| !hidden.iter().any(|id| id == room.id.as_str());
+            let Ok(rooms) = main.read_with(cx, |main, cx| main.chat_rooms(cx)) else { return };
+            let rooms = rooms.into_iter().filter(|room| !hidden.iter().any(|id| id == room.id.as_str())).collect();
             let hide = |rooms: &[RoomEntry], cx: &mut App| {
                 if let Some(authority) = &cx.global::<Agents>().authority {
                     authority.hide_rooms(rooms.iter().map(|room| room.id.as_str()));
                 }
             };
-            main.update(cx, |main, cx| {
-                main.pick_chats("Hide from AI agents", "Hide", keep, hide, window, cx);
-            })
-            .ok();
+            settings
+                .update(cx, |settings, cx| {
+                    settings.pick_chats("Hide from AI agents", "Hide", rooms, hide, window, cx);
+                })
+                .ok();
         }
     });
     let mut rows = vec![
         heading_row("Rooms hidden from agents", "Agents can\u{2019}t see these rooms, read them or send to them.")
-            .child(hide)
-            .into_any_element(),
+            .child(hide),
     ];
     for (ix, id) in hidden.into_iter().enumerate() {
         let room = session.and_then(|session| session.client().get_room(&OwnedRoomId::try_from(id.as_str()).ok()?));
         let name = room.and_then(|room| room.cached_display_name()).map_or_else(|| id.clone(), |name| name.to_string());
-        rows.push(
-            h_flex()
-                .px_4()
-                .py_1p5()
-                .gap_4()
-                .child(div().flex_1().min_w_0().truncate().child(name))
-                .child(Button::new(("settings-ai-agents-show", ix)).ghost().small().label("Show to Agents").on_click(
-                    move |_, _, cx| {
-                        if let Some(authority) = &cx.global::<Agents>().authority {
-                            authority.show_room(&id);
-                        }
-                    },
-                ))
-                .into_any_element(),
-        );
+        rows.push(h_flex().px_4().py_1p5().gap_4().child(div().flex_1().min_w_0().truncate().child(name)).child(
+            Button::new(("settings-ai-agents-show", ix)).ghost().small().label("Show to Agents").on_click(
+                move |_, _, cx| {
+                    if let Some(authority) = &cx.global::<Agents>().authority {
+                        authority.show_room(&id);
+                    }
+                },
+            ),
+        ));
     }
     settings::group(rows).into_any_element()
 }
 
 /// The security settings, while agents are on: where they may send
 /// messages, and the rooms hidden from them.
-pub fn security(cx: &App) -> Vec<AnyElement> {
+pub fn security(settings: WeakEntity<SettingsView>, cx: &App) -> Vec<AnyElement> {
     let Some(authority) = cx.global::<Agents>().authority.as_ref().filter(|_| crate::settings::get(cx).ai_agents)
     else {
         return Vec::new();
@@ -495,7 +491,7 @@ pub fn security(cx: &App) -> Vec<AnyElement> {
         );
     }
     blocks.push(sending_group(authority.permissions().sending));
-    blocks.push(hidden_group(authority, agents.session.borrow().as_ref()));
+    blocks.push(hidden_group(authority, agents.session.borrow().as_ref(), settings));
     blocks
 }
 
@@ -532,8 +528,7 @@ pub fn connections(cx: &App) -> Vec<AnyElement> {
                             .small()
                             .label("Copy Prompt to Connect")
                             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(prompt(port)))),
-                    )
-                    .into_any_element()])
+                    )])
                 .into_any_element(),
             );
             blocks.push(
@@ -556,17 +551,14 @@ pub fn connections(cx: &App) -> Vec<AnyElement> {
     }
 
     let list: Vec<Agent> = agents.authority.as_ref().map(|authority| authority.agents()).unwrap_or_default();
-    let mut rows = vec![
-        heading_row(
-            "Agents let in",
-            if list.is_empty() {
-                "None yet. An agent asks here the first time it connects."
-            } else {
-                "Forget one to end its access: it has to ask again."
-            },
-        )
-        .into_any_element(),
-    ];
+    let mut rows = vec![heading_row(
+        "Agents let in",
+        if list.is_empty() {
+            "None yet. An agent asks here the first time it connects."
+        } else {
+            "Forget one to end its access: it has to ask again."
+        },
+    )];
     for (ix, agent) in list.into_iter().enumerate() {
         let who = agent.verified_host.clone().unwrap_or_else(|| "name not verified".to_owned());
         let used = crate::format::list_time(agent.last_used_at * 1000);
@@ -597,8 +589,7 @@ pub fn connections(cx: &App) -> Vec<AnyElement> {
                             authority.forget(&id);
                         }
                     },
-                ))
-                .into_any_element(),
+                )),
         );
     }
     blocks.push(settings::group(rows).into_any_element());

@@ -47,8 +47,8 @@ pub enum ProfileEvent {
         name: String,
         topic: String,
     },
-    /// Pick a new photo for this room (or for the user, with `None`).
-    ChangePhoto(Option<OwnedRoomId>),
+    /// Pick a new photo for this room.
+    ChangePhoto(OwnedRoomId),
     /// Who can join, history, encryption, address.
     RoomSettings(OwnedRoomId),
     /// Report this person to the server's admins.
@@ -635,7 +635,7 @@ impl Render for ProfilePanel {
                                     .icon(Icon::new(Lucide::Camera))
                                     .label("Change photo")
                                     .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(ProfileEvent::ChangePhoto(Some(photo_room.clone())))
+                                        cx.emit(ProfileEvent::ChangePhoto(photo_room.clone()))
                                     })),
                             )
                         })

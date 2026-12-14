@@ -62,7 +62,7 @@ impl DevicesList {
         this
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.loading = true;
         let session = self.session.clone();
         runtime::run(cx, async move { session.devices().await }, move |this, result, cx| {
@@ -136,7 +136,12 @@ impl DevicesList {
         }
     }
 
-    fn device_row(&self, ix: usize, device: &DeviceInfo, cx: &mut Context<Self>) -> impl IntoElement {
+    fn device_row(
+        &self,
+        ix: usize,
+        device: &DeviceInfo,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + gpui::Styled + use<> {
         let name = device.label().to_owned();
         let (shield, shield_color, trust) = match device.is_verified {
             Some(true) => (Lucide::ShieldCheck, theme::accent(), "Verified"),
@@ -255,8 +260,7 @@ impl Render for DevicesList {
         }
         let devices = self.devices.as_deref().unwrap_or_default();
         let unverified = devices.iter().filter(|d| d.is_verified == Some(false)).count();
-        let rows: Vec<_> =
-            devices.iter().enumerate().map(|(ix, d)| self.device_row(ix, d, cx).into_any_element()).collect();
+        let rows: Vec<_> = devices.iter().enumerate().map(|(ix, d)| self.device_row(ix, d, cx)).collect();
         let step = self.pending_step(cx);
         v_flex()
             .gap_1p5()
@@ -279,7 +283,7 @@ impl Render for DevicesList {
             .children(step)
             .children(self.error.clone().map(|error| note(error).text_color(theme::danger())))
             .child(if self.loading && self.devices.is_none() {
-                group([h_flex().justify_center().p_4().child(Spinner::new()).into_any_element()])
+                group([h_flex().justify_center().p_4().child(Spinner::new())])
             } else {
                 group(rows)
             })

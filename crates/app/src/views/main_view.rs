@@ -27,6 +27,7 @@ use work_chat_core::{
     verification::Verification,
 };
 
+use super::notice::Notice;
 use super::swipe::{Moved, Swipe, Toward};
 use super::{
     chat::{CallsAvailable, ChatEvent, ChatView, ScrollSpot},
@@ -36,10 +37,8 @@ use super::{
     layout::{self, Columns, ListMode},
     leave_space::{LeaveSpaceDialog, LeaveSpaceEvent},
     live_share::{LiveShareFailed, LiveShares},
-    modal::{self, Modal},
     people_picker::{PeoplePicker, PickerEvent, PickerMode},
     profile::{ProfileEvent, ProfilePanel, ProfileTarget},
-    qr_login::{QrMode, QrOutcome, QrPanel},
     recovery::{RecoveryDialog, RecoveryEvent, RecoveryMode},
     room_preview::{PreviewEvent, PreviewSource, RoomPreview},
     settings::{self, Section, SettingsAction, SettingsEvent, SettingsView},
@@ -70,9 +69,6 @@ enum EditTarget {
     ReportMessage(OwnedRoomId, OwnedEventId),
     ReportUser(OwnedUserId),
     Profile,
-    Password,
-    ExportKeys(std::path::PathBuf),
-    ImportKeys(std::path::PathBuf),
 }
 
 pub struct SignedOut {
@@ -124,8 +120,6 @@ pub struct MainView {
     /// The settings window, while open: its view goes with it.
     settings: Option<(AnyWindowHandle, WeakEntity<SettingsView>)>,
     settings_opening: bool,
-    /// Showing a code for a new device to sign in with, while it runs.
-    link_device: Option<Entity<QrPanel<()>>>,
     room_settings: Option<Entity<super::room_settings::RoomSettingsDialog>>,
     /// Someone is calling, until answered, declined or it stops ringing.
     incoming_call: Option<(work_chat_core::call::IncomingCall, Task<()>)>,
@@ -140,8 +134,6 @@ pub struct MainView {
     forward: Option<(Entity<ForwardDialog>, OwnedEventId, Option<OwnedEventId>)>,
     /// New message, new group, or invite.
     picker: Option<Entity<PeoplePicker>>,
-    /// A chat to pick for something other than forwarding ([`Self::pick_chats`]).
-    chat_picker: Option<Entity<ForwardDialog>>,
     verify_busy: bool,
     last_alert: HashMap<OwnedRoomId, Instant>,
     /// Where each chat left was scrolled to, while this session lasts.
@@ -149,9 +141,7 @@ pub struct MainView {
     /// A message to jump to once its room opens: (room, event, thread root).
     pending_reveal: Option<(OwnedRoomId, OwnedEventId, Option<OwnedEventId>)>,
     /// A short-lived message at the bottom (errors of background actions).
-    notice: Option<SharedString>,
-    /// Hides the notice; a newer notice replaces it, and so its timer.
-    notice_timer: Option<Task<()>>,
+    notice: Notice,
     signing_out: bool,
     /// The one column shown as of the last frame, when only one fits: a
     /// change to a deeper or shallower one slides.
@@ -272,7 +262,6 @@ impl MainView {
             verification: None,
             settings: None,
             settings_opening: false,
-            link_device: None,
             incoming_call: None,
             room_settings: None,
             recovery_dialog: None,
@@ -281,13 +270,11 @@ impl MainView {
             edit: None,
             forward: None,
             picker: None,
-            chat_picker: None,
             verify_busy: false,
             last_alert: HashMap::new(),
             scroll_spots: HashMap::new(),
             pending_reveal: None,
-            notice: None,
-            notice_timer: None,
+            notice: Notice::default(),
             signing_out: false,
             single: None,
             slide: None,
@@ -461,48 +448,11 @@ impl MainView {
         }
     }
 
-    /// Something picked in the settings window or the rail's quick menu.
+    /// Something picked in the rail's quick menu.
     fn settings_action(this: &mut Self, action: SettingsAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             SettingsAction::Open(section) => this.open_settings_at(Some(section), window, cx),
-            SettingsAction::ChangePhoto => this.pick_photo(None, cx),
-            SettingsAction::SignOut => {
-                let recovery = this.recovery == RecoveryStatus::Ready;
-                let description = if recovery {
-                    "Messages and keys stored on this device are deleted. Your key backup lets you read your encrypted messages after signing in again."
-                } else {
-                    "Messages and keys stored on this device are deleted. Key backup isn\u{2019}t set up, so encrypted messages may become unreadable after signing in again."
-                };
-                let view = cx.entity().downgrade();
-                super::confirm(window, cx, view, "Sign out?", description, "Sign out", true, |this, _, cx| {
-                    this.close_settings(cx);
-                    this.sign_out(cx);
-                });
-            }
-            SettingsAction::ChangePassword => {
-                let session = this.session.clone();
-                let page = async move { session.password_page().await };
-                runtime::run_in(window, cx, page, |this, result, window, cx| match result {
-                    // Accounts that sign in through the browser change it there.
-                    Ok(Some(url)) => {
-                        cx.open_url(url.as_str());
-                        this.show_notice(
-                            "Change your password on your account page, opened in the browser.".to_owned(),
-                            cx,
-                        );
-                    }
-                    Ok(None) => {
-                        let fields = vec![
-                            Field::secret("Current password"),
-                            Field::secret("New password"),
-                            Field::secret("New password again"),
-                        ];
-                        this.open_edit(EditTarget::Password, fields, window, cx);
-                    }
-                    Err(error) => this.show_notice(format!("{error:#}"), cx),
-                })
-                .detach();
-            }
+            SettingsAction::SignOut => this.confirm_sign_out(window, cx),
             SettingsAction::EditProfile => {
                 let session = this.session.clone();
                 let name = async move { session.own_display_name().await };
@@ -515,52 +465,6 @@ impl MainView {
                             .placeholder("OOO, on leave, back Monday…"),
                     ];
                     this.open_edit(EditTarget::Profile, fields, window, cx);
-                })
-                .detach();
-            }
-            SettingsAction::LinkDevice => {
-                let session = this.session.clone();
-                let panel = cx.new(|cx| QrPanel::new(QrMode::LinkDevice, move || session.link_device(), window, cx));
-                cx.subscribe(&panel, |this, _, outcome: &QrOutcome<()>, cx| {
-                    this.link_device = None;
-                    match outcome {
-                        QrOutcome::Done(()) => {
-                            this.show_notice("The new device is signed in and verified.".to_owned(), cx)
-                        }
-                        QrOutcome::Failed(error) => this.show_notice(error.to_string(), cx),
-                        QrOutcome::Cancelled => {}
-                    }
-                    cx.notify();
-                })
-                .detach();
-                this.link_device = Some(panel);
-                cx.notify();
-            }
-            SettingsAction::MoveKeys { export } => {
-                let home = std::env::home_dir().unwrap_or_default();
-                let start = [home.join("Documents"), home].into_iter().find(|dir| dir.is_dir()).unwrap_or_default();
-                let picked = if export {
-                    let name = format!("matrix-keys-{}.txt", chrono::Local::now().format("%Y-%m-%d"));
-                    let path = cx.prompt_for_new_path(&start, Some(&name));
-                    cx.spawn(async move |_, _| path.await.ok().and_then(Result::ok).flatten())
-                } else {
-                    let picked = pick_one_file(cx, "Import");
-                    cx.spawn(async move |_, _| picked.await)
-                };
-                cx.spawn_in(window, async move |this, cx| {
-                    let Some(path) = picked.await else { return };
-                    this.update_in(cx, |this, window, cx| {
-                        let (target, fields) = if export {
-                            (
-                                EditTarget::ExportKeys(path),
-                                vec![Field::secret("Passphrase"), Field::secret("Repeat passphrase")],
-                            )
-                        } else {
-                            (EditTarget::ImportKeys(path), vec![Field::secret("Passphrase")])
-                        };
-                        this.open_edit(target, fields, window, cx);
-                    })
-                    .ok();
                 })
                 .detach();
             }
@@ -600,23 +504,6 @@ impl MainView {
                 "Create",
             ),
             EditTarget::Profile => ("Edit profile", None, "Save"),
-            EditTarget::ExportKeys(_) => (
-                "Export message keys",
-                Some(
-                    "Every message key on this device goes into the file, locked with this passphrase (at least 12 characters). Anyone with the file and the passphrase can read your encrypted messages: keep both safe, and delete the file once you\u{2019}ve used it.",
-                ),
-                "Export",
-            ),
-            EditTarget::ImportKeys(_) => (
-                "Import message keys",
-                Some("The passphrase the file was exported with. Keys this device already has are skipped."),
-                "Import",
-            ),
-            EditTarget::Password => (
-                "Change password",
-                Some("At least 8 characters. Your other sessions stay signed in."),
-                "Change password",
-            ),
         };
         let dialog = cx.new(|cx| {
             let dialog = EditDialog::with_fields(title, fields, window, cx).save_label(save);
@@ -639,18 +526,7 @@ impl MainView {
                 runtime::run(
                     cx,
                     async move {
-                        // Some(text): shown once the dialog closes.
-                        let done = match target {
-                            EditTarget::ExportKeys(path) => {
-                                anyhow::ensure!(values[0] == values[1], "the passphrases differ");
-                                let name = path.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
-                                session.export_room_keys(path, &values[0]).await?;
-                                return Ok(Some(format!("Keys exported to {name}")));
-                            }
-                            EditTarget::ImportKeys(path) => {
-                                let (new, total) = session.import_room_keys(path, &values[0]).await?;
-                                return Ok(Some(format!("Imported {new} new keys of {total}")));
-                            }
+                        match target {
                             EditTarget::Room(room_id) => session.update_room(&room_id, &values[0], &values[1]).await,
                             EditTarget::Profile => session.set_display_name(&values[0], &values[1]).await,
                             EditTarget::NewSpace => session.create_space(&values[0]).await.map(|_| ()),
@@ -658,33 +534,21 @@ impl MainView {
                                 session.report_message(&room_id, &event_id, &values[0]).await
                             }
                             EditTarget::ReportUser(user_id) => session.report_user(&user_id, &values[0]).await,
-                            EditTarget::Password => {
-                                anyhow::ensure!(values[1] == values[2], "the new passwords differ");
-                                session.change_password(&values[0], &values[1]).await
-                            }
-                        };
-                        done.map(|()| None)
+                        }
                     },
                     move |this, result, cx| {
                         match result {
-                            Ok(notice) => {
+                            Ok(()) => {
                                 // Only this dialog: the user may have closed
                                 // it and opened another meanwhile.
                                 if this.edit.as_ref().is_some_and(|(open, _)| *open == dialog) {
                                     this.edit = None;
                                 }
-                                if let Some(notice) = notice {
-                                    this.show_notice(notice, cx);
-                                }
                                 if own_profile {
                                     this.own_profile_changed(cx);
                                 }
                             }
-                            Err(error) => dialog.update(cx, |dialog, cx| {
-                                dialog.busy = false;
-                                dialog.error = Some(format!("{error:#}").into());
-                                cx.notify();
-                            }),
+                            Err(error) => dialog.update(cx, |dialog, cx| dialog.fail(format!("{error:#}"), cx)),
                         }
                         cx.notify();
                     },
@@ -1030,7 +894,6 @@ impl MainView {
         let session = self.session.clone();
         let me = self.chat_list.read(cx).me().cloned();
         let main = cx.entity().downgrade();
-        let main_window = window.window_handle();
         let opening = window::open(
             settings::window_options(window),
             move |window, cx| {
@@ -1038,7 +901,7 @@ impl MainView {
                 let own = window.window_handle();
                 cx.subscribe(&view, {
                     let main = main.clone();
-                    move |_, event: &SettingsEvent, cx| Self::on_settings_event(&main, main_window, own, event, cx)
+                    move |_, event: &SettingsEvent, cx| Self::on_settings_event(&main, own, event, cx)
                 })
                 .detach();
                 main.update(cx, |this, _| this.settings = Some((own, view.downgrade()))).ok();
@@ -1059,31 +922,39 @@ impl MainView {
         .detach();
     }
 
-    /// What the settings window asks for. Dialogs open in the main window,
-    /// brought to the front; signing out is confirmed where it was asked.
+    /// What the settings window asks for: signing out, confirmed over it, or
+    /// showing the user's new name or photo.
     fn on_settings_event(
         main: &WeakEntity<Self>,
-        main_window: AnyWindowHandle,
         settings_window: AnyWindowHandle,
         event: &SettingsEvent,
         cx: &mut App,
     ) {
-        let (target, activate) = match event {
-            SettingsEvent::Action(SettingsAction::SignOut) => (settings_window, false),
-            SettingsEvent::Action(SettingsAction::ChangePhoto) | SettingsEvent::ProfileChanged => (main_window, false),
-            SettingsEvent::Action(_) => (main_window, true),
+        match event {
+            SettingsEvent::SignOut => {
+                settings_window
+                    .update(cx, |_, window, cx| main.update(cx, |this, cx| this.confirm_sign_out(window, cx)))
+                    .ok();
+            }
+            SettingsEvent::ProfileChanged => {
+                main.update(cx, |this, cx| this.own_profile_changed(cx)).ok();
+            }
+        }
+    }
+
+    /// Ask, over `window`, before signing out: what is lost depends on
+    /// whether keys are backed up.
+    fn confirm_sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let description = if self.recovery == RecoveryStatus::Ready {
+            "Messages and keys stored on this device are deleted. Your key backup lets you read your encrypted messages after signing in again."
+        } else {
+            "Messages and keys stored on this device are deleted. Key backup isn\u{2019}t set up, so encrypted messages may become unreadable after signing in again."
         };
-        target
-            .update(cx, |_, window, cx| {
-                if activate {
-                    window.activate_window();
-                }
-                main.update(cx, |this, cx| match event {
-                    SettingsEvent::Action(action) => Self::settings_action(this, *action, window, cx),
-                    SettingsEvent::ProfileChanged => this.own_profile_changed(cx),
-                })
-            })
-            .ok();
+        let view = cx.entity().downgrade();
+        super::confirm(window, cx, view, "Sign out?", description, "Sign out", true, |this, _, cx| {
+            this.close_settings(cx);
+            this.sign_out(cx);
+        });
     }
 
     fn close_settings(&mut self, cx: &mut App) {
@@ -1135,30 +1006,10 @@ impl MainView {
         cx.notify();
     }
 
-    /// Ask for chats (the ones `keep` keeps, no spaces or invitations),
-    /// ticked, then confirmed with `confirm`, over everything, Settings
-    /// included; `on_pick` gets them.
-    pub fn pick_chats(
-        &mut self,
-        title: &'static str,
-        confirm: &'static str,
-        keep: impl Fn(&work_chat_core::rooms::RoomEntry) -> bool,
-        on_pick: impl Fn(&[work_chat_core::rooms::RoomEntry], &mut gpui::App) + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let rooms = self.chat_list.read(cx).forward_targets(false).into_iter().filter(|room| keep(room)).collect();
-        let dialog = cx.new(|cx| ForwardDialog::new(rooms, false, window, cx).title(title).pick_many(confirm));
-        cx.subscribe(&dialog, move |this, _, event: &ForwardEvent, cx| {
-            this.chat_picker = None;
-            if let ForwardEvent::PickMany(rooms) = event {
-                on_pick(rooms, cx);
-            }
-            cx.notify();
-        })
-        .detach();
-        self.chat_picker = Some(dialog);
-        cx.notify();
+    /// The chats one could pick, as the chat list has them: for a picker in
+    /// another window.
+    pub fn chat_rooms(&self, cx: &App) -> Vec<work_chat_core::rooms::RoomEntry> {
+        self.chat_list.read(cx).forward_targets(false)
     }
 
     fn on_forward_event(&mut self, event: &ForwardEvent, cx: &mut Context<Self>) {
@@ -1253,31 +1104,6 @@ impl MainView {
         }
     }
 
-    /// Ask for an image and make it the user's photo, or the room's.
-    fn pick_photo(&mut self, room_id: Option<OwnedRoomId>, cx: &mut Context<Self>) {
-        let picked = pick_one_file(cx, "Use as photo");
-        cx.spawn(async move |this, cx| {
-            let Some(path) = picked.await else { return };
-            this.update(cx, |this, cx| {
-                let session = this.session.clone();
-                let own = room_id.is_none();
-                let set = async move { session.set_photo(room_id.as_deref(), &path).await };
-                runtime::run(cx, set, move |this, result, cx| match result {
-                    Ok(()) => {
-                        this.show_notice("Photo changed".to_owned(), cx);
-                        if own {
-                            this.own_profile_changed(cx);
-                        }
-                    }
-                    Err(error) => this.show_notice(format!("Could not change the photo: {error:#}"), cx),
-                })
-                .detach();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     /// The user's name or photo changed: show the new ones.
     fn own_profile_changed(&mut self, cx: &mut Context<Self>) {
         self.chat_list.update(cx, ChatList::reload_me);
@@ -1297,16 +1123,7 @@ impl MainView {
     }
 
     fn show_notice(&mut self, message: String, cx: &mut Context<Self>) {
-        self.notice = Some(message.into());
-        cx.notify();
-        self.notice_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(6)).await;
-            this.update(cx, |this, cx| {
-                this.notice = None;
-                cx.notify();
-            })
-            .ok();
-        }));
+        self.notice.show(message, |this: &mut Self| &mut this.notice, cx);
     }
 
     fn open_profile(&mut self, target: ProfileTarget, window: &mut Window, cx: &mut Context<Self>) {
@@ -1323,7 +1140,11 @@ impl MainView {
             ProfileEvent::Open(target) => this.open_profile(target.clone(), window, cx),
             ProfileEvent::Verify(user_id) => this.verify_user(user_id.clone(), cx),
             ProfileEvent::Message(user_id) => this.message_person(user_id.clone(), cx),
-            ProfileEvent::ChangePhoto(room_id) => this.pick_photo(room_id.clone(), cx),
+            ProfileEvent::ChangePhoto(room_id) => {
+                super::change_photo(this.session.clone(), Some(room_id.clone()), cx, |this, _, notice, cx| {
+                    this.show_notice(notice, cx)
+                })
+            }
             ProfileEvent::Report(user_id) => {
                 let reason = Field::text("Reason", String::new()).placeholder("Optional");
                 this.open_edit(EditTarget::ReportUser(user_id.clone()), vec![reason], window, cx);
@@ -1735,17 +1556,6 @@ impl MainView {
     }
 }
 
-/// Ask for one file; nothing when the user cancels.
-fn pick_one_file(cx: &gpui::App, prompt: &str) -> impl Future<Output = Option<std::path::PathBuf>> + use<> {
-    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: Some(prompt.to_owned().into()),
-    });
-    async move { paths.await.ok()?.ok()??.into_iter().next() }
-}
-
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let home = self
@@ -1842,22 +1652,7 @@ impl Render for MainView {
         let verification = self.verification.clone();
         let forward = self.forward.as_ref().map(|(dialog, _, _)| dialog.clone());
         let picker = self.picker.clone();
-        let notice = self.notice.clone().map(|notice| {
-            let id = SharedString::from(format!("notice-{notice}"));
-            div().absolute().bottom(px(90.)).left_0().right_0().flex().justify_center().child(motion::rise_in(
-                id,
-                div()
-                    .max_w(px(520.))
-                    .px_4()
-                    .py_2()
-                    .rounded_lg()
-                    .bg(theme::pill_bg())
-                    .border_1()
-                    .border_color(theme::divider())
-                    .text_body()
-                    .child(notice),
-            ))
-        });
+        let notice = self.notice.render();
 
         div()
             .size_full()
@@ -1909,21 +1704,7 @@ impl Render for MainView {
             // Modals: each lays itself over the whole window, the newest on top.
             .children(forward)
             .children(picker)
-            .children(self.chat_picker.clone())
             .children(verification)
-            .children(self.link_device.clone().map(|panel| {
-                Modal::new(
-                    "link-device",
-                    modal::call(cx, |this, _, cx| {
-                        this.link_device = None;
-                        cx.notify();
-                    }),
-                )
-                .width(px(400.))
-                .px_6()
-                .pb_6()
-                .child(panel)
-            }))
             .children(self.leave_space.clone())
             .children(self.room_settings.clone())
             .children(self.recovery_dialog.clone())

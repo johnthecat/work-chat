@@ -26,6 +26,7 @@ pub(crate) mod main_view;
 mod message;
 mod modal;
 mod name;
+mod notice;
 mod people_picker;
 mod profile;
 mod qr_login;
@@ -111,6 +112,41 @@ gpui::actions!(
         ShowAll,
     ]
 );
+
+/// Ask for one file; nothing when the user cancels.
+fn pick_one_file(cx: &gpui::App, prompt: &str) -> impl Future<Output = Option<std::path::PathBuf>> + use<> {
+    let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some(prompt.to_owned().into()),
+    });
+    async move { paths.await.ok()?.ok()??.into_iter().next() }
+}
+
+/// Ask for an image, then make it the user's photo (no `room_id`) or the
+/// room's. `done` gets whether it changed and a notice saying so.
+fn change_photo<V: 'static>(
+    session: Session,
+    room_id: Option<work_chat_core::OwnedRoomId>,
+    cx: &mut gpui::Context<V>,
+    done: impl FnOnce(&mut V, bool, String, &mut gpui::Context<V>) + 'static,
+) {
+    let picked = pick_one_file(cx, "Use as photo");
+    cx.spawn(async move |this, cx| {
+        let Some(path) = picked.await else { return };
+        this.update(cx, |_, cx| {
+            let set = async move { session.set_photo(room_id.as_deref(), &path).await };
+            runtime::run(cx, set, |this, result, cx| match result {
+                Ok(()) => done(this, true, "Photo changed".to_owned(), cx),
+                Err(error) => done(this, false, format!("Could not change the photo: {error:#}"), cx),
+            })
+            .detach();
+        })
+        .ok();
+    })
+    .detach();
+}
 
 /// The menu bar. macOS shows it at the top of the screen; elsewhere these
 /// are in the settings.

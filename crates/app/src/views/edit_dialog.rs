@@ -64,6 +64,13 @@ pub struct EditDialog {
 impl EventEmitter<EditEvent> for EditDialog {}
 
 impl EditDialog {
+    /// Saving failed: take input again, showing why.
+    pub fn fail(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.busy = false;
+        self.error = Some(error.into());
+        cx.notify();
+    }
+
     pub fn with_fields(
         title: impl Into<SharedString>,
         fields: Vec<Field>,
