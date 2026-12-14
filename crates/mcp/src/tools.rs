@@ -51,6 +51,10 @@ messages, threads, people and spaces, download files from messages, and open thi
 see. Rooms, people and messages are identified by Matrix links (https://matrix.to/#/...), the same links people \
 share in chats: every result includes one for each item, and the tools take such links back (or a matrix: URI, or \
 a bare ID). Start with list_rooms or search_rooms to find a room, then read_messages; follow `older` to page back. \
+Messages list their files (images, screenshots, documents, voice messages) by name only: when one matters to the \
+task, such as a screenshot in a conversation you are summarizing, look at it with get_attachment (for a large \
+image, its thumbnail). Downloading files needs the user's permission in Work Chat's settings; without it, say \
+which files you couldn't open. \
 send_message posts a message, labelled with your name, when the user has allowed agents to send in Work Chat's \
 settings, to the chats they allow (all, direct chats only or group chats only). Send only what the user asked for. \
 Lookups go only to the user's homeserver: rooms and people on other servers are found only when the user shares a \
@@ -363,9 +367,10 @@ fn build_definitions() -> Vec<Value> {
         tool::<AttachmentInput, AttachmentInfo>(
             "get_attachment",
             "Get attachment",
-            "Download (and decrypt) the file of a message: an image or audio comes back as such, a text file as \
-             text, anything else as an embedded resource in base64. Up to 10 MiB; for a larger image or video, \
-             ask for the thumbnail.",
+            "Download (and decrypt) the file of a message, to look at a screenshot or image or read a document: \
+             an image or audio comes back as such, a text file as text, anything else as an embedded resource \
+             in base64. Up to 10 MiB; for a larger image or video, ask for the thumbnail. Only while the user \
+             allows agents to download files in Work Chat's settings.",
             Read,
         ),
         tool::<OpenInput, Opened>(

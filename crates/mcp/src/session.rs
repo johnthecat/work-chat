@@ -581,6 +581,8 @@ impl Backend for SessionBackend {
     }
 
     async fn get_attachment(&self, input: AttachmentInput) -> Result<Attachment> {
+        // As the user has it now.
+        self.authority.permissions().may_download().map_err(anyhow::Error::msg)?;
         let session = self.session()?;
         let (room, event) = message(&session, &input.message).await?;
         let room_id = room.room_id().to_owned();

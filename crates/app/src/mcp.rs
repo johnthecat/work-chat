@@ -21,6 +21,7 @@ use gpui::{
 use gpui_component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
+    switch::Switch,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use work_chat_core::{OwnedRoomId, Session, links::Permalink, rooms::RoomEntry};
@@ -351,7 +352,9 @@ fn prompt(port: u16) -> String {
          - List and search their rooms, direct chats and spaces, with unread counts, members and settings.\n\
          - Read messages and threads, search messages (encrypted rooms included), and see pinned messages \
          and edits.\n\
-         - Open files sent in messages: images, documents, audio.\n\
+         - Look at images and screenshots and open files sent in messages (get_attachment), when the user \
+         allows it under Settings → AI agents. Messages list their files by name only, so fetch the ones \
+         that matter.\n\
          - Look up people: profiles, presence, roles.\n\
          - Preview public rooms and the rooms of a space, and list their signed-in sessions.\n\
          - Open a room, message or person in the Work Chat window.\n\
@@ -377,6 +380,31 @@ fn sending_label(sending: Sending) -> String {
         Sending::GroupChats => t!("agents-send-groups"),
         Sending::Nowhere => t!("agents-send-nowhere"),
     }
+}
+
+/// Whether agents may download the files in messages: a switch.
+fn files_group(allowed: bool) -> AnyElement {
+    let flip = move |cx: &mut App| {
+        if let Some(authority) = &cx.global::<Agents>().authority {
+            authority.set_files(!allowed);
+        }
+    };
+    let title = t!("agents-files-title");
+    ui::group([heading_row("settings-ai-agents-files", title.clone(), t!("agents-files-description"))
+        .on_click(move |_, _, cx| flip(cx))
+        .child(
+            Switch::new("settings-ai-agents-files-switch")
+                .checked(allowed)
+                // Its label is drawn beside it, by the row.
+                .accessibility_label(title)
+                // The click is the row's too: flipped there as well, it
+                // would end where it started.
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    flip(cx);
+                }),
+        )])
+    .into_any_element()
 }
 
 /// A group's first row: what it is about, with an action on the right.
@@ -442,8 +470,8 @@ fn hidden_group(authority: &Authority, session: Option<&Session>, settings: Weak
     ui::group(rows).into_any_element()
 }
 
-/// The security settings, while agents are on: where they may send
-/// messages, and the rooms hidden from them.
+/// The security settings, while agents are on: whether they may download
+/// files, where they may send messages, and the rooms hidden from them.
 pub fn security(settings: WeakEntity<SettingsView>, cx: &App) -> Vec<AnyElement> {
     let Some(authority) = cx.global::<Agents>().authority.as_ref().filter(|_| crate::settings::get(cx).ai_agents)
     else {
@@ -454,7 +482,9 @@ pub fn security(settings: WeakEntity<SettingsView>, cx: &App) -> Vec<AnyElement>
     if let Some(error) = authority.save_error() {
         blocks.push(ui::error(t!("agents-save-failed", error = error.to_string())).px_1().into_any_element());
     }
-    blocks.push(sending_group(authority.permissions().sending));
+    let permissions = authority.permissions();
+    blocks.push(files_group(permissions.files));
+    blocks.push(sending_group(permissions.sending));
     blocks.push(hidden_group(authority, agents.session.borrow().as_ref(), settings));
     blocks
 }

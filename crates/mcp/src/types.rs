@@ -495,7 +495,8 @@ pub struct Message {
     /// The text; a file's caption; a poll's question; a location's description; for an event or
     /// an undecryptable message, what it is.
     pub text: Option<String>,
-    /// For images, videos, audio, voice messages, files and stickers. `get_attachment` downloads it.
+    /// For images, videos, audio, voice messages, files and stickers: what the file is, not its
+    /// content. To see an image or read a file, call `get_attachment` with this message's link.
     pub attachment: Option<AttachmentMeta>,
     pub poll: Option<Poll>,
     pub location: Option<Location>,

@@ -224,7 +224,9 @@ to, the app tells you about the new version and links to its download page.
 Any AI agent that supports MCP can use Work Chat through the
 [Model Context Protocol](https://modelcontextprotocol.io) (revision
 2026-07-28). They can read everything you can in Work Chat: your rooms,
-messages, threads and files, people, spaces and sessions. They can also
+messages, threads, people, spaces and sessions. The files in messages,
+such as images and screenshots, only if you turn on **Agents may download
+files** (off by default). They can also
 open a room, a message or a profile in the app. They can't join rooms or
 mark anything as read. They send messages only where you allow: all
 chats, personal chats only, group chats only, or nowhere (the default).
@@ -233,7 +235,7 @@ name, so every Matrix client shows who wrote it, and Work Chat shows the
 name as a chip. Agents together may send 10 a minute.
 
 Rooms you hide from agents are out of their reach: they can't see them,
-read them or send to them. Both settings are kept in the OS keychain, so
+read them or send to them. These settings are kept in the OS keychain, so
 an agent can't change them by editing the settings file.
 
 Agents' lookups go only to your homeserver: rooms and people on other

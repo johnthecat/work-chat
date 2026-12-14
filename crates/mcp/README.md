@@ -250,7 +250,7 @@ user isn't in it. Tools that take a message need a message link
 | [`preview_room`](#preview_room) | What a room's server tells about it |
 | [`search_public_rooms`](#search_public_rooms) | Public rooms on the homeserver |
 | [`list_devices`](#list_devices) | The user's sessions |
-| [`get_attachment`](#get_attachment) | A message's file, downloaded and decrypted |
+| [`get_attachment`](#get_attachment) | A message's file, downloaded and decrypted, while the user allows it |
 | [`open`](#open) | Shows something in the app |
 | [`send_message`](#send_message) | Posts a message as the user, labelled as the agent's, while the user allows it |
 
@@ -599,7 +599,15 @@ Result: `{ "devices": [Device] }`.
 ### `get_attachment`
 
 Downloads and decrypts the file of a message: an image, video, audio,
-voice message, file or sticker.
+voice message, file or sticker. Messages from the other tools describe
+their file (`attachment`: name, type, size) but never include it, so this
+is how an agent looks at a screenshot or reads a document.
+
+Only while **Settings → AI agents → Agents may download files** is on. It
+is off by default; while it is off, the tool fails with `the user hasn't
+let agents download files, images or other media; they can in Work Chat:
+Settings > AI agents`. The switch is kept in the OS keychain with the
+list of agents, like the sending choice.
 
 | Argument | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1066,7 +1074,8 @@ always answers `200`.
 ### Storage
 
 - The list of agents, the clients they registered, whether agents may
-  send and the rooms each may send to are kept in the OS keychain
+  download files, where they may send and the rooms hidden from them are
+  kept in the OS keychain
   (account `ai-agents`), through the [`Vault`] trait. Windows keeps at
   most 2560 bytes in a credential, so there a longer list is split across
   `ai-agents-1`, `ai-agents-2`….
@@ -1134,7 +1143,7 @@ http::serve(listener, server, authority.clone(), log).await?;
 | [`Backend`] | What the tools read and do: a method per tool, taking its input and returning its result. [`SessionBackend`] is the app's; tests use a fake |
 | [`Server`] | Answers one JSON-RPC request (`Server::request`) |
 | [`http::serve`] | The axum server: `/mcp` and the OAuth endpoints |
-| [`Authority`] | The authorization server: clients, approvals, tokens, and what agents may do. `agents()`, `forget()`, `permissions()`, `set_sending()`, `hidden_rooms()`, `hide_rooms()`, `show_room()`, `save_error()` and `changes()` back Settings |
+| [`Authority`] | The authorization server: clients, approvals, tokens, and what agents may do. `agents()`, `forget()`, `permissions()`, `set_files()`, `set_sending()`, `hidden_rooms()`, `hide_rooms()`, `show_room()`, `save_error()` and `changes()` back Settings |
 | [`Permissions`] | Where agents may send ([`Sending`]) and the rooms hidden from them |
 | [`Vault`] | Where the list of agents is kept (the app uses the keychain) |
 | [`ConsentRequest`] | One approval to ask the user about. Dropping its `reply` means no |
@@ -1153,7 +1162,7 @@ Modules:
 | `oauth.rs` | The authorization server |
 | `cimd.rs` | Fetching Client ID Metadata Documents safely |
 | `audit.rs` | Request logs |
-| `permissions.rs` | Where agents may send, and the rooms hidden from them |
+| `permissions.rs` | Whether agents may download files, where they may send, and the rooms hidden from them |
 | `tests.rs` | Whole exchanges over HTTP: sign-in, tools, errors, tokens, sending, connections, logs |
 
 Run the tests with `cargo test -p work-chat-mcp`.

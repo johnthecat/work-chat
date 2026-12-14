@@ -301,6 +301,7 @@ impl Backend for Fake {
     }
 
     async fn get_attachment(&self, input: AttachmentInput) -> Result<Attachment> {
+        self.authority.permissions().may_download().map_err(anyhow::Error::msg)?;
         let png = input.thumbnail != Some(true);
         Ok(Attachment {
             info: AttachmentInfo {
@@ -634,6 +635,7 @@ async fn an_agent_finds_how_to_sign_in_and_does() {
 #[tokio::test]
 async fn every_tool_returns_what_its_schema_says() {
     let h = start(Answer::Allow, MemoryVault::default()).await;
+    h.authority.set_files(true);
     h.authority.set_sending(Sending::Everywhere);
     let token = h.sign_in().await.access;
     let (_, list) = h.rpc(&token, 1, "tools/list", json!({})).await;
@@ -1018,15 +1020,26 @@ async fn what_agents_ask_is_logged_but_not_the_answers() {
 }
 
 #[tokio::test]
-async fn files_come_as_content_blocks() {
-    let h = start(Answer::Allow, MemoryVault::default()).await;
+async fn files_come_as_content_blocks_once_the_user_allows() {
+    let vault = MemoryVault::default();
+    let h = start(Answer::Allow, vault.clone()).await;
     let token = h.sign_in().await.access;
     let message = "https://matrix.to/#/!design:example.org/$one";
+    // Not at first.
+    let refused = h.call(&token, 1, "get_attachment", json!({ "message": message })).await;
+    assert_eq!(refused["isError"], true);
+    assert!(refused["content"][0]["text"].as_str().unwrap().contains("Settings > AI agents"), "{refused}");
+    h.authority.set_files(true);
     let image = h.call(&token, 1, "get_attachment", json!({ "message": message })).await;
     assert_eq!(image["structuredContent"]["returned_as"], "image");
     assert_eq!(image["content"][1], json!({ "type": "image", "data": "iVBORw==", "mimeType": "image/png" }));
     let text = h.call(&token, 2, "get_attachment", json!({ "message": message, "thumbnail": true })).await;
     assert_eq!(text["content"][1], json!({ "type": "text", "text": "text" }));
+    // Kept with the list, and taken back as easily.
+    let restarted = Authority::new(Box::new(vault), mpsc::unbounded_channel().0);
+    assert!(restarted.permissions().files);
+    h.authority.set_files(false);
+    assert_eq!(h.call(&token, 3, "get_attachment", json!({ "message": message })).await["isError"], true);
 }
 
 #[tokio::test]

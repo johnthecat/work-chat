@@ -159,6 +159,9 @@ struct Saved {
     /// Clients registered dynamically (saved once let in).
     clients: Vec<Client>,
     agents: Vec<Grant>,
+    /// Agents may download the files in messages.
+    #[serde(default)]
+    files: bool,
     /// Where agents may send messages.
     #[serde(default)]
     sending: Sending,
@@ -332,11 +335,21 @@ impl Authority {
         self.save(&mut state).ok();
     }
 
-    /// What agents may do beyond reading: where they may send, and which
-    /// rooms they may not touch.
+    /// What agents may do beyond reading messages: download files, where
+    /// they may send, and which rooms they may not touch.
     pub fn permissions(&self) -> crate::Permissions {
         let state = self.state.lock().unwrap();
-        crate::Permissions { sending: state.saved.sending, hidden: state.saved.hidden_rooms.iter().cloned().collect() }
+        crate::Permissions {
+            files: state.saved.files,
+            sending: state.saved.sending,
+            hidden: state.saved.hidden_rooms.iter().cloned().collect(),
+        }
+    }
+
+    pub fn set_files(&self, files: bool) {
+        let mut state = self.state.lock().unwrap();
+        state.saved.files = files;
+        self.save(&mut state).ok();
     }
 
     pub fn set_sending(&self, sending: Sending) {
@@ -758,6 +771,7 @@ impl Authority {
                 .cloned()
                 .collect(),
             agents: saved.agents.clone(),
+            files: saved.files,
             sending: saved.sending,
             hidden_rooms: saved.hidden_rooms.clone(),
         };
