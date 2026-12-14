@@ -135,6 +135,11 @@ fn shield(event: &EventTimelineItem) -> Option<Shield> {
     if cfg!(feature = "demo") {
         return None;
     }
+    // A deleted message has nothing left to trust: the server strips its
+    // content, encryption included, so it would always read "not encrypted".
+    if event.content().is_redacted() {
+        return None;
+    }
     use matrix_sdk_ui::timeline::{TimelineEventShieldState as State, TimelineEventShieldStateCode as Code};
     let (red, code) = match event.get_shield(false) {
         State::Red { code } => (true, code),
@@ -335,6 +340,9 @@ pub struct ReplyPreview {
     /// `None` until the replied-to event has been loaded.
     pub sender_name: Option<String>,
     pub text: Option<Summary>,
+    /// The replied-to event could not be loaded: deleted, or from before
+    /// one could see the room.
+    pub failed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -816,7 +824,7 @@ impl RoomTimeline {
     }
 }
 
-/// Fetch the messages replied to of `event_ids`, a few at a time.
+/// Fetch the messages that the replies `event_ids` quote, a few at a time.
 async fn fetch_replies(timeline: &Timeline, event_ids: tokio::sync::mpsc::UnboundedReceiver<OwnedEventId>) {
     const AT_ONCE: usize = 4;
     futures_util::stream::unfold(event_ids, |mut ids| async move { Some((ids.recv().await?, ids)) })
@@ -828,9 +836,12 @@ async fn fetch_replies(timeline: &Timeline, event_ids: tokio::sync::mpsc::Unboun
         .await;
 }
 
+/// The reply in `item` whose quoted message isn't loaded yet: the reply's
+/// own ID, which is what `fetch_details_for_event` takes.
 fn unloaded_reply(item: &Arc<TimelineItem>) -> Option<OwnedEventId> {
-    let reply = item.as_event()?.content().as_msglike()?.in_reply_to.as_ref()?;
-    matches!(reply.event, TimelineDetails::Unavailable).then(|| reply.event_id.clone())
+    let event = item.as_event()?;
+    let reply = event.content().as_msglike()?.in_reply_to.as_ref()?;
+    matches!(reply.event, TimelineDetails::Unavailable).then(|| event.event_id()).flatten().map(ToOwned::to_owned)
 }
 
 /// The state events a chat shows, by type. The rest are left out: they
@@ -917,9 +928,15 @@ fn convert_event(key: String, event: &EventTimelineItem, context: &ConvertContex
                 event_id: reply.event_id.clone(),
                 text: Some(content_summary(&embedded.content, Person::Named(name.clone()), None)),
                 sender_name: Some(name),
+                failed: false,
             }
         }
-        _ => ReplyPreview { event_id: reply.event_id.clone(), sender_name: None, text: None },
+        details => ReplyPreview {
+            event_id: reply.event_id.clone(),
+            sender_name: None,
+            text: None,
+            failed: matches!(details, TimelineDetails::Error(_)),
+        },
     });
     let reactions = event
         .reactions()

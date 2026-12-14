@@ -48,6 +48,7 @@ common-joining = Entrando…
 common-ask-to-join = Pedir para entrar
 common-accept = Aceitar
 common-loading = Carregando…
+reply-unavailable = A mensagem não está disponível
 common-cancel = Cancelar
 common-close = Fechar
 common-password = Senha

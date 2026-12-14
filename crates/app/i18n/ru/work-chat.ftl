@@ -48,6 +48,7 @@ common-joining = Вступление…
 common-ask-to-join = Подать заявку
 common-accept = Принять
 common-loading = Загрузка…
+reply-unavailable = Сообщение недоступно
 common-cancel = Отмена
 common-close = Закрыть
 common-password = Пароль

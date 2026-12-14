@@ -48,6 +48,7 @@ common-joining = যোগ দেওয়া হচ্ছে…
 common-ask-to-join = যোগ দেওয়ার অনুরোধ
 common-accept = গ্রহণ
 common-loading = লোড হচ্ছে…
+reply-unavailable = বার্তাটি পাওয়া যাচ্ছে না
 common-cancel = বাতিল
 common-close = বন্ধ
 common-password = পাসওয়ার্ড

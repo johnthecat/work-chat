@@ -1249,12 +1249,11 @@ fn reply_quote(reply: &ReplyPreview, own: bool) -> impl IntoElement {
                 .py_1()
                 .min_w_0()
                 .child(div().text_small().font_weight(FontWeight::SEMIBOLD).text_color(color).child(name))
-                .child(
-                    div()
-                        .text_small()
-                        .truncate()
-                        .child(reply.text.as_ref().map_or_else(|| t!("common-loading"), crate::summary::summary)),
-                ),
+                .child(div().text_small().truncate().child(match &reply.text {
+                    Some(text) => crate::summary::summary(text),
+                    None if reply.failed => t!("reply-unavailable"),
+                    None => t!("common-loading"),
+                })),
         )
 }
 

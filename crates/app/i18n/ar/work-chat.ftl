@@ -48,6 +48,7 @@ common-joining = جارٍ الانضمام…
 common-ask-to-join = طلب الانضمام
 common-accept = قبول
 common-loading = جارٍ التحميل…
+reply-unavailable = الرسالة غير متاحة
 common-cancel = إلغاء
 common-close = إغلاق
 common-password = كلمة المرور

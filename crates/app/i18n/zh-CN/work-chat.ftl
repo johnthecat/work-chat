@@ -48,6 +48,7 @@ common-joining = 正在加入…
 common-ask-to-join = 申请加入
 common-accept = 接受
 common-loading = 正在加载…
+reply-unavailable = 消息不可用
 common-cancel = 取消
 common-close = 关闭
 common-password = 密码
