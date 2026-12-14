@@ -3,16 +3,13 @@
 use std::time::Duration;
 
 use gpui::{
-    AppContext as _, ClickEvent, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    AppContext as _, ClickEvent, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _, Icon,
     button::{Button, ButtonVariants as _},
-    h_flex,
     input::{Input, InputEvent, InputState},
-    spinner::Spinner,
     v_flex,
 };
 use gpui_kit_assets::IconName as Lucide;
@@ -20,6 +17,7 @@ use work_chat_core::{OwnedRoomId, OwnedUserId, Session, people::Person};
 
 use super::avatar::avatar;
 use super::modal::{self, Modal};
+use super::ui::{self, ListItem};
 use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
@@ -233,23 +231,15 @@ impl PeoplePicker {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let toggle = person.clone();
-        h_flex()
-            .id(id)
+        // The divider starts after the avatar, under the text only: the
+        // text and its trailing X are a row of their own, which carries it.
+        ListItem::new(id)
             .flex_none()
             .h(px(ROW_HEIGHT))
             .pl_4()
-            .gap_3()
-            .cursor_pointer()
-            .hover(|this| this.bg(theme::hover()))
-            .child(div().flex_none().child(avatar(
-                person.user_id.as_str(),
-                person.display_name(),
-                person.avatar.as_ref(),
-                px(40.),
-                cx,
-            )))
+            .leading(avatar(person.user_id.as_str(), person.display_name(), person.avatar.as_ref(), px(40.), cx))
             .child(
-                h_flex()
+                ListItem::new("person-text")
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -257,30 +247,13 @@ impl PeoplePicker {
                     .pr_4()
                     .border_b_1()
                     .border_color(theme::divider())
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div().truncate().child(super::name::label(person.display_name(), theme::text_muted())),
-                            )
-                            .child(
-                                div()
-                                    .text_small()
-                                    .truncate()
-                                    .text_color(theme::text_muted())
-                                    .child(person.user_id.to_string()),
-                            ),
-                    )
+                    .title(super::name::label(person.display_name(), theme::text_muted()))
+                    .detail(person.user_id.to_string())
                     .when(picked, |this| {
                         this.child(Icon::new(Lucide::X).size(px(16.)).text_color(theme::text_muted()))
                     }),
             )
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                if event.standard_click() {
-                    this.toggle(toggle.clone(), window, cx);
-                }
-            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle(toggle.clone(), window, cx)))
     }
 }
 
@@ -311,11 +284,8 @@ impl Render for PeoplePicker {
         };
         Modal::new("people-picker", modal::emit(cx, || PickerEvent::Close))
             .title(self.title())
-            .width(px(440.))
             .height(px(600.))
-            .when(matches!(self.mode, PickerMode::Group), |this| {
-                this.child(div().text_caption().text_color(theme::text_muted()).child(t!("people-group-note")))
-            })
+            .when(matches!(self.mode, PickerMode::Group), |this| this.child(ui::caption(t!("people-group-note"))))
             .children(self.name.as_ref().map(Input::new))
             .child(theme::search_field(Input::new(&self.query)))
             .list(
@@ -323,15 +293,13 @@ impl Render for PeoplePicker {
                     .children(picked)
                     .when(recent, |this| this.child(section(t!("people-recent"))))
                     .children(offered)
-                    .when(self.loading, |this| this.child(h_flex().justify_center().py_3().child(Spinner::new())))
-                    .when(nothing, |this| {
-                        this.child(div().p_4().text_small().text_color(theme::text_muted()).child(t!("people-none")))
-                    }),
+                    .when(self.loading, |this| this.child(ui::spinner_row()))
+                    .when(nothing, |this| this.child(ui::empty(t!("people-none")))),
             )
             .error(self.error.clone())
             .when_some(confirm_label, |this, label| {
                 this.footer(
-                    h_flex().justify_end().child(
+                    ui::buttons().child(
                         Button::new("picker-confirm")
                             .primary()
                             .label(label)

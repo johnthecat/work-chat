@@ -14,11 +14,7 @@ pub const PROFILE_WIDTH: f32 = 340.;
 /// The button that takes a column off a narrow window, back to the one
 /// under it.
 pub fn back_button(id: &'static str) -> gpui_component::button::Button {
-    use gpui_component::button::{Button, ButtonVariants as _};
-    Button::new(id)
-        .ghost()
-        .icon(gpui_component::Icon::new(gpui_kit_assets::IconName::ChevronLeft))
-        .on_hover(super::float::tip(t!("main-back")))
+    super::ui::icon_button(id, gpui_kit_assets::IconName::ChevronLeft, t!("main-back"))
 }
 
 /// How the chat list shows.

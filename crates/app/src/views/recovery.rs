@@ -3,12 +3,11 @@
 
 use gpui::{
     AppContext as _, ClipboardItem, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Render, SharedString, Styled as _, Task, Window, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _,
     button::{Button, ButtonVariants as _},
-    h_flex,
     input::{Input, InputEvent, InputState},
     v_flex,
 };
@@ -17,9 +16,11 @@ use work_chat_core::{
     recovery::{IdentityReset, ResetApproval},
 };
 
-use super::modal::{self, Modal, text, waiting};
+use super::modal::{self, Modal, text};
+use super::ui::{self, waiting};
+use super::verification::well;
+use crate::runtime;
 use crate::theme::TextScale as _;
-use crate::{runtime, theme};
 
 pub enum RecoveryEvent {
     /// Closed; `true` once a new recovery key was made.
@@ -173,13 +174,7 @@ impl RecoveryDialog {
                 RecoveryMode::Reset => v_flex()
                     .gap_2()
                     .child(text(t!("recovery-reset-description")))
-                    .child(
-                        div()
-                            .text_small()
-                            .line_height(px(20.))
-                            .text_color(theme::danger())
-                            .child(t!("recovery-reset-warning")),
-                    )
+                    .child(ui::error(t!("recovery-reset-warning")).line_height(px(20.)))
                     .into_any_element(),
             },
             Stage::Working(label) => waiting(label.clone()).into_any_element(),
@@ -193,29 +188,21 @@ impl RecoveryDialog {
                 .gap_3()
                 .child(text(t!("recovery-key-description")))
                 .child(
-                    div()
+                    well()
                         .id("recovery-key")
-                        .p_3()
-                        .rounded_lg()
-                        .bg(theme::hover())
                         .font_family(mono.clone())
                         .text_body()
                         .line_height(px(22.))
                         .child(key.clone()),
                 )
-                .when(self.copied, |this| {
-                    this.child(div().text_caption().text_color(theme::text_muted()).child(t!("recovery-copied")))
-                })
+                .when(self.copied, |this| this.child(ui::caption(t!("recovery-copied"))))
                 .into_any_element(),
         }
     }
 
     fn buttons(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let row = h_flex().justify_end().gap_2();
-        let cancel = Button::new("recovery-cancel")
-            .ghost()
-            .label(t!("common-cancel"))
-            .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+        let row = ui::buttons();
+        let cancel = ui::cancel_button("recovery-cancel").on_click(cx.listener(|this, _, _, cx| this.close(cx)));
         match &self.stage {
             Stage::Intro => row.child(cancel).child(
                 match self.mode {

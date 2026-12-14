@@ -3,15 +3,13 @@
 //! room is about and the one way in.
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Window, div, px,
 };
 use gpui_component::{
-    Icon, Sizable as _,
+    Sizable as _,
     button::{Button, ButtonVariants as _},
-    h_flex,
-    spinner::Spinner,
-    v_flex,
+    h_flex, v_flex,
 };
 use gpui_kit_assets::IconName as Lucide;
 use work_chat_core::{
@@ -23,9 +21,10 @@ use super::{
     avatar::avatar,
     chat_list::{ChatList, Standing},
     room_menu::RoomAction,
+    ui,
 };
+use crate::runtime;
 use crate::theme::TextScale as _;
-use crate::{runtime, theme};
 
 pub enum PreviewEvent {
     /// The user is in the room now: open the chat.
@@ -182,13 +181,7 @@ impl RoomPreview {
 
     fn actions(&self, standing: Standing, cx: &mut Context<Self>) -> gpui::AnyElement {
         if let Some(busy) = self.busy.clone() {
-            return h_flex()
-                .gap_2()
-                .text_small()
-                .text_color(theme::text_muted())
-                .child(Spinner::new())
-                .child(busy)
-                .into_any_element();
+            return ui::waiting(busy).into_any_element();
         }
         let access = self.card.as_ref().map_or(Access::InviteOnly, |card| card.access);
         let primary = |label: String| Button::new("preview-enter").primary().large().label(label);
@@ -204,7 +197,7 @@ impl RoomPreview {
             (Standing::Knocked, _) => v_flex()
                 .items_center()
                 .gap_3()
-                .child(div().text_small().text_color(theme::text_muted()).child(t!("preview-request-sent")))
+                .child(ui::muted(t!("preview-request-sent")))
                 .child(
                     secondary(t!("common-withdraw-request"))
                         .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx))),
@@ -217,29 +210,22 @@ impl RoomPreview {
             (Standing::Outside, Access::Knock) => primary(t!("common-ask-to-join"))
                 .on_click(cx.listener(|this, _, _, cx| this.enter(cx)))
                 .into_any_element(),
-            (Standing::Outside, Access::InviteOnly) => h_flex()
-                .gap_1()
-                .text_small()
-                .text_color(theme::text_muted())
-                .child(Icon::new(Lucide::Lock).size(px(14.)))
-                .child(t!("preview-invite-only"))
-                .into_any_element(),
+            (Standing::Outside, Access::InviteOnly) => {
+                ui::icon_line(Lucide::Lock, t!("preview-invite-only")).into_any_element()
+            }
         }
     }
 }
 
 impl Render for RoomPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let centered = || v_flex().size_full().items_center().justify_center().gap_3().p_6();
         let Some(card) = &self.card else {
-            return centered()
-                .text_small()
-                .text_color(theme::text_muted())
-                .when(self.loading, |this| this.child(Spinner::new()).child(t!("common-loading")))
-                .when_some(self.error.clone().filter(|_| !self.loading), |this, error| {
-                    this.child(t!("preview-load-failed", error = error.to_string()))
-                })
-                .into_any_element();
+            let state = match &self.error {
+                _ if self.loading => ui::waiting(t!("common-loading")),
+                Some(error) => ui::muted(t!("preview-load-failed", error = error.to_string())),
+                None => div(),
+            };
+            return ui::centered(state).p_6().into_any_element();
         };
         let standing = self.standing(cx);
         let kind = match (card.is_space, card.access) {
@@ -252,46 +238,24 @@ impl Render for RoomPreview {
         let about = std::iter::once(kind).chain(members).collect::<Vec<_>>().join(" \u{b7} ");
         let inviter = self.inviter.clone().filter(|_| standing == Standing::Invited);
         let actions = self.actions(standing, cx);
-        centered()
-            .child(
-                v_flex()
-                    .max_w(px(520.))
-                    .items_center()
-                    .gap_2()
-                    .text_center()
-                    .children(inviter.map(|name| {
-                        div()
-                            .pb_2()
-                            .text_small()
-                            .text_color(theme::text_muted())
-                            .child(t!("preview-invited-by", name = name))
-                    }))
-                    .child(avatar(
-                        card.id.as_str(),
-                        &crate::format::room_name(card.name.as_deref()),
-                        card.avatar.as_ref(),
-                        px(96.),
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .text_display()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(crate::format::room_name(card.name.as_deref())),
-                    )
-                    .children(
-                        card.alias.clone().map(|alias| div().text_small().text_color(theme::text_muted()).child(alias)),
-                    )
-                    .child(div().text_small().text_color(theme::text_muted()).child(about))
-                    .children(card.topic.clone().map(|topic| div().pt_2().text_small().child(topic)))
-                    .child(div().pt_4().child(actions))
-                    .children(
-                        self.error
-                            .clone()
-                            .map(|error| div().pt_2().text_small().text_color(theme::danger()).child(error)),
-                    ),
-            )
-            .into_any_element()
+        let name = crate::format::room_name(card.name.as_deref());
+        let hero = ui::hero(avatar(card.id.as_str(), &name, card.avatar.as_ref(), px(96.), cx), name.clone())
+            .children(card.alias.clone().map(ui::muted))
+            .child(ui::muted(about))
+            .children(card.topic.clone().map(|topic| div().pt_2().text_small().child(topic)))
+            .child(div().pt_4().child(actions))
+            .children(self.error.clone().map(|error| ui::error(error).pt_2()));
+        ui::centered(
+            v_flex()
+                .max_w(px(520.))
+                .items_center()
+                .text_center()
+                // Who the invitation is from comes before what it is to.
+                .children(inviter.map(|name| ui::muted(t!("preview-invited-by", name = name)).pb_4()))
+                .child(hero),
+        )
+        .p_6()
+        .into_any_element()
     }
 }
 

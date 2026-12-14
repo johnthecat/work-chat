@@ -17,7 +17,8 @@ use wry::{
 };
 
 use super::{PageEvent, configure, post, prepare, web_context};
-use crate::{runtime, theme};
+use crate::theme::{self, TextScale as _};
+use crate::{runtime, views::ui};
 
 pub struct CallWindow {
     webview: Option<WebView>,
@@ -171,12 +172,7 @@ impl Render for CallWindow {
         div()
             .size_full()
             .bg(theme::chat_bg())
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(theme::font::BODY)
-            .text_color(theme::text_muted())
-            .children(message)
+            .children(message.map(|message| ui::centered(ui::muted(message).text_body())))
     }
 }
 

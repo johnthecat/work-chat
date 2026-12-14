@@ -2,8 +2,8 @@
 //! device scan a QR code or compare seven emoji, and confirm or reject.
 
 use gpui::{
-    AnyElement, Context, EventEmitter, Image, ImageFormat, ImageSource, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Task, Window, div, img, prelude::FluentBuilder as _, px,
+    AnyElement, Context, Div, EventEmitter, Image, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _, Icon,
@@ -14,7 +14,9 @@ use gpui_kit_assets::IconName as Lucide;
 use std::sync::Arc;
 use work_chat_core::verification::{Verification, VerificationStep};
 
-use super::modal::{self, Modal, text, waiting};
+use super::modal::{self, Modal, text};
+use super::qr_login::{code_image, code_tile};
+use super::ui::{self, waiting};
 use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
@@ -46,7 +48,7 @@ impl VerificationDialog {
                     // A new step answers whatever we were waiting for.
                     this.busy = false;
                     if let VerificationStep::ShowQr(svg) = &step {
-                        this.qr_image = Some(Arc::new(Image::from_bytes(ImageFormat::Svg, svg.to_vec())));
+                        this.qr_image = Some(code_image(svg));
                     }
                     this.step = Some(step);
                     cx.notify();
@@ -115,9 +117,7 @@ impl VerificationDialog {
                 .gap_3()
                 .items_center()
                 .child(text(if is_self { t!("verify-scan-self") } else { t!("verify-scan", name = other.to_string()) }))
-                .children(self.qr_image.clone().map(|image| {
-                    div().p_2().rounded_lg().bg(theme::white()).child(img(ImageSource::Image(image)).size(px(220.)))
-                }))
+                .children(self.qr_image.clone().map(|image| code_tile(image, 220.)))
                 .into_any_element(),
             Some(VerificationStep::QrScanned) => {
                 text(if is_self { t!("verify-scanned-self") } else { t!("verify-scanned", name = other.to_string()) })
@@ -143,11 +143,10 @@ impl VerificationDialog {
                     }))
                     .when_some(device, |this, device| {
                         this.child(
-                            h_flex()
+                            well()
+                                .flex()
+                                .items_center()
                                 .gap_2()
-                                .p_3()
-                                .rounded_lg()
-                                .bg(theme::hover())
                                 .child(Icon::new(Lucide::Monitor).size(px(18.)))
                                 .child(div().text_body().child(device)),
                         )
@@ -163,7 +162,7 @@ impl VerificationDialog {
                         .items_center()
                         .gap_1()
                         .child(div().text_size(theme::font::EMOJI_LARGE).child(emoji.symbol))
-                        .child(div().text_caption().text_color(theme::text_muted()).child(emoji.description))
+                        .child(ui::caption(emoji.description))
                 })))
                 .into_any_element(),
             Some(VerificationStep::Confirmed) => waiting(t!("verify-confirming")).into_any_element(),
@@ -177,17 +176,14 @@ impl VerificationDialog {
             Some(VerificationStep::Cancelled { reason, by_us }) => v_flex()
                 .gap_2()
                 .child(text(if *by_us { t!("verify-cancelled") } else { t!("verify-cancelled-by-them") }))
-                .children(
-                    crate::summary::cancel_reason(*reason)
-                        .map(|reason| div().text_caption().text_color(theme::text_muted()).child(reason)),
-                )
+                .children(crate::summary::cancel_reason(*reason).map(ui::caption))
                 .into_any_element(),
         }
     }
 
     fn buttons(&self, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.busy;
-        let row = h_flex().justify_end().gap_2();
+        let row = ui::buttons();
         match &self.step {
             Some(VerificationStep::Incoming { .. }) => row
                 .child(
@@ -221,21 +217,16 @@ impl VerificationDialog {
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.act(cx, |v| async move { v.confirm().await }))),
                 ),
-            Some(VerificationStep::ShowQr(_)) => row
-                .child(
-                    Button::new("cancel")
-                        .ghost()
-                        .label(t!("common-cancel"))
-                        .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-                )
-                .child(
+            Some(VerificationStep::ShowQr(_)) => {
+                row.child(ui::cancel_button("cancel").on_click(cx.listener(|this, _, _, cx| this.close(cx)))).child(
                     Button::new("use-emoji")
                         .outline()
                         .label(t!("verify-use-emoji"))
                         .loading(busy)
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.act(cx, |v| async move { v.use_emoji().await }))),
-                ),
+                )
+            }
             Some(VerificationStep::QrScanned) => row
                 .child(
                     Button::new("qr-no")
@@ -258,15 +249,16 @@ impl VerificationDialog {
                     .label(t!("common-close"))
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
             ),
-            _ => row.child(
-                Button::new("cancel")
-                    .ghost()
-                    .label(t!("common-cancel"))
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-            ),
+            _ => row.child(ui::cancel_button("cancel").on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
         }
         .into_any_element()
     }
+}
+
+/// A box set into a dialog's text, holding what it is about: a device's
+/// name, a recovery key.
+pub(super) fn well() -> Div {
+    div().p_3().rounded_lg().bg(theme::hover())
 }
 
 impl Render for VerificationDialog {

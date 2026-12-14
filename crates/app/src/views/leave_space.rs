@@ -3,22 +3,21 @@
 use std::collections::HashSet;
 
 use gpui::{
-    Context, EventEmitter, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
+    Context, EventEmitter, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    h_flex,
-    spinner::Spinner,
-    v_flex,
+    h_flex, v_flex,
 };
 use work_chat_core::{OwnedRoomId, Session, spaces::LeaveChoice};
 
 use super::modal::{self, Modal};
+use super::ui;
+use crate::runtime;
 use crate::theme::TextScale as _;
-use crate::{runtime, theme};
 
 pub enum LeaveSpaceEvent {
     Close,
@@ -118,10 +117,9 @@ impl Render for LeaveSpaceDialog {
                         cx.notify();
                     },
                 )))
+                // Under the checkbox's label, in a caption's size.
                 .when(room.is_last_admin, |this| {
-                    this.child(
-                        div().pl_6().text_caption().text_color(theme::danger()).child(t!("leave-room-last-admin")),
-                    )
+                    this.child(ui::error(t!("leave-room-last-admin")).pl_6().text_caption())
                 })
         });
         let picked = others.iter().filter(|room| self.picked.contains(&room.id)).count();
@@ -130,44 +128,34 @@ impl Render for LeaveSpaceDialog {
             .title(t!("common-leave-title", name = self.name.as_str()))
             .width(px(460.))
             .max_height(px(600.))
-            .when(space_last_admin, |this| {
-                this.child(div().text_small().text_color(theme::danger()).child(t!("leave-space-last-admin")))
-            })
-            .when(self.loading, |this| this.child(h_flex().justify_center().py_3().child(Spinner::new())))
+            .when(space_last_admin, |this| this.child(ui::error(t!("leave-space-last-admin"))))
+            .when(self.loading, |this| this.child(ui::spinner_row()))
             .when(!self.loading && !others.is_empty(), |this| {
                 this.child(
-                    h_flex()
-                        .child(
-                            div().flex_1().text_small().text_color(theme::text_muted()).child(t!("leave-also-rooms")),
-                        )
-                        .child(
-                            Button::new("leave-toggle-all")
-                                .ghost()
-                                .label(if all { t!("leave-keep-all") } else { t!("leave-pick-all") })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if all {
-                                        this.picked.clear();
-                                    } else {
-                                        this.picked = this.rooms.iter().map(|room| room.id.clone()).collect();
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
+                    h_flex().child(ui::muted(t!("leave-also-rooms")).flex_1()).child(
+                        Button::new("leave-toggle-all")
+                            .ghost()
+                            .label(if all { t!("leave-keep-all") } else { t!("leave-pick-all") })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if all {
+                                    this.picked.clear();
+                                } else {
+                                    this.picked = this.rooms.iter().map(|room| room.id.clone()).collect();
+                                }
+                                cx.notify();
+                            })),
+                    ),
                 )
                 .list(v_flex().children(rows))
             })
             .when(!self.loading && others.is_empty() && self.error.is_none(), |this| {
-                this.child(div().text_small().text_color(theme::text_muted()).child(t!("leave-no-rooms")))
+                this.child(ui::muted(t!("leave-no-rooms")))
             })
             .error(self.error.clone())
             .footer(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
+                ui::buttons()
                     .child(
-                        Button::new("leave-space-cancel")
-                            .ghost()
-                            .label(t!("common-cancel"))
+                        ui::cancel_button("leave-space-cancel")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(LeaveSpaceEvent::Close))),
                     )
                     .child(

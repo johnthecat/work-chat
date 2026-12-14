@@ -20,7 +20,7 @@ use gpui::{
 };
 use gpui_component::{Root, TITLE_BAR_HEIGHT, TitleBar, v_flex};
 
-use crate::theme::{self, TextScale as _};
+use crate::theme;
 
 /// How far down a window's content starts clear of the window buttons, on
 /// macOS where they sit over it. Elsewhere the frame's title bar holds them.
@@ -150,11 +150,7 @@ impl Frame {
             .child(div().absolute().top_0().left_0().right_0().h(TITLE_BAR_HEIGHT).child(drag::area()))
             .when(!cfg!(target_os = "macos"), |this| {
                 this.child(
-                    TitleBar::new()
-                        .bg(theme::rail_bg())
-                        .border_b_1()
-                        .border_color(theme::divider())
-                        .child(div().text_small().text_color(theme::text_muted()).child(title.into())),
+                    TitleBar::new().map(theme::top_bar).bg(theme::rail_bg()).child(super::ui::muted(title.into())),
                 )
             })
             .child(div().relative().flex_1().min_h_0().w_full().child(content))

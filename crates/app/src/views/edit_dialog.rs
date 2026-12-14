@@ -4,19 +4,17 @@
 
 use gpui::{
     AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Window, div, px,
+    Window,
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    h_flex,
     input::{Input, InputState},
     v_flex,
 };
 
 use super::modal::{self, Modal};
-use crate::theme;
-use crate::theme::TextScale as _;
+use super::ui;
 
 pub enum EditEvent {
     /// The fields' values, in order.
@@ -141,18 +139,12 @@ impl Render for EditDialog {
         }
         Modal::new("edit-dialog", modal::emit(cx, || EditEvent::Close))
             .title(self.title.clone())
-            .width(px(440.))
+            .children(self.description.clone().map(ui::muted))
             .children(
-                self.description
-                    .clone()
-                    .map(|description| div().text_small().text_color(theme::text_muted()).child(description)),
+                self.fields
+                    .iter()
+                    .map(|(label, input)| v_flex().gap_1().child(ui::muted(label.clone())).child(Input::new(input))),
             )
-            .children(self.fields.iter().map(|(label, input)| {
-                v_flex()
-                    .gap_1()
-                    .child(div().text_small().text_color(theme::text_muted()).child(label.clone()))
-                    .child(Input::new(input))
-            }))
             .children(self.checks.iter().enumerate().map(|(ix, (label, value))| {
                 Checkbox::new(("edit-check", ix)).checked(*value).label(label.clone()).on_click(cx.listener(
                     move |this, checked: &bool, _, cx| {
@@ -165,14 +157,9 @@ impl Render for EditDialog {
             }))
             .error(self.error.clone())
             .footer(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
+                ui::buttons()
                     .child(
-                        Button::new("edit-cancel")
-                            .ghost()
-                            .label(t!("common-cancel"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(EditEvent::Close))),
+                        ui::cancel_button("edit-cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(EditEvent::Close))),
                     )
                     .child(
                         Button::new("edit-save")

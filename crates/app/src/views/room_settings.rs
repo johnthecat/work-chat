@@ -3,9 +3,8 @@
 //! be undone.
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _, Icon,
@@ -22,6 +21,7 @@ use work_chat_core::{
 };
 
 use super::modal::{self, Modal};
+use super::ui::{self, ListItem};
 use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
@@ -138,32 +138,23 @@ impl RoomSettingsDialog {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let clickable = enabled && !selected && !self.busy;
-        h_flex()
-            .id(id)
-            .gap_3()
+        ListItem::new(id)
             .px_2()
             .py_1p5()
             .rounded_md()
-            .when(clickable, |this| this.cursor_pointer().hover(|this| this.bg(theme::pill_bg())))
+            .wrap()
             .when(!enabled && !selected, |this| this.opacity(0.5))
-            .child(
-                Icon::new(if selected { Lucide::CircleCheck } else { Lucide::Circle })
-                    .size(px(18.))
-                    .text_color(if selected { theme::link() } else { theme::text_muted() }),
-            )
-            .child(
-                v_flex()
-                    .min_w_0()
-                    .child(div().child(label))
-                    .child(div().text_caption().text_color(theme::text_muted()).child(detail)),
-            )
+            .leading(ui::radio(selected))
+            .title(label)
+            .detail(detail)
             .when(clickable, |this| {
                 this.on_click(cx.listener(move |this, _, window, cx| this.request(change.clone(), window, cx)))
             })
     }
 
+    /// A section's title, apart from the options above it.
     fn section(title: String) -> impl IntoElement {
-        div().pt_2().text_body().font_weight(FontWeight::SEMIBOLD).child(title)
+        ui::section_title(title).pt_2()
     }
 
     fn body(&self, settings: &RoomSettings, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -222,14 +213,7 @@ impl RoomSettingsDialog {
                     Access::Other(rule) => Some(rule.clone()),
                     _ => None,
                 },
-                |this, rule| {
-                    this.child(
-                        div()
-                            .text_caption()
-                            .text_color(theme::text_muted())
-                            .child(t!("room-access-other", rule = rule)),
-                    )
-                },
+                |this, rule| this.child(ui::caption(t!("room-access-other", rule = rule))),
             )
             .child(Self::section(t!("room-who-can-read")))
             .child(self.option(
@@ -270,15 +254,15 @@ impl RoomSettingsDialog {
             ))
             .child(Self::section(t!("common-encryption")))
             .child(
-                h_flex()
-                    .gap_3()
+                ListItem::new("encryption")
                     .px_2()
-                    .child(
+                    .wrap()
+                    .leading(
                         Icon::new(if settings.encrypted { Lucide::Lock } else { Lucide::ShieldAlert })
                             .size(px(18.))
                             .text_color(if settings.encrypted { theme::link() } else { theme::danger() }),
                     )
-                    .child(div().flex_1().text_small().child(if settings.encrypted {
+                    .title(div().text_small().child(if settings.encrypted {
                         t!("room-encryption-on")
                     } else {
                         t!("room-encryption-off")
@@ -314,7 +298,7 @@ impl RoomSettingsDialog {
                         )
                     }),
             )
-            .child(div().px_2().text_caption().text_color(theme::text_muted()).child(t!("room-address-hint")))
+            .child(ui::caption(t!("room-address-hint")).px_2())
     }
 }
 
@@ -322,7 +306,7 @@ impl Render for RoomSettingsDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match &self.settings {
             Some(settings) => self.body(settings, cx).into_any_element(),
-            None if self.error.is_none() => h_flex().justify_center().p_4().child(Spinner::new()).into_any_element(),
+            None if self.error.is_none() => ui::spinner_row().into_any_element(),
             None => div().into_any_element(),
         };
         Modal::new("room-settings", modal::emit(cx, || RoomSettingsClosed))
@@ -335,7 +319,7 @@ impl Render for RoomSettingsDialog {
             .error(self.error.clone())
             // Below the scrolling settings, always in reach.
             .footer(
-                h_flex().justify_end().child(
+                ui::buttons().child(
                     Button::new("close-room-settings")
                         .primary()
                         .label(t!("room-settings-done"))

@@ -35,6 +35,7 @@ use super::forward::{ForwardDialog, ForwardEvent};
 use super::modal::{self, Modal};
 use super::notice::Notice;
 use super::qr_login::{QrMode, QrOutcome, QrPanel};
+use super::ui::{self, ListItem, group, note, radio, titled};
 use super::window::{self, Frame};
 use crate::oklch::{hsla, oklch};
 use crate::theme::TextScale as _;
@@ -373,12 +374,8 @@ impl SettingsView {
         label: impl Into<SharedString>,
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        link_row(id, label, false).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-            if event.standard_click() {
-                open(this, window, cx);
-            }
-        }))
+    ) -> ListItem {
+        link_row(id, label, false).on_click(cx.listener(move |this, _, window, cx| open(this, window, cx)))
     }
 
     fn show_notice(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -572,21 +569,18 @@ impl SettingsView {
             )
     }
 
-    fn nav_row(&self, section: Section, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let selected = self.section == section;
-        h_flex()
-            .id(("settings-nav", section as usize))
+    fn nav_row(&self, section: Section, cx: &mut Context<Self>) -> ListItem {
+        ListItem::new(("settings-nav", section as usize))
             .gap_2p5()
             .px_2()
             .py_1p5()
             .rounded_lg()
-            .cursor_pointer()
-            .map(theme::selectable(selected))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show(section, cx)))
+            .selected(self.section == section)
+            .on_click(cx.listener(move |this, _, _, cx| this.show(section, cx)))
     }
 
     fn nav_item(&self, section: Section, cx: &mut Context<Self>) -> impl IntoElement {
-        self.nav_row(section, cx).child(tile(section)).child(div().flex_1().min_w_0().truncate().child(section.title()))
+        self.nav_row(section, cx).leading(tile(section)).title(section.title())
     }
 
     /// The user, standing for the Account section.
@@ -596,14 +590,9 @@ impl SettingsView {
         let photo = self.profile.as_ref().and_then(|p| p.avatar.clone());
         self.nav_row(Section::Account, cx)
             .py_2()
-            .child(avatar(user_id.as_str(), &name, photo.as_ref(), px(36.), cx))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
-                    .child(div().truncate().text_small().text_color(theme::text_muted()).child(user_id.to_string())),
-            )
+            .leading(avatar(user_id.as_str(), &name, photo.as_ref(), px(36.), cx))
+            .title(div().font_weight(FontWeight::SEMIBOLD).child(name))
+            .detail(user_id.to_string())
     }
 
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -632,19 +621,11 @@ impl SettingsView {
                 .child(div().flex_1().child(Input::new(input)))
         };
         vec![
-            h_flex()
+            ListItem::new("settings-me")
                 .gap_4()
-                .child(avatar(user_id.as_str(), &name, photo.as_ref(), px(72.), cx))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_0p5()
-                        .child(div().text_heading().font_weight(FontWeight::SEMIBOLD).truncate().child(name))
-                        .child(
-                            div().text_small().text_color(theme::text_muted()).truncate().child(user_id.to_string()),
-                        ),
-                )
+                .leading(avatar(user_id.as_str(), &name, photo.as_ref(), px(72.), cx))
+                .title(div().text_heading().font_weight(FontWeight::SEMIBOLD).child(name))
+                .detail(user_id.to_string())
                 .child(
                     Button::new("settings-photo")
                         .small()
@@ -655,23 +636,18 @@ impl SettingsView {
             v_flex()
                 .gap_1p5()
                 .child(group([field(t!("common-name"), &self.name), field(t!("settings-status"), &self.status)]))
-                .children(self.profile_error.clone().map(error_note))
+                .children(self.profile_error.clone().map(|error| ui::error(error).px_1()))
                 .child(note(t!("settings-status-note")))
                 .into_any_element(),
-            group([link_row("settings-sign-out", t!("settings-sign-out"), true).on_click(cx.listener(
-                |_, event: &ClickEvent, _, cx| {
-                    if event.standard_click() {
-                        cx.emit(SettingsEvent::SignOut);
-                    }
-                },
-            ))])
+            group([link_row("settings-sign-out", t!("settings-sign-out"), true)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::SignOut)))])
             .into_any_element(),
         ]
     }
 
     fn appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         vec![
-            titled(t!("settings-theme"), group([self.themes(cx)])),
+            titled(t!("settings-theme"), group([self.themes(cx)])).into_any_element(),
             group([toggle(
                 "settings-mention-chips",
                 t!("settings-mention-chips"),
@@ -739,27 +715,13 @@ impl SettingsView {
     /// its name in the language shown. A change shows after a restart.
     fn language(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let saved = crate::settings::get(cx).language.clone();
-        let row =
-            |ix: usize, choice: Option<&'static str>, name: SharedString, local: Option<String>| {
-                h_flex()
-                    .id(("language", ix))
-                    .gap_3()
-                    .px_4()
-                    .py_2p5()
-                    .cursor_pointer()
-                    .hover(|this| this.bg(theme::hover()))
-                    .child(
-                        v_flex().flex_1().min_w_0().child(name).children(
-                            local.map(|local| div().text_small().text_color(theme::text_muted()).child(local)),
-                        ),
-                    )
-                    .child(radio(saved.as_deref() == choice))
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        if event.standard_click() {
-                            this.pick_language(choice, window, cx);
-                        }
-                    }))
-            };
+        let row = |ix: usize, choice: Option<&'static str>, name: SharedString, local: Option<String>| {
+            ListItem::in_group(("language", ix))
+                .title(name)
+                .when_some(local, ListItem::detail)
+                .child(radio(saved.as_deref() == choice))
+                .on_click(cx.listener(move |this, _, window, cx| this.pick_language(choice, window, cx)))
+        };
         let system = row(0, None, t!("language-system").into(), None);
         let languages = crate::i18n::LANGUAGES.iter().enumerate().map(|(ix, language)| {
             let local = language_name(language.tag);
@@ -826,28 +788,22 @@ impl SettingsView {
     fn notifications(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let current = crate::settings::get(cx).notifications;
         let choices = notification_choices().into_iter().enumerate().map(|(ix, (label, value))| {
-            let checked = current == value;
-            h_flex()
-                .id(("notify", ix))
-                .gap_3()
-                .px_4()
-                .py_2p5()
-                .cursor_pointer()
-                .hover(|this| this.bg(theme::hover()))
-                .child(div().flex_1().child(label))
-                .child(radio(checked))
+            ListItem::in_group(("notify", ix))
+                .title(label)
+                .child(radio(current == value))
                 .on_click(move |_, _, cx| crate::settings::update(cx, |s| s.notifications = value))
         });
         vec![
-            titled(t!("settings-show-in-notifications"), group(choices)),
+            titled(t!("settings-show-in-notifications"), group(choices)).into_any_element(),
             titled(
                 t!("settings-keywords"),
                 v_flex()
                     .gap_1p5()
                     .child(group([div().px_4().py_2().child(Input::new(&self.keywords))]))
-                    .children(self.keywords_error.clone().map(error_note))
+                    .children(self.keywords_error.clone().map(|error| ui::error(error).px_1()))
                     .child(note(t!("settings-keywords-note"))),
-            ),
+            )
+            .into_any_element(),
         ]
     }
 
@@ -887,7 +843,8 @@ impl SettingsView {
                         cx,
                     ),
                 ]),
-            ),
+            )
+            .into_any_element(),
             group([self.action_row("settings-password", t!("settings-change-password"), Self::change_password, cx)])
                 .into_any_element(),
         ]
@@ -945,7 +902,7 @@ impl SettingsView {
             (t!("settings-agents-connections"), crate::mcp::connections(cx)),
         ] {
             if !blocks.is_empty() {
-                page.push(titled(title, v_flex().gap_3().children(blocks)));
+                page.push(titled(title, v_flex().gap_3().children(blocks)).into_any_element());
             }
         }
         page
@@ -986,17 +943,11 @@ impl SettingsView {
         vec![
             v_flex()
                 .gap_1p5()
-                .child(group([h_flex()
+                .child(group([ListItem::in_group("settings-version")
                     .gap_4()
-                    .px_4()
-                    .py_2p5()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().child(t!("update-version", version = crate::update::VERSION)))
-                            .child(div().text_small().text_color(theme::text_muted()).child(status)),
-                    )
+                    .wrap()
+                    .title(t!("update-version", version = crate::update::VERSION))
+                    .detail(status)
                     .child(button)]))
                 .children(why.map(note))
                 .into_any_element(),
@@ -1040,14 +991,9 @@ impl Render for SettingsView {
             .min_w_0()
             .h_full()
             .child(
-                h_flex()
-                    .relative()
-                    .flex_none()
+                ui::header_bar()
                     .h(px(HEADER_HEIGHT))
                     .px_6()
-                    .border_b_1()
-                    .border_color(theme::divider())
-                    .child(window::drag::area())
                     .child(div().text_title().font_weight(FontWeight::SEMIBOLD).child(section.title())),
             )
             .child(
@@ -1107,62 +1053,13 @@ fn tile(section: Section) -> impl IntoElement {
         .child(Icon::new(section.icon()).size(px(15.)).text_color(theme::white()))
 }
 
-/// Rows in a rounded box, divided by lines. The first and last rows get the
-/// box's corners, so one that highlights fills them: the box doesn't clip
-/// its rows to its rounded corners.
-pub(crate) fn group<E: IntoElement + gpui::Styled>(rows: impl IntoIterator<Item = E>) -> gpui::Div {
-    let mut rows = rows.into_iter().peekable();
-    let mut group = v_flex().rounded_xl().bg(theme::list_bg());
-    let mut first = true;
-    while let Some(row) = rows.next() {
-        if !first {
-            group = group.child(div().mx_4().h(px(1.)).bg(theme::divider()));
-        }
-        let row = if first { row.rounded_t_xl() } else { row };
-        group = group.child(if rows.peek().is_none() { row.rounded_b_xl() } else { row });
-        first = false;
-    }
-    group
-}
-
-/// `content` under a small heading.
-fn titled(title: impl Into<SharedString>, content: impl IntoElement) -> AnyElement {
-    v_flex()
-        .gap_1p5()
-        .child(
-            div()
-                .px_1()
-                .text_small()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::text_muted())
-                .child(title.into()),
-        )
-        .child(content)
-        .into_any_element()
-}
-
-/// A line explaining what is above it.
-pub(crate) fn note(text: impl Into<SharedString>) -> gpui::Div {
-    div().px_1().text_small().text_color(theme::text_muted()).child(text.into())
-}
-
-fn error_note(text: SharedString) -> gpui::Div {
-    note(text).text_color(theme::danger())
-}
-
 /// A row that does something: its label, then a chevron (none on a
 /// dangerous one).
-fn link_row(id: &'static str, label: impl Into<SharedString>, danger: bool) -> gpui::Stateful<gpui::Div> {
-    h_flex()
-        .id(id)
-        .gap_3()
-        .px_4()
-        .py_2p5()
-        .cursor_pointer()
-        .hover(|this| this.bg(theme::hover()))
+fn link_row(id: &'static str, label: impl Into<SharedString>, danger: bool) -> ListItem {
+    ListItem::in_group(id)
+        .title(label.into())
         .when(danger, |this| this.text_color(theme::danger()))
-        .child(div().flex_1().child(label.into()))
-        .when(!danger, |this| this.child(Icon::new(Lucide::ChevronRight).size(px(16.)).text_color(theme::text_muted())))
+        .when(!danger, |this| this.child(ui::chevron()))
 }
 
 /// A setting turned on and off, with what it does.
@@ -1172,27 +1069,14 @@ fn toggle(
     description: impl Into<SharedString>,
     checked: bool,
     flip: fn(&mut Settings),
-) -> gpui::Stateful<gpui::Div> {
+) -> ListItem {
     let label = label.into();
-    h_flex()
-        .id(id)
+    ListItem::in_group(id)
         .gap_4()
-        .px_4()
-        .py_2p5()
-        .cursor_pointer()
-        .on_click(move |event: &ClickEvent, _, cx| {
-            if event.standard_click() {
-                crate::settings::update(cx, flip);
-            }
-        })
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_0p5()
-                .child(div().child(label.clone()))
-                .child(div().text_small().text_color(theme::text_muted()).child(description.into())),
-        )
+        .wrap()
+        .title(label.clone())
+        .detail(description.into())
+        .on_click(move |_, _, cx| crate::settings::update(cx, flip))
         .child(
             Switch::new(SharedString::from(format!("{id}-switch")))
                 .checked(checked)
@@ -1205,20 +1089,6 @@ fn toggle(
                     crate::settings::update(cx, flip);
                 }),
         )
-}
-
-/// A radio button's circle.
-pub(crate) fn radio(checked: bool) -> impl IntoElement {
-    div()
-        .size(px(18.))
-        .flex_none()
-        .rounded_full()
-        .border_2()
-        .border_color(if checked { theme::accent() } else { theme::text_muted() })
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(checked, |this| this.child(div().size(px(8.)).rounded_full().bg(theme::accent())))
 }
 
 /// A preview's inner size, and its frame's border.

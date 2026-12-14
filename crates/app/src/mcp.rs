@@ -15,24 +15,21 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, AnyWindowHandle, App, ClickEvent, ClipboardItem, Global, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, div,
+    AnyElement, AnyWindowHandle, App, ClipboardItem, Global, IntoElement as _, ParentElement as _, SharedString,
+    Styled as _, Task, WeakEntity, div,
 };
 use gpui_component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use work_chat_core::{OwnedRoomId, Session, links::Permalink, rooms::RoomEntry};
 use work_chat_mcp::{Agent, AuditLog, Authority, ConsentRequest, Sending};
 
-use crate::{
-    theme::{self, TextScale as _},
-    views::{
-        MainView,
-        settings::{self, SettingsView},
-    },
+use crate::views::{
+    MainView,
+    settings::SettingsView,
+    ui::{self, ListItem},
 };
 
 struct Agents {
@@ -383,40 +380,25 @@ fn sending_label(sending: Sending) -> String {
 }
 
 /// A group's first row: what it is about, with an action on the right.
-fn heading_row(title: impl Into<SharedString>, description: impl Into<SharedString>) -> gpui::Div {
-    h_flex().px_4().py_2p5().gap_4().child(
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap_0p5()
-            .child(div().child(title.into()))
-            .child(div().text_small().text_color(theme::text_muted()).child(description.into())),
-    )
+fn heading_row(id: &'static str, title: impl Into<SharedString>, description: impl Into<SharedString>) -> ListItem {
+    ListItem::in_group(id).gap_4().wrap().title(title.into()).detail(description.into())
 }
 
 /// Where agents may send messages: a choice drawn like the settings' own.
 fn sending_group(current: Sending) -> AnyElement {
     let heading =
-        heading_row(t!("agents-send-title"), t!("agents-send-description")).id("settings-ai-agents-send-heading");
+        heading_row("settings-ai-agents-send-heading", t!("agents-send-title"), t!("agents-send-description"));
     let choices = Sending::ALL.into_iter().enumerate().map(|(ix, choice)| {
-        h_flex()
-            .id(("settings-ai-agents-send", ix))
-            .gap_3()
-            .px_4()
-            .py_2p5()
-            .cursor_pointer()
-            .hover(|this| this.bg(theme::hover()))
-            .child(div().flex_1().child(sending_label(choice)))
-            .child(settings::radio(current == choice))
-            .on_click(move |event: &ClickEvent, _, cx| {
-                if event.standard_click()
-                    && let Some(authority) = &cx.global::<Agents>().authority
-                {
+        ListItem::in_group(("settings-ai-agents-send", ix))
+            .title(sending_label(choice))
+            .child(ui::radio(current == choice))
+            .on_click(move |_, _, cx| {
+                if let Some(authority) = &cx.global::<Agents>().authority {
                     authority.set_sending(choice);
                 }
             })
     });
-    settings::group(std::iter::once(heading).chain(choices)).into_any_element()
+    ui::group(std::iter::once(heading).chain(choices)).into_any_element()
 }
 
 /// The rooms hidden from agents, each with Show, and a way to hide more.
@@ -440,11 +422,14 @@ fn hidden_group(authority: &Authority, session: Option<&Session>, settings: Weak
                 .ok();
         }
     });
-    let mut rows = vec![heading_row(t!("agents-hidden-title"), t!("agents-hidden-description")).child(hide)];
+    let mut rows = vec![
+        heading_row("settings-ai-agents-hidden", t!("agents-hidden-title"), t!("agents-hidden-description"))
+            .child(hide),
+    ];
     for (ix, id) in hidden.into_iter().enumerate() {
         let room = session.and_then(|session| session.client().get_room(&OwnedRoomId::try_from(id.as_str()).ok()?));
         let name = room.and_then(|room| room.cached_display_name()).map_or_else(|| id.clone(), |name| name.to_string());
-        rows.push(h_flex().px_4().py_1p5().gap_4().child(div().flex_1().min_w_0().truncate().child(name)).child(
+        rows.push(ListItem::new(("settings-ai-agents-hidden", ix + 1)).px_4().py_1p5().gap_4().title(name).child(
             Button::new(("settings-ai-agents-show", ix)).ghost().small().label(t!("agents-show-room")).on_click(
                 move |_, _, cx| {
                     if let Some(authority) = &cx.global::<Agents>().authority {
@@ -454,7 +439,7 @@ fn hidden_group(authority: &Authority, session: Option<&Session>, settings: Weak
             ),
         ));
     }
-    settings::group(rows).into_any_element()
+    ui::group(rows).into_any_element()
 }
 
 /// The security settings, while agents are on: where they may send
@@ -467,11 +452,7 @@ pub fn security(settings: WeakEntity<SettingsView>, cx: &App) -> Vec<AnyElement>
     let agents = cx.global::<Agents>();
     let mut blocks = Vec::new();
     if let Some(error) = authority.save_error() {
-        blocks.push(
-            settings::note(t!("agents-save-failed", error = error.to_string()))
-                .text_color(theme::danger())
-                .into_any_element(),
-        );
+        blocks.push(ui::error(t!("agents-save-failed", error = error.to_string())).px_1().into_any_element());
     }
     blocks.push(sending_group(authority.permissions().sending));
     blocks.push(hidden_group(authority, agents.session.borrow().as_ref(), settings));
@@ -485,27 +466,16 @@ pub fn connections(cx: &App) -> Vec<AnyElement> {
         return Vec::new();
     }
     let agents = cx.global::<Agents>();
-    let muted = |text: String| div().text_small().text_color(theme::text_muted()).child(text);
-    let warning = |text: String| settings::note(text).text_color(theme::danger()).into_any_element();
+    let warning = |text: String| ui::error(text).px_1().into_any_element();
     let mut blocks = Vec::new();
     match (&agents.server, &agents.error) {
         (Some(running), _) => {
             let port = running.port;
             blocks.push(
-                settings::group([h_flex()
-                    .px_4()
-                    .py_2p5()
+                ui::group([ListItem::in_group("settings-ai-agents-address")
                     .gap_4()
-                    .child(
-                        v_flex().flex_1().min_w_0().gap_0p5().child(div().child(t!("agents-server-address"))).child(
-                            div()
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .text_small()
-                                .text_color(theme::text_muted())
-                                .truncate()
-                                .child(url(port)),
-                        ),
-                    )
+                    .title(t!("agents-server-address"))
+                    .detail(div().font_family(cx.theme().mono_font_family.clone()).child(url(port)))
                     .child(
                         Button::new("settings-ai-agents-prompt")
                             .small()
@@ -514,7 +484,7 @@ pub fn connections(cx: &App) -> Vec<AnyElement> {
                     )])
                 .into_any_element(),
             );
-            blocks.push(settings::note(t!("agents-copy-prompt-note")).into_any_element());
+            blocks.push(ui::note(t!("agents-copy-prompt-note")).into_any_element());
         }
         (None, Some(error)) => blocks.push(warning(error.clone())),
         (None, None) => {}
@@ -525,6 +495,7 @@ pub fn connections(cx: &App) -> Vec<AnyElement> {
 
     let list: Vec<Agent> = agents.authority.as_ref().map(|authority| authority.agents()).unwrap_or_default();
     let mut rows = vec![heading_row(
+        "settings-ai-agents-list",
         t!("agents-list-title"),
         if list.is_empty() { t!("agents-list-empty") } else { t!("agents-list-description") },
     )];
@@ -534,17 +505,12 @@ pub fn connections(cx: &App) -> Vec<AnyElement> {
         let log = agents.log.as_ref().map(|log| log.path(&agent.id)).filter(|path| path.exists());
         let id = agent.id.clone();
         rows.push(
-            h_flex()
+            ListItem::new(("settings-ai-agent", ix))
                 .px_4()
                 .py_2()
                 .gap_4()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().child(agent.name))
-                        .child(muted(t!("agents-last-used", who = who, time = used)).truncate()),
-                )
+                .title(agent.name)
+                .detail(t!("agents-last-used", who = who, time = used))
                 .children(log.map(|path| {
                     Button::new(("settings-ai-agent-log", ix))
                         .ghost()
@@ -563,6 +529,6 @@ pub fn connections(cx: &App) -> Vec<AnyElement> {
                 ),
         );
     }
-    blocks.push(settings::group(rows).into_any_element());
+    blocks.push(ui::group(rows).into_any_element());
     blocks
 }

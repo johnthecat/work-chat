@@ -4,9 +4,8 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AppContext as _, ClickEvent, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    AppContext as _, ClickEvent, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Window, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _,
@@ -20,8 +19,8 @@ use work_chat_core::{OwnedRoomId, rooms::RoomEntry};
 
 use super::avatar::avatar;
 use super::modal::{self, Modal};
+use super::ui::{self, ListItem};
 use crate::theme;
-use crate::theme::TextScale as _;
 
 /// Rows shown at once; the search narrows the rest down.
 const ROWS_SHOWN: usize = 200;
@@ -115,43 +114,31 @@ impl Render for ForwardDialog {
             .title(self.title.clone())
             .width(px(420.))
             .height(px(560.))
-            .when(self.encrypted_only, |this| {
-                this.child(div().text_caption().text_color(theme::text_muted()).child(t!("forward-encrypted-only")))
-            })
+            .when(self.encrypted_only, |this| this.child(ui::caption(t!("forward-encrypted-only"))))
             .child(theme::search_field(Input::new(&self.filter)))
             .list(
                 v_flex()
                     .children(rooms.into_iter().enumerate().map(|(ix, room)| {
                         let pick = room.clone();
                         let ticked = self.picked.contains(&room.id);
-                        h_flex()
-                            .id(("forward-room", ix))
-                            .gap_3()
+                        ListItem::new(("forward-room", ix))
                             .px_4()
                             .py_1p5()
-                            .cursor_pointer()
-                            .hover(|this| this.bg(theme::hover()))
-                            .when(many, |this| this.child(Checkbox::new(("forward-tick", ix)).checked(ticked)))
-                            .child(avatar(room.id.as_str(), &room.name, room.avatar.as_ref(), px(36.), cx))
-                            .child(div().flex_1().min_w_0().truncate().child(room.name.clone()))
-                            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                                if event.standard_click() {
-                                    this.choose(pick.clone(), cx);
-                                }
-                            }))
+                            .leading(
+                                h_flex()
+                                    .gap_3()
+                                    .when(many, |this| this.child(Checkbox::new(("forward-tick", ix)).checked(ticked)))
+                                    .child(avatar(room.id.as_str(), &room.name, room.avatar.as_ref(), px(36.), cx)),
+                            )
+                            .title(room.name.clone())
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.choose(pick.clone(), cx)))
                     }))
-                    .when(empty, |this| {
-                        this.child(div().p_4().text_small().text_color(theme::text_muted()).child(t!("forward-none")))
-                    }),
+                    .when(empty, |this| this.child(ui::empty(t!("forward-none")))),
             )
             .footer(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
+                ui::buttons()
                     .child(
-                        Button::new("forward-cancel")
-                            .ghost()
-                            .label(t!("common-cancel"))
+                        ui::cancel_button("forward-cancel")
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ForwardEvent::Close))),
                     )
                     .children(self.confirm.clone().map(|confirm| {

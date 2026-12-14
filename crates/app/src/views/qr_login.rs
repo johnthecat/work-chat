@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FontWeight, Image, ImageFormat, ImageSource, IntoElement,
+    AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, Image, ImageFormat, ImageSource, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Task, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
@@ -13,7 +13,6 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
-    spinner::Spinner,
     v_flex,
 };
 use work_chat_core::{
@@ -21,6 +20,7 @@ use work_chat_core::{
     qr_login::{CheckCode, QrEvent, QrStep},
 };
 
+use super::ui;
 use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
@@ -97,7 +97,7 @@ impl<T: Send + 'static> QrPanel<T> {
             QrEvent::Step(step) => {
                 match &step {
                     QrStep::ShowCode(svg) => {
-                        self.code_image = Some(Arc::new(Image::from_bytes(ImageFormat::Svg, svg.to_vec())));
+                        self.code_image = Some(code_image(svg));
                     }
                     QrStep::EnterCheckCode(_) => {
                         self.check.update(cx, |input, cx| input.focus(window, cx));
@@ -147,6 +147,17 @@ impl<T: Send + 'static> QrPanel<T> {
     }
 }
 
+/// A QR code's SVG, decoded once to be drawn with [`code_tile`].
+pub(super) fn code_image(svg: &[u8]) -> Arc<Image> {
+    Arc::new(Image::from_bytes(ImageFormat::Svg, svg.to_vec()))
+}
+
+/// A QR code `size` across on a white tile: a scanner needs the light
+/// margin around it, in a dark theme too.
+pub(super) fn code_tile(image: Arc<Image>, size: f32) -> Div {
+    div().p_2().rounded_lg().bg(theme::white()).child(img(ImageSource::Image(image)).size(px(size)))
+}
+
 /// The check code is two digits, 00 to 99.
 fn parse_check_code(typed: &str) -> Option<u8> {
     (typed.len() == 2 && typed.bytes().all(|b| b.is_ascii_digit())).then(|| typed.parse().ok())?
@@ -155,28 +166,19 @@ fn parse_check_code(typed: &str) -> Option<u8> {
 impl<T: Send + 'static> Render for QrPanel<T> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (title, scan_hint) = self.instructions();
-        let waiting = |text: String| {
-            h_flex()
-                .gap_2()
-                .py_6()
-                .justify_center()
-                .child(Spinner::new())
-                .child(div().text_small().text_color(theme::text_muted()).child(text))
-                .into_any_element()
-        };
+        // Centred, with room above and below: the step's whole body.
+        let waiting = |text: String| ui::waiting(text).py_6().justify_center().into_any_element();
         let body = match &self.step {
             QrStep::Preparing => waiting(t!("qr-preparing")),
             QrStep::ShowCode(_) => v_flex()
                 .gap_3()
                 .items_center()
-                .child(div().text_small().text_color(theme::text_muted()).child(scan_hint))
-                .children(self.code_image.clone().map(|image| {
-                    div().p_2().rounded_lg().bg(theme::white()).child(img(ImageSource::Image(image)).size(px(240.)))
-                }))
+                .child(ui::muted(scan_hint))
+                .children(self.code_image.clone().map(|image| code_tile(image, 240.)))
                 .into_any_element(),
             QrStep::EnterCheckCode(_) => v_flex()
                 .gap_3()
-                .child(div().text_small().text_color(theme::text_muted()).child(t!("qr-check-code-prompt")))
+                .child(ui::muted(t!("qr-check-code-prompt")))
                 .child(
                     h_flex()
                         .gap_2()
@@ -199,15 +201,8 @@ impl<T: Send + 'static> Render for QrPanel<T> {
             .gap_3()
             .child(div().text_title().font_weight(FontWeight::SEMIBOLD).child(title))
             .child(body)
-            .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_small().text_color(theme::danger()).child(error))
-            })
-            .child(
-                Button::new("qr-cancel")
-                    .ghost()
-                    .label(t!("common-cancel"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(QrOutcome::Cancelled))),
-            )
+            .when_some(self.error.clone(), |this, error| this.child(ui::error(error)))
+            .child(ui::cancel_button("qr-cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(QrOutcome::Cancelled))))
     }
 }
 

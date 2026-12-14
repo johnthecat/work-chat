@@ -2,15 +2,14 @@
 //! shouldn't be there: the settings window's Devices section.
 
 use gpui::{
-    AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, FontWeight, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
-    spinner::Spinner,
     v_flex,
 };
 use gpui_kit_assets::IconName as Lucide;
@@ -19,7 +18,7 @@ use work_chat_core::{
     devices::{Confirmation, DeviceInfo, SignOut},
 };
 
-use super::settings::{group, note};
+use super::ui::{self, ListItem, group, note};
 use crate::theme::TextScale as _;
 use crate::{format, runtime, theme};
 
@@ -156,33 +155,20 @@ impl DevicesList {
             details.push(ip.clone());
         }
         let target = device.clone();
-        h_flex()
-            .id(("device", ix))
-            .gap_3()
-            .px_4()
-            .py_2()
-            .child(Icon::new(Lucide::Monitor).size(px(22.)).text_color(theme::text_muted()))
-            .child(
+        ListItem::in_group(("device", ix))
+            .leading(Icon::new(Lucide::Monitor).size(px(22.)).text_color(theme::text_muted()))
+            .title(
+                h_flex()
+                    .gap_2()
+                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
+                    .when(device.is_current, |this| {
+                        this.child(div().text_caption().text_color(theme::link()).child(t!("devices-this-device")))
+                    }),
+            )
+            .detail(
                 v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(h_flex().gap_2().child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name)).when(
-                        device.is_current,
-                        |this| {
-                            this.child(div().text_caption().text_color(theme::link()).child(t!("devices-this-device")))
-                        },
-                    ))
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .text_caption()
-                            .text_color(shield_color)
-                            .child(Icon::new(shield).size(px(12.)))
-                            .child(trust),
-                    )
-                    .child(
-                        div().truncate().text_caption().text_color(theme::text_muted()).child(details.join(" \u{b7} ")),
-                    ),
+                    .child(ui::icon_line(shield, trust).text_caption().text_color(shield_color))
+                    .child(ui::caption(details.join(" \u{b7} "))),
             )
             .when(!device.is_current, |this| {
                 this.child(
@@ -212,15 +198,13 @@ impl DevicesList {
                 .child(div().text_body().child(text))
                 .when(with_password, |this| this.child(Input::new(&self.password)))
                 .child(
-                    h_flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(Button::new("devices-step-cancel").ghost().small().label(t!("common-cancel")).on_click(
-                            cx.listener(|this, _, _, cx| {
+                    ui::buttons()
+                        .child(ui::cancel_button("devices-step-cancel").small().on_click(cx.listener(
+                            |this, _, _, cx| {
                                 this.pending = None;
                                 cx.notify();
-                            }),
-                        ))
+                            },
+                        )))
                         .child(
                             Button::new("devices-step-continue")
                                 .primary()
@@ -250,21 +234,13 @@ impl Render for DevicesList {
             .child(note(t!("devices-description")))
             .when(unverified > 0, |this| {
                 this.child(
-                    h_flex()
+                    ui::icon_line(Lucide::ShieldAlert, t!("devices-unverified", count = unverified))
                         .px_1()
-                        .gap_2()
-                        .text_small()
-                        .text_color(theme::danger())
-                        .child(Icon::new(Lucide::ShieldAlert).size(px(16.)))
-                        .child(t!("devices-unverified", count = unverified)),
+                        .text_color(theme::danger()),
                 )
             })
             .children(step)
-            .children(self.error.clone().map(|error| note(error).text_color(theme::danger())))
-            .child(if self.loading && self.devices.is_none() {
-                group([h_flex().justify_center().p_4().child(Spinner::new())])
-            } else {
-                group(rows)
-            })
+            .children(self.error.clone().map(|error| ui::error(error).px_1()))
+            .child(if self.loading && self.devices.is_none() { group([ui::spinner_row()]) } else { group(rows) })
     }
 }

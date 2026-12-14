@@ -4,16 +4,14 @@
 use std::{collections::HashSet, rc::Rc};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    point, prelude::FluentBuilder as _, px,
+    AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
-    h_flex,
-    spinner::Spinner,
-    v_flex,
+    h_flex, v_flex,
 };
 use gpui_kit_assets::IconName as Lucide;
 use work_chat_core::{
@@ -24,6 +22,7 @@ use work_chat_core::{
 use super::{
     avatar::avatar,
     chat_list::{ChatList, Standing},
+    ui::{self, ListItem},
 };
 use crate::theme::TextScale as _;
 use crate::{runtime, theme};
@@ -152,20 +151,8 @@ impl SpaceHome {
                 .label(if membership == Membership::Joined { t!("common-open") } else { t!("space-view-invitation") })
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(SpaceHomeEvent::Open(id.clone()))))
                 .into_any_element(),
-            Membership::Joining => h_flex()
-                .gap_2()
-                .text_small()
-                .text_color(theme::text_muted())
-                .child(Spinner::new())
-                .child(t!("common-joining"))
-                .into_any_element(),
-            Membership::Knocked => h_flex()
-                .gap_1()
-                .text_small()
-                .text_color(theme::text_muted())
-                .child(Icon::new(Lucide::Clock).size(px(14.)))
-                .child(t!("space-request-sent"))
-                .into_any_element(),
+            Membership::Joining => ui::waiting(t!("common-joining")).into_any_element(),
+            Membership::Knocked => ui::icon_line(Lucide::Clock, t!("space-request-sent")).into_any_element(),
             Membership::None if child.access == Access::Knock => {
                 let child = child.clone();
                 Button::new(("knock", hash(&id)))
@@ -183,13 +170,7 @@ impl SpaceHome {
                     .on_click(cx.listener(move |this, _, _, cx| this.join(child.clone(), cx)))
                     .into_any_element()
             }
-            Membership::None => h_flex()
-                .gap_1()
-                .text_small()
-                .text_color(theme::text_muted())
-                .child(Icon::new(Lucide::Lock).size(px(14.)))
-                .child(t!("space-invite-only"))
-                .into_any_element(),
+            Membership::None => ui::icon_line(Lucide::Lock, t!("space-invite-only")).into_any_element(),
         }
     }
 
@@ -197,30 +178,10 @@ impl SpaceHome {
     fn header(&self, data: &SpaceDirectory, joined: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let space = &data.space;
         let rooms = data.children.iter().filter(|c| !c.is_space).count();
-        v_flex()
-            .items_center()
-            .gap_2()
-            .text_center()
-            .child(avatar(
-                space.id.as_str(),
-                &crate::format::room_name(space.name.as_deref()),
-                space.avatar.as_ref(),
-                px(96.),
-                cx,
-            ))
-            .child(
-                div()
-                    .text_display()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(crate::format::room_name(space.name.as_deref())),
-            )
-            .children(space.alias.clone().map(|alias| div().text_small().text_color(theme::text_muted()).child(alias)))
-            .child(div().text_small().text_color(theme::text_muted()).child(t!(
-                "space-summary",
-                members = space.members,
-                rooms = rooms,
-                joined = joined
-            )))
+        let name = crate::format::room_name(space.name.as_deref());
+        ui::hero(avatar(space.id.as_str(), &name, space.avatar.as_ref(), px(96.), cx), name.clone())
+            .children(space.alias.clone().map(ui::muted))
+            .child(ui::muted(t!("space-summary", members = space.members, rooms = rooms, joined = joined)))
             .children(space.topic.clone().map(|topic| div().max_w(px(560.)).text_small().child(topic)))
             .when(data.can_manage, |this| this.child(self.add_room_button(data, cx)))
     }
@@ -289,27 +250,21 @@ impl SpaceHome {
             .border_1()
             .border_color(theme::divider())
             .child(
-                h_flex()
-                    .gap_3()
-                    .child(avatar(
+                ListItem::new(("space-focus", hash(&child.id)))
+                    .leading(avatar(
                         child.id.as_str(),
                         &crate::format::room_name(child.name.as_deref()),
                         child.avatar.as_ref(),
                         px(56.),
                         cx,
                     ))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_title()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(crate::format::room_name(child.name.as_deref())),
-                            )
-                            .child(div().text_small().text_color(theme::text_muted()).child(about(child))),
+                    .title(
+                        div()
+                            .text_title()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(crate::format::room_name(child.name.as_deref())),
                     )
+                    .detail(about(child))
                     .child(self.action(child, membership, true, cx)),
             )
             .children(child.topic.clone().map(|topic| div().text_body().child(topic)))
@@ -341,48 +296,31 @@ impl SpaceHome {
         }
         let focused = self.focus.as_ref() == Some(&child.id);
         let open_id = child.id.clone();
-        h_flex()
-            .id(("space-room", hash(&child.id)))
+        ListItem::new(("space-room", hash(&child.id)))
             .ml(indent)
             .px_2()
             .py_1p5()
-            .gap_3()
             .rounded_lg()
-            .cursor_pointer()
-            .when(focused, |this| this.bg(theme::hover()))
-            .when(!focused, |this| this.hover(|this| this.bg(theme::hover())))
-            .child(avatar(
+            .selected(focused)
+            .leading(avatar(
                 child.id.as_str(),
                 &crate::format::room_name(child.name.as_deref()),
                 child.avatar.as_ref(),
                 px(40.),
                 cx,
             ))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(crate::format::room_name(child.name.as_deref())),
-                    )
-                    .child(div().truncate().text_small().text_color(theme::text_muted()).child(match &child.topic {
-                        Some(topic) => crate::format::one_line(topic),
-                        None => about(child),
-                    })),
-            )
+            .title(div().font_weight(FontWeight::MEDIUM).child(crate::format::room_name(child.name.as_deref())))
+            .detail(match &child.topic {
+                Some(topic) => crate::format::one_line(topic),
+                None => about(child),
+            })
             .child(self.action(child, membership, false, cx))
             .when(can_manage && child.parent.as_ref() == Some(&self.space), |this| {
                 let (room_id, name) = (child.id.clone(), crate::format::room_name(child.name.as_deref()));
                 let home = cx.entity().downgrade();
                 this.child(
-                    Button::new(("space-remove", hash(&child.id)))
-                        .ghost()
+                    ui::icon_button(("space-remove", hash(&child.id)), Lucide::X, t!("space-take-out-tip"))
                         .small()
-                        .icon(Icon::new(Lucide::X))
-                        .on_hover(super::float::tip(t!("space-take-out-tip")))
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             let room_id = room_id.clone();
@@ -399,10 +337,7 @@ impl SpaceHome {
                         }),
                 )
             })
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                if !event.standard_click() {
-                    return;
-                }
+            .on_click(cx.listener(move |this, _, _, cx| {
                 if this.membership(&open_id, cx) == Membership::None {
                     this.set_focus(Some(open_id.clone()), cx);
                 } else {
@@ -423,25 +358,18 @@ impl Render for SpaceHome {
             };
         let Some(data) = data else {
             let space = self.space.clone();
-            return v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .text_small()
-                .text_color(theme::text_muted())
-                .when(loading || error.is_none(), |this| this.child(Spinner::new()).child(t!("space-loading")))
-                .when_some(error.filter(|_| !loading), |this, error| {
-                    this.child(t!("space-load-failed", error = error)).child(
-                        Button::new("space-retry").label(t!("space-try-again")).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                let space = space.clone();
-                                this.chat_list.update(cx, |list, cx| list.load_directory(space, cx));
-                            },
-                        )),
-                    )
-                })
-                .into_any_element();
+            return match error.filter(|_| !loading) {
+                None => ui::centered(ui::waiting(t!("space-loading"))),
+                Some(error) => ui::centered(ui::muted(t!("space-load-failed", error = error))).child(
+                    Button::new("space-retry").label(t!("space-try-again")).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let space = space.clone();
+                            this.chat_list.update(cx, |list, cx| list.load_directory(space, cx));
+                        },
+                    )),
+                ),
+            }
+            .into_any_element();
         };
 
         let focus = self
@@ -494,22 +422,8 @@ impl Render for SpaceHome {
                     .child(
                         v_flex()
                             .gap_0p5()
-                            .child(
-                                div()
-                                    .text_small()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme::text_muted())
-                                    .child(t!("space-rooms")),
-                            )
-                            .when(empty, |this| {
-                                this.child(
-                                    div()
-                                        .py_2()
-                                        .text_small()
-                                        .text_color(theme::text_muted())
-                                        .child(t!("space-no-rooms")),
-                                )
-                            })
+                            .child(ui::section_title(t!("space-rooms")))
+                            .when(empty, |this| this.child(ui::muted(t!("space-no-rooms")).py_2()))
                             .children(rows),
                     ),
             )

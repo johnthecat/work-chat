@@ -1,5 +1,5 @@
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement as _, Render,
+    App, AppContext as _, Context, Div, Entity, EventEmitter, FontWeight, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Task, Window, div, px,
 };
 use gpui_component::{
@@ -11,6 +11,7 @@ use gpui_component::{
 use work_chat_core::{Session, login, qr_login};
 
 use super::qr_login::{QrMode, QrOutcome, QrPanel};
+use super::ui;
 use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
@@ -166,14 +167,7 @@ impl LoginView {
 impl Render for LoginView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(qr) = self.qr.clone() {
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme::chat_bg())
-                .child(v_flex().w(px(380.)).p_8().rounded_xl().bg(theme::panel_bg()).child(qr))
-                .into_any_element();
+            return card(qr).into_any_element();
         }
         let busy = self.busy();
         let message = match &self.status {
@@ -181,57 +175,48 @@ impl Render for LoginView {
             Status::Busy(label) => Some((label.clone(), theme::text_muted())),
             Status::Failed(error) => Some((error.clone(), theme::danger())),
         };
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme::chat_bg())
-            .child(
-                v_flex()
-                    .w(px(380.))
-                    .gap_3()
-                    .p_8()
-                    .rounded_xl()
-                    .bg(theme::panel_bg())
-                    .child(div().text_display().font_weight(FontWeight::SEMIBOLD).child(t!("login-title")))
-                    .child(div().text_small().text_color(theme::text_muted()).child(t!("login-description")))
-                    .children(
-                        self.notice.clone().map(|notice| div().text_small().text_color(theme::link()).child(notice)),
-                    )
-                    .child(Input::new(&self.homeserver).disabled(busy))
-                    .child(Input::new(&self.username).disabled(busy))
-                    .child(Input::new(&self.password).disabled(busy))
-                    .child(
-                        Button::new("login-password")
-                            .primary()
-                            .label(t!("login-sign-in"))
-                            .loading(busy)
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.login_password(cx))),
-                    )
-                    .child(
-                        Button::new("login-browser")
-                            .outline()
-                            .label(t!("login-browser"))
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.login_browser(cx))),
-                    )
-                    .child(
-                        Button::new("login-qr")
-                            .outline()
-                            .label(t!("login-qr"))
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| this.login_qr(window, cx))),
-                    )
-                    .children(message.map(|(text, color)| div().text_body().text_color(color).child(text)))
-                    .children(self.cancel_browser.is_some().then(|| {
-                        Button::new("login-cancel")
-                            .ghost()
-                            .label(t!("common-cancel"))
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_browser(cx)))
-                    })),
-            )
-            .into_any_element()
+        card(
+            v_flex()
+                .gap_3()
+                .child(div().text_display().font_weight(FontWeight::SEMIBOLD).child(t!("login-title")))
+                .child(ui::muted(t!("login-description")))
+                .children(self.notice.clone().map(|notice| div().text_small().text_color(theme::link()).child(notice)))
+                .child(Input::new(&self.homeserver).disabled(busy))
+                .child(Input::new(&self.username).disabled(busy))
+                .child(Input::new(&self.password).disabled(busy))
+                .child(
+                    Button::new("login-password")
+                        .primary()
+                        .label(t!("login-sign-in"))
+                        .loading(busy)
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.login_password(cx))),
+                )
+                .child(
+                    Button::new("login-browser")
+                        .outline()
+                        .label(t!("login-browser"))
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.login_browser(cx))),
+                )
+                .child(
+                    Button::new("login-qr")
+                        .outline()
+                        .label(t!("login-qr"))
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.login_qr(window, cx))),
+                )
+                .children(message.map(|(text, color)| div().text_body().text_color(color).child(text)))
+                .children(self.cancel_browser.is_some().then(|| {
+                    ui::cancel_button("login-cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_browser(cx)))
+                })),
+        )
+        .into_any_element()
     }
+}
+
+/// A card in the middle of the window: the sign-in form, or the QR code
+/// in its place.
+fn card(content: impl IntoElement) -> Div {
+    ui::centered(v_flex().w(px(380.)).p_8().rounded_xl().bg(theme::panel_bg()).child(content)).bg(theme::chat_bg())
 }

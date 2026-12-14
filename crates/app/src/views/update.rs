@@ -18,6 +18,7 @@ use gpui_component::{
 use gpui_kit_assets::IconName as Lucide;
 
 use super::modal::{self, Modal};
+use super::ui;
 use crate::theme::TextScale as _;
 use crate::{
     theme,
@@ -169,9 +170,7 @@ impl Render for UpdateDialog {
                             .min_w_0()
                             .gap_1()
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(headline))
-                            .when_some(detail, |this, detail| {
-                                this.child(div().text_small().text_color(theme::text_muted()).child(detail))
-                            }),
+                            .when_some(detail, |this, detail| this.child(ui::muted(detail))),
                     ),
             )
             .when_some(
@@ -181,7 +180,7 @@ impl Render for UpdateDialog {
                 },
                 |this, percent| this.child(Progress::new("update-progress").value(percent as f32)),
             )
-            .when(!buttons.is_empty(), |this| this.footer(h_flex().gap_2().children(buttons)))
+            .when(!buttons.is_empty(), |this| this.footer(ui::buttons().children(buttons)))
     }
 }
 

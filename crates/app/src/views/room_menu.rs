@@ -1,7 +1,9 @@
 //! The right-click menus of the chat list (one room) and the folder rail
 //! (every room in a folder).
 
-use gpui::WeakEntity;
+use std::rc::Rc;
+
+use gpui::{Context, WeakEntity, Window};
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit_assets::IconName as Lucide;
 use work_chat_core::rooms::RoomEntry;
@@ -50,14 +52,8 @@ impl RoomAction {
 
 pub fn room_menu(menu: PopupMenu, room: &RoomEntry, list: &WeakEntity<ChatList>) -> PopupMenu {
     let item = |label: String, icon: Lucide, action: RoomAction| {
-        let list = list.clone();
         let room = room.clone();
-        PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
-            let (list, room) = (list.clone(), room.clone());
-            super::float::in_parent(window, cx, move |window, cx| {
-                list.update(cx, |list, cx| list.run(action, room, window, cx)).ok();
-            });
-        })
+        list_item(label, icon, list, move |list, window, cx| list.run(action, room.clone(), window, cx))
     };
 
     if room.is_invite {
@@ -107,16 +103,10 @@ pub fn room_menu(menu: PopupMenu, room: &RoomEntry, list: &WeakEntity<ChatList>)
 
 pub fn folder_menu(menu: PopupMenu, folder: &Folder, list: &WeakEntity<ChatList>) -> PopupMenu {
     let menu = {
-        let list = list.clone();
         let folder = folder.clone();
-        menu.item(PopupMenuItem::new(t!("room-menu-mark-all-read")).icon(Lucide::CheckCheck).on_click(
-            move |_, window, cx| {
-                let (list, folder) = (list.clone(), folder.clone());
-                super::float::in_parent(window, cx, move |window, cx| {
-                    list.update(cx, |list, cx| list.mark_folder_read(&folder, window, cx)).ok();
-                });
-            },
-        ))
+        menu.item(list_item(t!("room-menu-mark-all-read"), Lucide::CheckCheck, list, move |list, window, cx| {
+            list.mark_folder_read(&folder, window, cx)
+        }))
     };
     let Folder::Space(space) = folder else { return menu };
     let (list, space) = (list.clone(), space.clone());
@@ -125,4 +115,21 @@ pub fn folder_menu(menu: PopupMenu, folder: &Folder, list: &WeakEntity<ChatList>
             list.update(cx, |_, cx| cx.emit(super::chat_list::ChatListEvent::LeaveSpace(space.clone()))).ok();
         },
     ))
+}
+
+/// An item that runs `run` on the chat list, in the app window the menu
+/// opened from: the menu's own window is closing.
+fn list_item(
+    label: String,
+    icon: Lucide,
+    list: &WeakEntity<ChatList>,
+    run: impl Fn(&mut ChatList, &mut Window, &mut Context<ChatList>) + 'static,
+) -> PopupMenuItem {
+    let (list, run) = (list.clone(), Rc::new(run));
+    PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| {
+        let (list, run) = (list.clone(), run.clone());
+        super::float::in_parent(window, cx, move |window, cx| {
+            list.update(cx, |list, cx| run(list, window, cx)).ok();
+        });
+    })
 }

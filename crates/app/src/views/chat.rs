@@ -46,6 +46,7 @@ use super::{
     avatar::avatar,
     message,
     modal::{self, Modal},
+    ui::{self, ListItem},
     viewer::GalleryItem,
 };
 use crate::theme::TextScale as _;
@@ -162,14 +163,26 @@ struct ThreadState {
     _task: Task<()>,
 }
 
-/// A thin bar filled to `fraction` (0 to 1), taking the width left.
-fn progress_bar(fraction: f32) -> gpui::Div {
-    div()
-        .flex_1()
-        .h(px(4.))
-        .rounded_full()
-        .bg(theme::divider())
-        .child(div().h_full().rounded_full().bg(theme::link()).w(gpui::relative(fraction)))
+/// Keeps presses on something floating over the timeline from reaching
+/// the messages under it, where they would open a link or start a
+/// selection.
+fn swallow_pointer<E: gpui::InteractiveElement>(element: E) -> E {
+    element
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// An icon button with a larger icon than [`ui::icon_button`]'s: the main
+/// controls of the bar under the chat (the composer, a recording).
+fn bar_button(id: impl Into<ElementId>, icon: Lucide, size: f32, tip: impl Into<SharedString>) -> Button {
+    ui::icon_button(id, icon, tip).icon(Icon::new(icon).size(px(size)))
+}
+
+/// A panel's heading over the timeline (the threads, the calendar): its
+/// title, then the button that closes it.
+fn panel_header(title: impl IntoElement, close: Button) -> gpui::Div {
+    h_flex().child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title)).child(close)
 }
 
 /// Where a message being sent goes, and its place in the chat's send order.
@@ -824,20 +837,16 @@ impl ChatView {
             .right_4()
             .bottom_4()
             .size(px(42.))
-            .rounded_full()
             .flex()
             .items_center()
             .justify_center()
-            .bg(theme::panel_bg())
-            .border_1()
-            .border_color(theme::divider())
+            .map(theme::card)
+            .rounded_full()
             .shadow_md()
             .text_color(theme::text_muted())
             .hover(|this| this.text_color(theme::text()).bg(theme::hover()))
             .cursor_pointer()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .map(swallow_pointer)
             .child(Icon::new(Lucide::ArrowDown))
             .on_hover(super::float::tip(t!("chat-latest-messages")))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -849,21 +858,14 @@ impl ChatView {
 
     fn sticky_date(&self) -> Option<AnyElement> {
         let label = self.sticky_date.label.clone()?;
-        let pill = div().absolute().top_2().left_0().right_0().flex().justify_center().child(
-            div()
-                .id("sticky-date-pill")
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .px_3()
-                .py(px(4.))
-                .rounded_xl()
-                .bg(theme::pill_bg())
-                .shadow_md()
-                .text_small()
-                .font_weight(FontWeight::MEDIUM)
-                .child(label),
-        );
+        let pill = div()
+            .absolute()
+            .top_2()
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(ui::pill(label).id("sticky-date-pill").map(swallow_pointer).shadow_md());
         Some(match self.sticky_date.fade {
             Some(fade) => pill
                 .with_animation(
@@ -1217,16 +1219,12 @@ impl ChatView {
             .map(|(ix, thread)| {
                 let root = thread.root.clone();
                 let replies = t!("chat-thread-replies", count = thread.replies);
-                h_flex()
-                    .id(("thread-row", ix))
+                ListItem::new(("thread-row", ix))
                     .items_start()
-                    .gap_3()
                     .px_3()
                     .py_2()
                     .rounded_lg()
-                    .cursor_pointer()
-                    .hover(|this| this.bg(theme::hover()))
-                    .child(avatar(
+                    .leading(avatar(
                         thread.sender_id.as_str(),
                         &thread.sender_name,
                         thread.sender_avatar.as_ref(),
@@ -1250,22 +1248,12 @@ impl ChatView {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(super::name::label(&thread.sender_name, theme::text_muted())),
                                     )
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .text_caption()
-                                            .text_color(theme::text_muted())
-                                            .child(format::list_time(thread.last_activity)),
-                                    ),
+                                    .child(ui::caption(format::list_time(thread.last_activity)).flex_none()),
                             )
                             .child(div().text_body().line_clamp(2).child(crate::summary::summary(&thread.text)))
                             .child(div().text_caption().text_color(theme::link()).child(replies)),
                     )
-                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                        if event.standard_click() {
-                            this.open_listed_thread(root.clone(), cx);
-                        }
-                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_listed_thread(root.clone(), cx)))
                     .into_any_element()
             })
             .collect();
@@ -1279,20 +1267,16 @@ impl ChatView {
                 .map(theme::card)
                 .occlude()
                 .child(
-                    h_flex()
-                        .flex_none()
-                        .px_4()
-                        .py_2()
-                        .border_b_1()
-                        .border_color(theme::divider())
-                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(t!("common-threads")))
-                        .child(
-                            Button::new("thread-list-close")
-                                .ghost()
-                                .small()
-                                .icon(Icon::new(Lucide::X))
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_thread_list(cx))),
-                        ),
+                    panel_header(
+                        t!("common-threads"),
+                        ui::close_button("thread-list-close")
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_thread_list(cx))),
+                    )
+                    .flex_none()
+                    .px_4()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(theme::divider()),
                 )
                 .child(
                     v_flex()
@@ -1302,15 +1286,9 @@ impl ChatView {
                         .overflow_y_scroll()
                         .p_1()
                         .children(rows)
-                        .when(empty, |this| {
-                            this.child(
-                                div().p_4().text_small().text_color(theme::text_muted()).child(t!("chat-no-threads")),
-                            )
-                        })
-                        .when_some(list.error.clone(), |this, error| {
-                            this.child(div().p_4().text_small().text_color(theme::danger()).child(error))
-                        })
-                        .when(list.loading, |this| this.child(h_flex().justify_center().py_3().child(Spinner::new())))
+                        .when(empty, |this| this.child(ui::empty(t!("chat-no-threads"))))
+                        .when_some(list.error.clone(), |this, error| this.child(ui::error(error).p_4()))
+                        .when(list.loading, |this| this.child(ui::spinner_row()))
                         .when(more, |this| {
                             this.child(
                                 h_flex().justify_center().py_2().child(
@@ -1512,27 +1490,11 @@ impl ChatView {
         let text =
             if message.sender_name.is_empty() { text } else { super::name::sender_line(&message.sender_name, &text) };
         Some(
-            h_flex()
-                .id("pinned-bar")
-                .flex_none()
-                .px_4()
+            ui::banner("pinned-bar")
                 .py_1p5()
-                .gap_3()
-                .map(theme::top_bar)
-                .cursor_pointer()
-                .child(div().w(px(2.)).h(px(32.)).rounded_full().bg(theme::link()))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().text_caption().text_color(theme::link()).child(title))
-                        .child(div().truncate().text_small().child(text)),
-                )
+                .child(ui::quote(title, text).flex_1())
                 .child(Icon::new(Lucide::Pin).size(px(16.)).text_color(theme::text_muted()))
-                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                    if !event.standard_click() {
-                        return;
-                    }
+                .on_click(cx.listener(move |this, _, _, cx| {
                     this.reveal(message.event_id.clone(), None, cx);
                     this.pinned_shown = (this.pinned_shown + 1) % this.pinned.len().max(1);
                     cx.notify();
@@ -1739,31 +1701,22 @@ impl ChatView {
                 .map(theme::top_bar)
                 .child(Icon::new(Lucide::Search).text_color(theme::text_muted()))
                 .child(div().flex_1().child(Input::new(&find.input).appearance(false).cleanable(true)))
-                .child(div().text_small().text_color(theme::text_muted()).child(status))
+                .child(ui::muted(status))
                 .child(
-                    Button::new("find-older")
-                        .ghost()
+                    ui::icon_button("find-older", Lucide::ChevronUp, t!("chat-find-older"))
                         .small()
-                        .icon(Icon::new(Lucide::ChevronUp))
-                        .on_hover(super::float::tip(t!("chat-find-older")))
                         .disabled(!can_older)
                         .on_click(cx.listener(|this, _, _, cx| this.step_find(true, cx))),
                 )
                 .child(
-                    Button::new("find-newer")
-                        .ghost()
+                    ui::icon_button("find-newer", Lucide::ChevronDown, t!("chat-find-newer"))
                         .small()
-                        .icon(Icon::new(Lucide::ChevronDown))
-                        .on_hover(super::float::tip(t!("chat-find-newer")))
                         .disabled(!can_newer)
                         .on_click(cx.listener(|this, _, _, cx| this.step_find(false, cx))),
                 )
                 .child(
-                    Button::new("find-close")
-                        .ghost()
+                    ui::icon_button("find-close", Lucide::X, t!("chat-find-close"))
                         .small()
-                        .icon(Icon::new(Lucide::X))
-                        .on_hover(super::float::tip(t!("chat-find-close")))
                         .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
                 ),
         )
@@ -1808,16 +1761,13 @@ impl ChatView {
                 .gap_2()
                 .map(theme::card)
                 .occlude()
-                .child(
-                    h_flex()
-                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(t!("common-jump-to-date")))
-                        .child(Button::new("jump-close").ghost().small().icon(Icon::new(Lucide::X)).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.calendar = None;
-                                cx.notify();
-                            }),
-                        )),
-                )
+                .child(panel_header(
+                    t!("common-jump-to-date"),
+                    ui::close_button("jump-close").on_click(cx.listener(|this, _, _, cx| {
+                        this.calendar = None;
+                        cx.notify();
+                    })),
+                ))
                 .child(gpui_component::calendar::Calendar::new(&calendar)),
         )
     }
@@ -1864,10 +1814,8 @@ impl ChatView {
                     .child(
                         h_flex()
                             .gap_2()
-                            .text_caption()
-                            .text_color(theme::text_muted())
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-                            .child(format::day_time(version.timestamp)),
+                            .child(ui::caption(label).font_weight(FontWeight::SEMIBOLD))
+                            .child(ui::caption(format::day_time(version.timestamp))),
                     )
                     .child(div().text_body().child(version.text.clone()))
                     .into_any_element()
@@ -1889,10 +1837,8 @@ impl ChatView {
                     .border_t_1()
                     .border_color(theme::divider())
                     .children(rows)
-                    .when(history.loading, |this| this.child(h_flex().justify_center().py_4().child(Spinner::new())))
-                    .when_some(history.error.clone(), |this, error| {
-                        this.child(div().p_4().text_small().text_color(theme::danger()).child(error))
-                    }),
+                    .when(history.loading, |this| this.child(ui::spinner_row()))
+                    .when_some(history.error.clone(), |this, error| this.child(ui::error(error).p_4())),
             ),
         )
     }
@@ -1949,14 +1895,9 @@ impl ChatView {
     fn live_share_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let until = self.live_shares.read(cx).sharing_until(&self.room.id)?;
         Some(
-            h_flex()
-                .flex_none()
-                .gap_2()
-                .px_4()
-                .py_2()
-                .map(theme::top_bar)
-                .child(Icon::new(Lucide::MapPin).text_color(theme::link()))
-                .child(div().flex_1().text_small().child(t!("chat-live-sharing-until", time = format::time(until))))
+            ui::banner("live-share-bar")
+                .leading(Icon::new(Lucide::MapPin).text_color(theme::link()))
+                .title(div().text_small().child(t!("chat-live-sharing-until", time = format::time(until))))
                 .child(Button::new("stop-live-share").small().danger().label(t!("chat-live-stop")).on_click(
                     cx.listener(|this, _, _, cx| {
                         let room_id = this.room.id.clone();
@@ -1980,20 +1921,11 @@ impl ChatView {
         let admit = cx
             .listener(move |this, _: &ClickEvent, window, cx| this.answer_request(admit_id.clone(), true, window, cx));
         Some(
-            h_flex()
-                .flex_none()
-                .px_4()
+            ui::banner("join-request-bar")
                 .py_1p5()
-                .gap_3()
-                .map(theme::top_bar)
-                .child(avatar(request.user_id.as_str(), &request.name, request.avatar.as_ref(), px(32.), cx))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().text_small().font_weight(FontWeight::MEDIUM).child(title))
-                        .child(div().truncate().text_caption().text_color(theme::text_muted()).child(detail)),
-                )
+                .leading(avatar(request.user_id.as_str(), &request.name, request.avatar.as_ref(), px(32.), cx))
+                .title(div().text_small().font_weight(FontWeight::MEDIUM).child(title))
+                .detail(div().text_caption().child(detail))
                 .child(Button::new("request-decline").ghost().small().label(t!("common-decline")).on_click(decline))
                 .child(Button::new("request-admit").primary().small().label(t!("chat-join-admit")).on_click(admit)),
         )
@@ -2013,14 +1945,15 @@ impl ChatView {
         let verify_id = warning.user_id.clone();
         let accept_id = warning.user_id.clone();
         Some(
-            h_flex()
+            // In the bar under the chat, on its colour: only its edge is set.
+            ListItem::new("identity-warning")
+                .wrap()
                 .px_4()
                 .py_2()
-                .gap_3()
                 .border_b_1()
                 .border_color(theme::divider())
-                .child(Icon::new(Lucide::ShieldAlert).size(px(20.)).text_color(theme::danger()))
-                .child(div().flex_1().min_w_0().text_small().child(text))
+                .leading(Icon::new(Lucide::ShieldAlert).size(px(20.)).text_color(theme::danger()))
+                .title(div().text_small().child(text))
                 .child(
                     Button::new("identity-verify")
                         .primary()
@@ -2443,14 +2376,12 @@ impl ChatView {
 
     fn recording_bar(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let recording = self.recording.as_ref()?;
-        let discard = Button::new("cancel-recording")
-            .ghost()
-            .icon(Icon::new(Lucide::Trash).size(px(20.)))
-            .on_hover(super::float::tip(t!("common-discard")))
-            .on_click(cx.listener(|this, _, _, cx| {
+        let discard = bar_button("cancel-recording", Lucide::Trash, 20., t!("common-discard")).on_click(cx.listener(
+            |this, _, _, cx| {
                 this.recording = None;
                 cx.notify();
-            }));
+            },
+        ));
         let send = Button::new("send-recording")
             .primary()
             .icon(Icon::new(Lucide::Send).size(px(18.)))
@@ -2469,17 +2400,15 @@ impl ChatView {
                     .gap_3()
                     .child(discard)
                     .child(
-                        Button::new("preview-recording")
-                            .ghost()
-                            .icon(Icon::new(if playing { Lucide::Pause } else { Lucide::Play }).size(px(20.)))
-                            .on_hover(super::float::tip(if playing {
-                                t!("chat-voice-pause")
-                            } else {
-                                t!("chat-voice-listen")
-                            }))
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
+                        bar_button(
+                            "preview-recording",
+                            if playing { Lucide::Pause } else { Lucide::Play },
+                            20.,
+                            if playing { t!("chat-voice-pause") } else { t!("chat-voice-listen") },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
                     )
-                    .child(progress_bar(played as f32))
+                    .child(ui::progress(played as f32, theme::link()).flex_1())
                     .child(
                         div()
                             .w(px(48.))
@@ -2501,15 +2430,10 @@ impl ChatView {
                 .child(discard)
                 .child(motion::pulse("recording-dot", div().size(px(10.)).rounded_full().bg(theme::danger())))
                 .child(div().w(px(48.)).text_body().child(format::duration(seconds as u64)))
-                .child(progress_bar(level))
-                .when(at_limit, |this| {
-                    this.child(div().text_small().text_color(theme::text_muted()).child(t!("chat-voice-limit")))
-                })
+                .child(ui::progress(level, theme::link()).flex_1())
+                .when(at_limit, |this| this.child(ui::muted(t!("chat-voice-limit"))))
                 .child(
-                    Button::new("stop-recording")
-                        .ghost()
-                        .icon(Icon::new(Lucide::Square).size(px(18.)))
-                        .on_hover(super::float::tip(t!("chat-voice-stop")))
+                    bar_button("stop-recording", Lucide::Square, 18., t!("chat-voice-stop"))
                         .on_click(cx.listener(|this, _, window, cx| this.review_recording(window, cx))),
                 )
                 .child(send)
@@ -2871,20 +2795,23 @@ impl ChatView {
         // under it reacts.
         Some(v_flex().id("mention-list").p_1().map(theme::card).occlude().children(choices.iter().enumerate().map(
             |(ix, person)| {
-                h_flex()
-                    .id(("mention", ix))
+                // The name and the address on one line, as a compact pick.
+                ListItem::new(("mention", ix))
                     .gap_2()
                     .px_3()
                     .py_1()
                     .rounded_lg()
-                    .cursor_pointer()
-                    .map(theme::selectable(ix == self.mention_ix))
-                    .child(avatar(person.user_id.as_str(), person.display_name(), person.avatar.as_ref(), px(28.), cx))
+                    .selected(ix == self.mention_ix)
+                    .leading(avatar(
+                        person.user_id.as_str(),
+                        person.display_name(),
+                        person.avatar.as_ref(),
+                        px(28.),
+                        cx,
+                    ))
                     .child(div().truncate().child(super::name::label(person.display_name(), theme::text_muted())))
-                    .child(
-                        div().text_small().truncate().text_color(theme::text_muted()).child(person.user_id.to_string()),
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    .child(ui::muted(person.user_id.to_string()).truncate())
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.pick_mention(Some(ix), window, cx);
                     }))
             },
@@ -3107,25 +3034,19 @@ impl ChatView {
                     .bg(theme::hover())
                     .child(thumb)
                     .child(
-                        v_flex().min_w_0().child(div().text_small().truncate().child(attachment.name.clone())).child(
-                            div().text_caption().text_color(theme::text_muted()).child(format::bytes(attachment.size)),
-                        ),
+                        v_flex()
+                            .min_w_0()
+                            .child(div().text_small().truncate().child(attachment.name.clone()))
+                            .child(ui::caption(format::bytes(attachment.size))),
                     )
-                    .child(
-                        div()
-                            .id(("remove-attachment", ix))
-                            .flex_none()
-                            .cursor_pointer()
-                            .text_color(theme::text_muted())
-                            .hover(|this| this.text_color(theme::text()))
-                            .child(Icon::new(Lucide::X).size(px(16.)))
-                            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                                if event.standard_click() && ix < this.attachments.len() {
-                                    this.attachments.remove(ix);
-                                    cx.notify();
-                                }
-                            })),
-                    )
+                    .child(ui::close_button(("remove-attachment", ix)).flex_none().on_click(cx.listener(
+                        move |this, event: &ClickEvent, _, cx| {
+                            if event.standard_click() && ix < this.attachments.len() {
+                                this.attachments.remove(ix);
+                                cx.notify();
+                            }
+                        },
+                    )))
             },
         )))
     }
@@ -3145,47 +3066,26 @@ impl ChatView {
             }
         };
         Some(
-            h_flex()
+            ListItem::new("compose-banner")
                 .px_4()
                 .pt_2()
-                .gap_3()
-                .child(Icon::new(icon).size(px(20.)).text_color(theme::accent()))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .border_l_2()
-                        .border_color(theme::accent())
-                        .pl_2()
-                        .child(
-                            div().text_small().font_weight(FontWeight::SEMIBOLD).text_color(theme::link()).child(title),
-                        )
-                        .child(div().text_small().truncate().child(text)),
-                )
-                .child(
-                    div()
-                        .id("cancel-compose")
-                        .cursor_pointer()
-                        .text_color(theme::text_muted())
-                        .hover(|this| this.text_color(theme::text()))
-                        .child(Icon::new(Lucide::X).size(px(18.)))
-                        .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                            if event.standard_click() {
-                                this.cancel_compose(window, cx);
-                            }
-                        })),
-                ),
+                .leading(Icon::new(icon).size(px(20.)).text_color(theme::accent()))
+                .child(ui::quote(title, text).flex_1())
+                .child(ui::close_button("cancel-compose").on_click(cx.listener(
+                    |this, event: &ClickEvent, window, cx| {
+                        if event.standard_click() {
+                            this.cancel_compose(window, cx);
+                        }
+                    },
+                ))),
         )
     }
 
     /// The header's menu in a narrow window: jump to a date, the threads.
     fn more_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
-        let button = Button::new("chat-more")
-            .ghost()
-            .icon(Icon::new(Lucide::Ellipsis))
-            .selected(self.calendar.is_some() || self.thread_list.is_some())
-            .on_hover(super::float::tip(t!("chat-more")));
+        let button = ui::icon_button("chat-more", Lucide::Ellipsis, t!("chat-more"))
+            .selected(self.calendar.is_some() || self.thread_list.is_some());
         super::float::dropdown("chat-more-menu", button, false, move |menu, _, _| {
             let (calendar, threads) = (view.clone(), view.clone());
             menu.item(PopupMenuItem::new(t!("chat-menu-jump-to-date")).icon(Lucide::CalendarDays).on_click(
@@ -3229,15 +3129,11 @@ impl ChatView {
                 }
             }
         };
-        h_flex()
+        ui::header_bar()
             .id("chat-header")
-            .relative()
-            .child(super::window::drag::area())
-            .h(px(super::layout::HEADER_HEIGHT))
-            .flex_none()
             .px_4()
             .gap_3()
-            .map(theme::top_bar)
+            .bg(theme::panel_bg())
             .cursor_pointer()
             .when(self.back, |this| {
                 this.pl_2().child(super::layout::back_button("chat-back").on_click(cx.listener(|_, _, _, cx| {
@@ -3286,22 +3182,15 @@ impl ChatView {
             )
             .child(div().flex_1())
             .when(CallsAvailable::now(cx) && !self.room.is_space, |this| {
-                this.child(
-                    Button::new("start-call")
-                        .ghost()
-                        .icon(Icon::new(Lucide::Phone))
-                        .on_hover(super::float::tip(t!("common-call")))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.confirm_call(window, cx);
-                        })),
-                )
+                this.child(ui::icon_button("start-call", Lucide::Phone, t!("common-call")).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.confirm_call(window, cx);
+                    },
+                )))
             })
             .child(
-                Button::new("open-find")
-                    .ghost()
-                    .icon(Icon::new(Lucide::Search))
-                    .on_hover(super::float::tip(t!("common-search-chat")))
+                ui::icon_button("open-find", Lucide::Search, t!("common-search-chat"))
                     .selected(self.find.is_some())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -3315,10 +3204,7 @@ impl ChatView {
                     return this.child(self.more_menu(cx));
                 }
                 this.child(
-                    Button::new("open-calendar")
-                        .ghost()
-                        .icon(Icon::new(Lucide::CalendarDays))
-                        .on_hover(super::float::tip(t!("common-jump-to-date")))
+                    ui::icon_button("open-calendar", Lucide::CalendarDays, t!("common-jump-to-date"))
                         .selected(self.calendar.is_some())
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
@@ -3326,10 +3212,7 @@ impl ChatView {
                         })),
                 )
                 .child(
-                    Button::new("open-thread-list")
-                        .ghost()
-                        .icon(Icon::new(Lucide::MessagesSquare))
-                        .on_hover(super::float::tip(t!("common-threads")))
+                    ui::icon_button("open-thread-list", Lucide::MessagesSquare, t!("common-threads"))
                         .selected(self.thread_list.is_some())
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
@@ -3440,9 +3323,9 @@ impl Render for ChatView {
         .size_full();
 
         let body = if let Some(error) = &self.error.clone().filter(|_| self.timeline.is_none()) {
-            div().p_6().text_color(theme::danger()).child(error.clone()).into_any_element()
+            ui::error(error.clone()).p_6().into_any_element()
         } else if self.timeline.is_none() || self.opening_at_message || self.pending_restore.is_some() {
-            div().size_full().flex().items_center().justify_center().child(Spinner::new()).into_any_element()
+            ui::centered(Spinner::new()).into_any_element()
         } else {
             timeline.into_any_element()
         };
@@ -3498,7 +3381,7 @@ impl Render for ChatView {
                     }),
             )
             .when_some(self.error.clone().filter(|_| self.timeline.is_some()), |this, error| {
-                this.child(div().px_4().py_1().text_small().text_color(theme::danger()).child(error))
+                this.child(ui::error(error).px_4().py_1())
             })
             // A panel as the header is, set off from the timeline.
             .child(
@@ -3511,17 +3394,12 @@ impl Render for ChatView {
                     .children(strip.map(|strip| motion::rise_in("attachment-strip", div().child(strip))))
                     .when_some(successor, |this, (link, reason)| {
                         this.child(
-                            h_flex()
+                            ListItem::new("room-replaced")
+                                .wrap()
                                 .px_4()
                                 .py_3()
-                                .gap_3()
-                                .child(
-                                    v_flex().flex_1().min_w_0().child(div().child(t!("chat-replaced"))).children(
-                                        reason.map(|reason| {
-                                            div().text_small().text_color(theme::text_muted()).child(reason)
-                                        }),
-                                    ),
-                                )
+                                .title(t!("chat-replaced"))
+                                .when_some(reason, |row, reason| row.detail(reason))
                                 .child(
                                     Button::new("open-successor").primary().label(t!("chat-open-successor")).on_click(
                                         cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::OpenLink(link.clone()))),
@@ -3542,8 +3420,7 @@ impl Render for ChatView {
                                 .gap_1()
                                 .when(!editing, |this| {
                                     let view = cx.entity().downgrade();
-                                    let button =
-                                        Button::new("attach").ghost().icon(Icon::new(Lucide::Paperclip).size(px(22.)));
+                                    let button = bar_button("attach", Lucide::Paperclip, 22., t!("chat-attach-prompt"));
                                     this.child(super::float::dropdown(
                                         "attach-menu",
                                         button,
@@ -3604,20 +3481,12 @@ impl Render for ChatView {
                                         .child(Textarea::new(&self.composer).appearance(false).token(mention_chip)),
                                 )
                                 .when(editing || has_content, |this| {
+                                    let icon = if editing { Lucide::Check } else { Lucide::Send };
+                                    let tip = if editing { t!("common-save") } else { t!("common-send") };
                                     this.child(
-                                        Button::new("send")
-                                            .ghost()
+                                        ui::icon_button("send", icon, tip)
                                             .flex_none()
-                                            .icon(
-                                                Icon::new(if editing { Lucide::Check } else { Lucide::Send })
-                                                    .size(px(22.))
-                                                    .text_color(theme::link()),
-                                            )
-                                            .on_hover(super::float::tip(if editing {
-                                                t!("common-save")
-                                            } else {
-                                                t!("common-send")
-                                            }))
+                                            .icon(Icon::new(icon).size(px(22.)).text_color(theme::link()))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.send(window, cx);
                                                 this.focus_composer(window, cx);
@@ -3626,11 +3495,8 @@ impl Render for ChatView {
                                 })
                                 .when(!editing && !has_content, |this| {
                                     this.child(
-                                        Button::new("record-voice")
-                                            .ghost()
+                                        bar_button("record-voice", Lucide::Mic, 22., t!("chat-record-voice-tip"))
                                             .flex_none()
-                                            .icon(Icon::new(Lucide::Mic).size(px(22.)))
-                                            .on_hover(super::float::tip(t!("chat-record-voice-tip")))
                                             .on_click(
                                                 cx.listener(|this, _, window, cx| this.start_recording(window, cx)),
                                             ),

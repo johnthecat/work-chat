@@ -39,6 +39,7 @@ mod room_settings;
 pub(crate) mod settings;
 mod space_home;
 mod swipe;
+pub(crate) mod ui;
 mod update;
 mod verification;
 mod viewer;
@@ -316,9 +317,7 @@ impl Render for AppView {
             Screen::Main(_) => "screen-main",
         };
         let content = match &self.screen {
-            Screen::Restoring => {
-                div().size_full().flex().items_center().justify_center().child(Spinner::new()).into_any_element()
-            }
+            Screen::Restoring => ui::centered(Spinner::new()).into_any_element(),
             Screen::Login(login) => login.clone().into_any_element(),
             Screen::Main(main) => main.clone().into_any_element(),
         };

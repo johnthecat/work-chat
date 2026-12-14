@@ -10,9 +10,8 @@ use gpui::{
     StyledImage as _, TouchPhase, WeakEntity, Window, canvas, div, img, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::{
-    ActiveTheme as _, Icon, IconName, ThemeStyled as _, h_flex,
+    ActiveTheme as _, Icon, ThemeStyled as _, h_flex,
     menu::{PopupMenu, PopupMenuItem},
-    spinner::Spinner,
     text::{TextView, TextViewStyle},
     v_flex,
 };
@@ -31,6 +30,7 @@ use super::{
     avatar::avatar,
     chat::{ChatEvent, ChatView, MessageAction, RowContext, Target},
     float, name,
+    ui::{self, ListItem},
 };
 use crate::theme::TextScale as _;
 use crate::{
@@ -249,17 +249,16 @@ fn notice_in_run(context: &RowContext, run: NoticeRun, text: &str, view: WeakEnt
         return v_flex()
             .child(
                 centred(
-                    h_flex()
+                    ui::link(t!("message-hide-room-changes", count = run.len))
                         .id(id)
+                        .flex()
+                        .items_center()
                         .gap_1()
                         .px_2()
                         .rounded_full()
-                        .cursor_pointer()
                         .text_caption()
-                        .text_color(theme::link())
-                        .hover(|this| this.bg(theme::hover()))
+                        .map(theme::selectable(false))
                         .on_click(toggle)
-                        .child(t!("message-hide-room-changes", count = run.len))
                         .child(Icon::new(Lucide::ChevronUp).size(px(14.))),
                 )
                 .pb(px(NOTICE_GAP)),
@@ -273,10 +272,10 @@ fn notice_in_run(context: &RowContext, run: NoticeRun, text: &str, view: WeakEnt
             .gap_2()
             .rounded_xl()
             .cursor_pointer()
-            .hover(|this| this.bg(theme::hover()))
+            .map(theme::selectable(false))
             .on_click(toggle)
             .child(div().min_w_0().truncate().child(text.to_owned()))
-            .child(div().flex_none().text_color(theme::link()).child(t!("message-more-count", count = others)))
+            .child(ui::link(t!("message-more-count", count = others)).flex_none())
             .child(Icon::new(Lucide::ChevronDown).size(px(14.)).text_color(theme::link())),
     )
     .into_any_element()
@@ -294,6 +293,12 @@ fn notice_line<E: gpui::Styled>(element: E) -> E {
     element.max_w(relative(0.8)).px_3().py(px(2.)).text_small().text_color(theme::text_muted())
 }
 
+/// A small label on a tinted ground (the caller's): the time over a
+/// picture, a video's length, the playback speed, an AI agent's name.
+fn chip(content: impl IntoElement) -> gpui::Div {
+    div().px_1p5().rounded_md().text_caption().child(content)
+}
+
 /// Across the timeline, in its middle.
 fn centred(child: impl IntoElement) -> gpui::Div {
     h_flex().w_full().justify_center().child(child)
@@ -302,29 +307,15 @@ fn centred(child: impl IntoElement) -> gpui::Div {
 /// A date or the start of the conversation: a pill, which a sticky date
 /// also is, so it reads over the messages scrolling under it.
 fn pill(text: String) -> impl IntoElement {
-    centred(
-        div()
-            .max_w(relative(0.8))
-            .px_3()
-            .py(px(4.))
-            .rounded_xl()
-            .bg(theme::pill_bg())
-            .text_small()
-            .text_center()
-            .font_weight(FontWeight::MEDIUM)
-            .child(text),
-    )
+    centred(ui::pill(text).max_w(relative(0.8)).text_center())
 }
 
 /// "lat, lon · Show on map", opening OpenStreetMap at that spot.
 fn map_link(id: SharedString, lat: f64, lon: f64, extra: String) -> gpui::Stateful<gpui::Div> {
     let url = format!("https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=16/{lat}/{lon}");
-    div()
+    ui::link(t!("message-show-on-map", place = format!("{lat:.5}, {lon:.5}{extra}")))
         .id(id)
         .text_body()
-        .text_color(theme::link())
-        .cursor_pointer()
-        .child(t!("message-show-on-map", place = format!("{lat:.5}, {lon:.5}{extra}")))
         .on_click(move |_, _, _| crate::external::open_web(&url))
 }
 
@@ -410,14 +401,7 @@ fn bubble_row(
         // In the room the text left at its end: the bubble's padding in
         // from its corner.
         None if media_only => bubble.relative().child(
-            div()
-                .absolute()
-                .right(px(8.))
-                .bottom(px(8.))
-                .px_1p5()
-                .rounded_full()
-                .bg(theme::pill_bg())
-                .child(meta(event, seen, true)),
+            chip(meta(event, seen, true)).absolute().right(px(8.)).bottom(px(8.)).rounded_full().bg(theme::pill_bg()),
         ),
         None if room_kept => {
             bubble.relative().child(div().absolute().right_3().bottom_1p5().child(meta(event, seen, false)))
@@ -436,19 +420,7 @@ fn bubble_row(
     let avatar_slot = show_peer.then(|| {
         let slot = div().w(px(AVATAR)).flex_none();
         if last {
-            slot.child(
-                div()
-                    .id(SharedString::from(format!("avatar-{}", event.key)))
-                    .cursor_pointer()
-                    .child(avatar(
-                        event.sender.as_str(),
-                        &event.sender_name,
-                        event.sender_avatar.as_ref(),
-                        px(AVATAR),
-                        cx,
-                    ))
-                    .on_click(open_user(&view, &event.sender)),
-            )
+            slot.child(sender_avatar(SharedString::from(format!("avatar-{}", event.key)), event, AVATAR, &view, cx))
         } else {
             slot
         }
@@ -522,22 +494,13 @@ fn swipeable(
                 .flex()
                 .items_center()
                 .opacity(progress)
-                .child(
-                    div()
-                        .size(px(if nested { 26. } else { 32. }))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .map(|this| {
-                            if *armed {
-                                this.bg(theme::accent()).text_color(theme::on_accent())
-                            } else {
-                                this.bg(theme::pill_bg()).text_color(theme::text_muted())
-                            }
-                        })
-                        .child(Icon::new(Lucide::Reply).size(px(if nested { 14. } else { 16. }))),
-                );
+                .child(ui::icon_disc(Lucide::Reply, if nested { 26. } else { 32. }).map(|this| {
+                    if *armed {
+                        this.bg(theme::accent()).text_color(theme::on_accent())
+                    } else {
+                        this.bg(theme::pill_bg()).text_color(theme::text_muted())
+                    }
+                }));
             container.child(div().relative().left(px(-shown)).child(content)).child(arrow).into_any_element()
         }
         (_, Some((released, from, count))) if released == key => {
@@ -569,6 +532,22 @@ fn tap(
             view.update(cx, |chat, cx| f(chat, window, cx)).ok();
         }
     }
+}
+
+/// The sender's picture, opening their profile.
+fn sender_avatar(
+    id: SharedString,
+    event: &EventEntry,
+    size: f32,
+    view: &WeakEntity<ChatView>,
+    cx: &mut App,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .cursor_pointer()
+        .child(avatar(event.sender.as_str(), &event.sender_name, event.sender_avatar.as_ref(), px(size), cx))
+        .on_click(open_user(view, &event.sender))
 }
 
 /// A click handler that opens someone's profile.
@@ -713,7 +692,7 @@ pub fn reaction_bar(target: &Target, view: &WeakEntity<ChatView>, cx: &App) -> O
                     .text_size(theme::font::EMOJI)
                     .cursor_pointer()
                     .when(mine, |this| this.bg(theme::accent().opacity(0.35)))
-                    .hover(|style| style.bg(theme::hover()))
+                    .map(theme::selectable(false))
                     .child(*key)
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
@@ -950,7 +929,7 @@ fn people_menu(
         (rows, more)
     };
     let mut menu = menu.min_w(px(220.));
-    for ((user, full, picture), keys) in rows {
+    for (ix, ((user, full, picture), keys)) in rows.into_iter().enumerate() {
         let open = {
             let (view, user) = (view.clone(), user.clone());
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -962,11 +941,11 @@ fn people_menu(
         };
         menu = menu.item(
             PopupMenuItem::element(move |_, cx| {
-                h_flex()
+                ListItem::new(("interaction", ix))
                     .w_full()
                     .gap_2()
-                    .child(avatar(user.as_str(), &full, picture.as_ref(), px(24.), cx))
-                    .child(div().flex_1().min_w_0().truncate().child(name::label(&full, theme::text_muted())))
+                    .leading(avatar(user.as_str(), &full, picture.as_ref(), px(24.), cx))
+                    .title(name::label(&full, theme::text_muted()))
                     .child(div().flex_none().child(keys.clone()))
             })
             .on_click(open),
@@ -1096,14 +1075,12 @@ fn thread_block(
                 .on_click(toggle),
         )
         .child(v_flex().children(replies))
-        .when(*loading, |this| this.child(h_flex().justify_center().py_1().child(Spinner::new())))
+        .when(*loading, |this| this.child(ui::spinner_row().py_1()))
         .child(
-            div()
+            ui::link(t!("message-write-in-thread"))
                 .id(SharedString::from(format!("thread-write-{}", root.key)))
                 .text_small()
-                .cursor_pointer()
                 .text_color(link)
-                .child(t!("message-write-in-thread"))
                 .on_click(write),
         )
         .into_any_element()
@@ -1121,7 +1098,6 @@ fn thread_reply(
     let target = Target { thread: Some(root.clone()), event: event.clone() };
     let name_color = if in_own_bubble { theme::text() } else { theme::peer_color(event.sender.as_str()) };
     let muted = if in_own_bubble { theme::text_muted_out() } else { theme::text_muted() };
-    let open_user = open_user(view, &event.sender);
     // A card of the bubble's colour, so it blends in at rest and a swipe
     // slides it out whole. Its padding hangs into the bubble's, keeping the
     // replies in line with the rest of the bubble.
@@ -1134,14 +1110,7 @@ fn thread_reply(
         .py_1()
         .rounded_lg()
         .bg(if in_own_bubble { theme::bubble_out() } else { theme::bubble_in() })
-        .child(
-            div()
-                .id(SharedString::from(format!("thread-reply-avatar-{}", event.key)))
-                .flex_none()
-                .cursor_pointer()
-                .child(avatar(event.sender.as_str(), &event.sender_name, event.sender_avatar.as_ref(), px(26.), cx))
-                .on_click(open_user),
-        )
+        .child(sender_avatar(SharedString::from(format!("thread-reply-avatar-{}", event.key)), event, 26., view, cx))
         .child(
             v_flex()
                 .flex_1()
@@ -1158,16 +1127,17 @@ fn thread_reply(
                                 .truncate()
                                 .child(super::name::label(&event.sender_name, muted)),
                         )
-                        .child(div().text_caption().text_color(muted).child(format::time(event.timestamp)))
+                        .child(ui::caption(format::time(event.timestamp)).text_color(muted))
                         .children(shield_label(event, false).map(|label| div().text_caption().flex().child(label)))
-                        .when(event.edited, |this| {
-                            this.child(div().text_caption().text_color(muted).child(t!("message-edited")))
-                        })
+                        .when(event.edited, |this| this.child(ui::caption(t!("message-edited")).text_color(muted)))
                         .when(event.is_own && event.send_state != SendState::Sent, |this| {
-                            this.child(div().text_caption().text_color(muted).child(match event.send_state {
-                                SendState::Failed => t!("message-not-sent-retry"),
-                                _ => "🕓".to_owned(),
-                            }))
+                            this.child(
+                                ui::caption(match event.send_state {
+                                    SendState::Failed => t!("message-not-sent-retry"),
+                                    _ => "🕓".to_owned(),
+                                })
+                                .text_color(muted),
+                            )
                         }),
                 )
                 .child(body(&target, view.clone(), None, None, cx).0)
@@ -1343,10 +1313,10 @@ fn body(
         EventBody::Sticker(item) => sticker(item, cx),
         EventBody::Audio(item) | EventBody::File(item) => file(&event.key, item, view),
         EventBody::Voice { item, waveform } => voice(&event.key, item, waveform, cx),
-        EventBody::Redacted => muted(crate::summary::summary(&work_chat_core::timeline::Summary::Deleted)),
-        EventBody::Undecryptable(reason) => muted(undecryptable_text(*reason)),
-        EventBody::Unsupported(what) => muted(crate::summary::summary(what)),
-        EventBody::Service(change) => muted(crate::summary::room_change(change)),
+        EventBody::Redacted => stand_in(crate::summary::summary(&work_chat_core::timeline::Summary::Deleted)),
+        EventBody::Undecryptable(reason) => stand_in(undecryptable_text(*reason)),
+        EventBody::Unsupported(what) => stand_in(crate::summary::summary(what)),
+        EventBody::Service(change) => stand_in(crate::summary::room_change(change)),
         EventBody::Poll(poll) => poll_view(event, poll, view),
         EventBody::Location { description, geo_uri } => location(description, geo_uri),
         EventBody::LiveLocation(live) => live_location(live),
@@ -1371,14 +1341,7 @@ fn poll_view(event: &EventEntry, poll: &work_chat_core::timeline::Poll, view: We
         .min_w(px(260.))
         .gap_2()
         .child(div().font_weight(FontWeight::SEMIBOLD).child(poll.question.clone()))
-        .when(multiple, |this| {
-            this.child(
-                div()
-                    .text_caption()
-                    .text_color(theme::text_muted())
-                    .child(t!("message-poll-choose-up-to", count = poll.max_selections)),
-            )
-        })
+        .when(multiple, |this| this.child(ui::caption(t!("message-poll-choose-up-to", count = poll.max_selections))))
         .children(poll.answers.iter().enumerate().map(|(ix, answer)| {
             let share = if poll.total_votes > 0 { answer.votes as f32 / poll.total_votes as f32 } else { 0. };
             let icon = match (multiple, answer.mine) {
@@ -1398,7 +1361,7 @@ fn poll_view(event: &EventEntry, poll: &work_chat_core::timeline::Poll, view: We
                 .px_2()
                 .py_1()
                 .rounded_md()
-                .when(can_vote, |this| this.cursor_pointer().hover(|this| this.bg(theme::hover())))
+                .when(can_vote, |this| this.cursor_pointer().map(theme::selectable(false)))
                 .child(
                     h_flex()
                         .gap_2()
@@ -1408,25 +1371,15 @@ fn poll_view(event: &EventEntry, poll: &work_chat_core::timeline::Poll, view: We
                             theme::text_muted()
                         }))
                         .child(div().flex_1().min_w_0().child(answer.text.clone()))
-                        .when(show_results, |this| {
-                            this.child(
-                                div()
-                                    .text_small()
-                                    .text_color(theme::text_muted())
-                                    .child(format!("{}%", (share * 100.).round())),
-                            )
-                        }),
+                        .when(show_results, |this| this.child(ui::muted(format!("{}%", (share * 100.).round())))),
                 )
                 .when(show_results, |this| {
-                    this.child(div().h(px(4.)).w_full().rounded_full().bg(theme::hover()).child(
-                        div().h_full().w(gpui::relative(share)).rounded_full().bg(
-                            if poll.ended && answer.votes == leading && leading > 0 {
-                                theme::accent()
-                            } else {
-                                theme::link()
-                            },
-                        ),
-                    ))
+                    let fill = if poll.ended && answer.votes == leading && leading > 0 {
+                        theme::accent()
+                    } else {
+                        theme::link()
+                    };
+                    this.child(ui::progress(share, fill).bg(theme::hover()))
                 })
                 .when(can_vote, move |this| {
                     this.on_click(move |event: &ClickEvent, _, cx| {
@@ -1447,7 +1400,7 @@ fn poll_view(event: &EventEntry, poll: &work_chat_core::timeline::Poll, view: We
                     })
                 })
         }))
-        .child(div().text_caption().text_color(theme::text_muted()).child(footer))
+        .child(ui::caption(footer))
         .into_any_element()
 }
 
@@ -1509,33 +1462,20 @@ fn call_card(event: &EventEntry, call: &work_chat_core::timeline::Call, view: We
         t!("message-call-started-by", name = super::name::short(&event.sender_name))
     };
     let can_join = call.active && !call.joined && !call.legacy;
-    h_flex()
-        .gap_3()
+    // The bubble's id sets it apart from other calls' cards.
+    ListItem::new("call")
+        .wrap()
         .py_1()
         .min_w(px(240.))
-        .child(
-            div()
-                .flex_none()
-                .size(px(40.))
-                .rounded_full()
-                .map(|this| {
-                    if call.active {
-                        this.bg(theme::accent()).text_color(theme::on_accent())
-                    } else {
-                        this.bg(theme::divider())
-                    }
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(if call.video { Lucide::Video } else { Lucide::Phone }).size(px(20.))),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                .child(div().text_small().text_color(theme::text_muted()).child(detail)),
-        )
+        .leading(ui::icon_disc(if call.video { Lucide::Video } else { Lucide::Phone }, 40.).map(|this| {
+            if call.active {
+                this.bg(theme::accent()).text_color(theme::on_accent())
+            } else {
+                this.bg(theme::divider())
+            }
+        }))
+        .title(div().font_weight(FontWeight::MEDIUM).child(title))
+        .detail(detail)
         .when(can_join, |this| {
             this.child(
                 Button::new(SharedString::from(format!("join-call-{}", event.key)))
@@ -1573,23 +1513,22 @@ fn live_location(live: &work_chat_core::timeline::LiveLocation) -> AnyElement {
                             .unwrap_or_else(|| t!("message-live-location")),
                     ),
                 )
-                .child(div().text_caption().text_color(theme::text_muted()).child(status))
+                .child(ui::caption(status))
                 .child(match coords {
                     Some((lat, lon)) => {
                         let updated = live.updated.map_or_default(|ts| format!(" \u{b7} {}", format::time(ts)));
                         map_link(format!("live-map-{lat}-{lon}").into(), lat, lon, updated).into_any_element()
                     }
-                    None => div()
-                        .text_small()
-                        .text_color(theme::text_muted())
-                        .child(if live.live { t!("message-live-waiting") } else { t!("message-live-none") })
+                    None => ui::muted(if live.live { t!("message-live-waiting") } else { t!("message-live-none") })
                         .into_any_element(),
                 }),
         )
         .into_any_element()
 }
 
-fn muted(text: impl Into<SharedString>) -> AnyElement {
+/// What stands in for a body that can't be shown: deleted, undecryptable,
+/// unsupported, or a change to the room.
+fn stand_in(text: impl Into<SharedString>) -> AnyElement {
     div().italic().text_color(theme::text_muted()).child(text.into()).into_any_element()
 }
 
@@ -1661,15 +1600,7 @@ fn text(
         Some(agent) => v_flex()
             .gap_1()
             .items_start()
-            .child(
-                div()
-                    .px_1p5()
-                    .rounded(px(4.))
-                    .bg(theme::accent())
-                    .text_color(theme::on_accent())
-                    .text_caption()
-                    .child(agent),
-            )
+            .child(chip(agent).bg(theme::accent()).text_color(theme::on_accent()))
             .child(body)
             .into_any_element(),
         None => body,
@@ -2199,29 +2130,10 @@ fn media_box(
         .cursor_pointer()
         .child(picture)
         .when(is_video, |this| {
-            this.child(
-                div().absolute().inset_0().flex().items_center().justify_center().child(
-                    div()
-                        .size(px(52.))
-                        .rounded_full()
-                        .bg(theme::pill_bg())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Icon::new(IconName::Play).size(px(26.))),
-                ),
+            this.child(ui::cover().child(ui::icon_disc(Lucide::Play, 52.).bg(theme::pill_bg()))).children(
+                item.duration_secs
+                    .map(|secs| chip(format::duration(secs)).absolute().top_2().left_2().bg(theme::pill_bg())),
             )
-            .children(item.duration_secs.map(|secs| {
-                div()
-                    .absolute()
-                    .top_2()
-                    .left_2()
-                    .px_1p5()
-                    .rounded_md()
-                    .bg(theme::pill_bg())
-                    .text_caption()
-                    .child(format::duration(secs))
-            }))
         })
         .on_click(tap(&view, move |_, _, cx| cx.emit(ChatEvent::OpenMedia { item: target.clone(), is_video })));
     v_flex()
@@ -2269,9 +2181,9 @@ fn voice(key: &str, item: &MediaItem, waveform: &[f32], cx: &mut App) -> AnyElem
         _ => (0.0, item.duration_secs.map(format::duration).unwrap_or_else(|| t!("message-voice"))),
     };
     let icon = match &state {
-        VoiceState::Playing { paused: false, .. } => Icon::new(Lucide::Pause),
-        VoiceState::Loading => Icon::new(Lucide::LoaderCircle),
-        _ => Icon::new(Lucide::Play),
+        VoiceState::Playing { paused: false, .. } => Lucide::Pause,
+        VoiceState::Loading => Lucide::LoaderCircle,
+        _ => Lucide::Play,
     };
     let (play_key, play_media) = (key.to_owned(), item.media.clone());
     let seek_key = key.to_owned();
@@ -2283,18 +2195,11 @@ fn voice(key: &str, item: &MediaItem, waveform: &[f32], cx: &mut App) -> AnyElem
         .gap_3()
         .py_1()
         .child(
-            div()
+            ui::icon_disc(icon, 44.)
                 .id(SharedString::from(format!("voice-play-{key}")))
-                .flex_none()
-                .size(px(44.))
-                .rounded_full()
                 .bg(theme::accent())
                 .text_color(theme::on_accent())
-                .flex()
-                .items_center()
-                .justify_center()
                 .cursor_pointer()
-                .child(icon.size(px(22.)))
                 .on_click(move |_, _, cx| {
                     let (key, media) = (play_key.clone(), play_media.clone());
                     Playback::global(cx).update(cx, |playback, cx| playback.toggle(key, media, cx));
@@ -2334,28 +2239,22 @@ fn voice(key: &str, item: &MediaItem, waveform: &[f32], cx: &mut App) -> AnyElem
                         }),
                 )
                 .child(
-                    h_flex().gap_2().child(div().text_small().text_color(theme::text_muted()).child(label)).children(
-                        match state {
-                            VoiceState::Playing { rate, .. } => Some(
-                                div()
-                                    .id(SharedString::from(format!("voice-rate-{key}")))
-                                    .px_1()
-                                    .rounded_sm()
-                                    .bg(theme::divider())
-                                    .text_caption()
-                                    .cursor_pointer()
-                                    .child(match rate {
-                                        r if r > 1.75 => "2\u{d7}",
-                                        r if r > 1.25 => "1.5\u{d7}",
-                                        _ => "1\u{d7}",
-                                    })
-                                    .on_click(|_, _, cx| {
-                                        Playback::global(cx).update(cx, |playback, cx| playback.cycle_rate(cx));
-                                    }),
-                            ),
-                            _ => None,
-                        },
-                    ),
+                    h_flex().gap_2().child(ui::muted(label)).children(match state {
+                        VoiceState::Playing { rate, .. } => Some(
+                            chip(match rate {
+                                r if r > 1.75 => "2\u{d7}",
+                                r if r > 1.25 => "1.5\u{d7}",
+                                _ => "1\u{d7}",
+                            })
+                            .id(SharedString::from(format!("voice-rate-{key}")))
+                            .bg(theme::divider())
+                            .cursor_pointer()
+                            .on_click(|_, _, cx| {
+                                Playback::global(cx).update(cx, |playback, cx| playback.cycle_rate(cx));
+                            }),
+                        ),
+                        _ => None,
+                    }),
                 ),
         )
         .into_any_element()
@@ -2376,35 +2275,18 @@ fn resample_bars(waveform: &[f32], bars: usize) -> Vec<f32> {
 
 fn file(key: &str, item: &MediaItem, view: WeakEntity<ChatView>) -> AnyElement {
     let target = item.clone();
-    h_flex()
-        .id(SharedString::from(format!("file-{key}")))
-        .gap_3()
+    let row = ListItem::new(SharedString::from(format!("file-{key}")))
         .py_1()
         .cursor_pointer()
-        .child(
-            div()
-                .size(px(44.))
-                .rounded_full()
-                .bg(theme::accent())
-                .text_color(theme::on_accent())
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(IconName::File).size(px(22.))),
-        )
-        .child(
-            v_flex()
-                .min_w_0()
-                .child(div().truncate().font_weight(FontWeight::MEDIUM).child(item.filename.clone()))
-                .child(
-                    div()
-                        .text_small()
-                        .text_color(theme::text_muted())
-                        .child(item.size_bytes.map(format::bytes).unwrap_or_else(|| t!("common-open"))),
-                ),
-        )
-        .on_click(tap(&view, move |_, _, cx| cx.emit(ChatEvent::OpenFile(target.clone()))))
-        .into_any_element()
+        .leading(ui::icon_disc(Lucide::File, 44.).bg(theme::accent()).text_color(theme::on_accent()))
+        .title(div().font_weight(FontWeight::MEDIUM).child(item.filename.clone()))
+        .detail(item.size_bytes.map(format::bytes).unwrap_or_else(|| t!("common-open")));
+    // Pressed like the bubble it fills, without a row's highlight.
+    gpui::StatefulInteractiveElement::on_click(
+        row,
+        tap(&view, move |_, _, cx| cx.emit(ChatEvent::OpenFile(target.clone()))),
+    )
+    .into_any_element()
 }
 
 fn undecryptable_text(reason: Undecryptable) -> String {

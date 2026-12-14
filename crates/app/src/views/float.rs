@@ -27,7 +27,7 @@ use gpui::{
 };
 use gpui_base::POPUP_PRIORITY;
 use gpui_component::{
-    ActiveTheme as _, Icon, IconName, ThemeStyled as _, h_flex,
+    ThemeStyled as _, h_flex,
     menu::{PopupMenu, PopupMenuItem},
 };
 
@@ -356,7 +356,7 @@ pub fn submenu(
             .w_full()
             .gap_2()
             .child(label(window, cx))
-            .child(Icon::new(IconName::ChevronRight).size_4().text_color(cx.theme().muted_foreground))
+            .child(super::ui::chevron())
             .child(watcher)
             .into_any_element()
     })

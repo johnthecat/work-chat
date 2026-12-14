@@ -2,8 +2,8 @@
 //! all chats, direct chats, then one entry per joined space.
 
 use gpui::{
-    AnyElement, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Icon, IconName,
@@ -18,6 +18,7 @@ use super::{
     float::ContextMenuExt as _,
     room_menu,
     settings::{self, SettingsAction},
+    ui,
 };
 use crate::theme;
 use crate::theme::TextScale as _;
@@ -67,16 +68,10 @@ pub fn render(list: &ChatList, _: &mut Window, cx: &mut Context<ChatList>) -> im
         .child(v_flex().id("rail-scroll").flex_1().overflow_y_scroll().gap_1().children(items))
         .child(account_button(list, cx))
         .child(
-            v_flex()
-                .id("rail-settings")
-                .items_center()
-                .gap_1()
+            entry("rail-settings", Icon::new(Lucide::Settings).size(px(22.)), t!("common-settings"))
                 .py_3()
-                .cursor_pointer()
                 .text_color(theme::text_muted())
                 .hover(|this| this.text_color(theme::text()))
-                .child(Icon::new(Lucide::Settings).size(px(22.)))
-                .child(div().text_caption().child(t!("common-settings")))
                 .on_click(cx.listener(|_, event: &ClickEvent, _, cx| {
                     if event.standard_click() {
                         cx.emit(ChatListEvent::Settings(SettingsAction::Open(settings::Section::Account)));
@@ -117,10 +112,21 @@ fn account_button(list: &ChatList, cx: &mut Context<ChatList>) -> impl IntoEleme
     })
 }
 
+/// One of the rail's entries: its icon over its name, pressable.
+fn entry(id: impl Into<ElementId>, icon: impl IntoElement, label: impl Into<SharedString>) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .items_center()
+        .gap_1()
+        .cursor_pointer()
+        .child(icon)
+        .child(div().text_caption().max_w(px(76.)).truncate().child(label.into()))
+}
+
 fn item(
-    id: impl Into<gpui::ElementId>,
+    id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    icon: AnyElement,
+    icon: impl IntoElement,
     folder: Folder,
     current: &Folder,
     unread: usize,
@@ -130,39 +136,14 @@ fn item(
     let list = cx.entity().downgrade();
     let menu_folder = folder.clone();
     let color = if active { theme::link() } else { theme::text_muted() };
-    let label: SharedString = label.into();
-    v_flex()
-        .id(id.into())
+    entry(id, icon, label)
         .relative()
-        .items_center()
-        .gap_1()
         .py_2()
         .mx_1()
         .rounded_lg()
-        .cursor_pointer()
         .text_color(color)
-        .hover(|this| this.bg(theme::hover()))
-        .child(icon)
-        .child(div().text_caption().max_w(px(76.)).truncate().child(label))
-        .when(unread > 0, |this| {
-            this.child(
-                div()
-                    .absolute()
-                    .top(px(2.))
-                    .right(px(12.))
-                    .min_w(px(18.))
-                    .h(px(18.))
-                    .px_1()
-                    .rounded_full()
-                    .bg(theme::accent())
-                    .text_color(theme::on_accent())
-                    .text_caption()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(unread.to_string()),
-            )
-        })
+        .map(theme::selectable(false))
+        .when(unread > 0, |this| this.child(ui::badge(unread.to_string()).absolute().top(px(2.)).right(px(12.))))
         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
             if event.standard_click() {
                 match &folder {

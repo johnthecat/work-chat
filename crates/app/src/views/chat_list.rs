@@ -14,13 +14,10 @@ use gpui::{
     prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::{
-    Icon, IconName, WindowExt as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
+    Icon, WindowExt as _, h_flex,
     input::{Input, InputEvent, InputState},
     menu::PopupMenuItem,
     notification::Notification,
-    spinner::Spinner,
     v_flex,
 };
 use gpui_kit_assets::IconName as Lucide;
@@ -39,6 +36,7 @@ use super::{
     float::{self, ContextMenuExt as _},
     rail,
     room_menu::{self, RoomAction},
+    ui::{self, ListItem},
 };
 use crate::theme::TextScale as _;
 use crate::{format, runtime, theme};
@@ -522,16 +520,7 @@ impl ChatList {
 
     fn search_view(&self, rooms: &[Arc<RoomEntry>], cx: &mut Context<Self>) -> impl IntoElement {
         let results = &self.results;
-        let section = |title: String| {
-            div()
-                .px_3()
-                .pt_3()
-                .pb_1()
-                .text_caption()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::text_muted())
-                .child(title)
-        };
+        let section = |title: String| ui::section_title(title).text_caption().px_3().pt_3().pb_1();
         // Public rooms the user is already in show up under Chats.
         let public_rooms: Vec<SpaceChild> =
             results.public_rooms.iter().filter(|room| self.known_room(&room.id).is_none()).cloned().collect();
@@ -565,41 +554,18 @@ impl ChatList {
                 this.child(section(t!("common-people"))).children(results.people.iter().enumerate().map(
                     |(ix, person)| {
                         let user_id = person.user_id.clone();
-                        h_flex()
-                            .id(("search-person", ix))
-                            .gap_3()
-                            .px_2()
-                            .py_1p5()
-                            .rounded_lg()
-                            .cursor_pointer()
-                            .hover(|this| this.bg(theme::hover()))
-                            .child(avatar(
+                        search_row(("search-person", ix))
+                            .leading(avatar(
                                 person.user_id.as_str(),
                                 person.display_name(),
                                 person.avatar.as_ref(),
                                 px(40.),
                                 cx,
                             ))
-                            .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .child(super::name::label(person.display_name(), theme::text_muted())),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_small()
-                                            .truncate()
-                                            .text_color(theme::text_muted())
-                                            .child(person.user_id.to_string()),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
-                                if event.standard_click() {
-                                    cx.emit(ChatListEvent::OpenPerson(user_id.clone()));
-                                }
+                            .title(super::name::label(person.display_name(), theme::text_muted()))
+                            .detail(person.user_id.to_string())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(ChatListEvent::OpenPerson(user_id.clone()));
                             }))
                     },
                 ))
@@ -621,60 +587,36 @@ impl ChatList {
                     |(ix, hit)| {
                         let room = self.known_room(&hit.room_id);
                         let open = hit.clone();
-                        h_flex()
-                            .id(("search-message", ix))
-                            .gap_3()
-                            .px_2()
-                            .py_1p5()
-                            .rounded_lg()
-                            .cursor_pointer()
-                            .hover(|this| this.bg(theme::hover()))
-                            .child(avatar(
+                        search_row(("search-message", ix))
+                            .leading(avatar(
                                 hit.room_id.as_str(),
                                 &hit.room_name,
                                 room.and_then(|room| room.avatar.as_ref()),
                                 px(40.),
                                 cx,
                             ))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
+                            .title(
+                                h_flex()
+                                    .gap_2()
                                     .child(
-                                        h_flex()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .truncate()
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .child(hit.room_name.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_none()
-                                                    .text_caption()
-                                                    .text_color(theme::text_muted())
-                                                    .child(format::list_time(hit.timestamp)),
-                                            ),
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(hit.room_name.clone()),
                                     )
-                                    .child(div().text_small().truncate().text_color(theme::text_muted()).child(
-                                        super::name::sender_line(&hit.sender_name, &snippet(&hit.text, &results.query)),
-                                    )),
+                                    .child(ui::caption(format::list_time(hit.timestamp)).flex_none()),
                             )
-                            .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
-                                if event.standard_click() {
-                                    cx.emit(ChatListEvent::OpenMessage(open.clone()));
-                                }
+                            .detail(super::name::sender_line(&hit.sender_name, &snippet(&hit.text, &results.query)))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(ChatListEvent::OpenMessage(open.clone()));
                             }))
                     },
                 ))
             })
-            .when(results.loading, |this| this.child(h_flex().justify_center().py_3().child(Spinner::new())))
-            .when(nothing, |this| {
-                this.child(div().p_6().text_small().text_color(theme::text_muted()).child(t!("list-nothing-found")))
-            })
+            .when(results.loading, |this| this.child(ui::spinner_row()))
+            .when(nothing, |this| this.child(ui::empty(t!("list-nothing-found")).p_6()))
     }
 
     /// The rooms of the current folder that match the search: pinned first,
@@ -911,8 +853,7 @@ impl ChatList {
     fn new_chat_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use super::people_picker::PickerMode;
         let list = cx.entity().downgrade();
-        let button =
-            Button::new("new-chat").ghost().icon(Icon::new(Lucide::Pencil)).on_hover(float::tip(t!("list-new-chat")));
+        let button = ui::icon_button("new-chat", Lucide::Pencil, t!("list-new-chat"));
         float::dropdown("new-chat-menu", button, false, move |menu, _, _| {
             let start = |label: String, icon: Lucide, mode: PickerMode| {
                 let list = list.clone();
@@ -1086,14 +1027,12 @@ impl Render for ChatList {
                                 .into_any_element();
                         }
                         Row::Status(text) => {
-                            return h_flex()
+                            return ui::muted(text.clone())
                                 .id(("list-status", ix))
                                 .h(px(ROW_HEIGHT))
                                 .px_4()
-                                .gap_2()
-                                .text_small()
-                                .text_color(theme::text_muted())
-                                .child(text.clone())
+                                .flex()
+                                .items_center()
                                 .into_any_element();
                         }
                     };
@@ -1127,9 +1066,7 @@ impl Render for ChatList {
         let content = v_flex()
             .flex_1()
             .min_h_0()
-            .when_some(empty, |this, text| {
-                this.child(div().p_6().text_small().text_color(theme::text_muted()).child(text))
-            })
+            .when_some(empty, |this, text| this.child(ui::empty(text).p_6()))
             .child(list)
             .into_any_element();
         self.frame(content, window, cx)
@@ -1217,15 +1154,7 @@ impl ChatList {
     /// beside it. Filling the window, as on a phone: the title in the middle,
     /// and a button that opens the search box.
     fn header(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        let header = h_flex()
-            .relative()
-            .child(super::window::drag::area())
-            .h(px(super::layout::HEADER_HEIGHT))
-            .flex_none()
-            .px_2()
-            .gap_1()
-            .border_b_1()
-            .border_color(theme::divider());
+        let header = ui::header_bar().px_2().gap_1();
         let searching = self.search_open || !self.search.read(cx).value().is_empty();
         if self.mode != ListMode::Fill || searching {
             return header
@@ -1243,24 +1172,10 @@ impl ChatList {
                 .child(self.new_chat_button(cx));
         }
         header
-            .relative()
             .justify_end()
+            .child(ui::cover().text_title().font_weight(FontWeight::SEMIBOLD).child(t!("common-chats")))
             .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_title()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(t!("common-chats")),
-            )
-            .child(
-                Button::new("open-search")
-                    .ghost()
-                    .icon(Icon::new(IconName::Search))
-                    .on_hover(super::float::tip(t!("list-search")))
+                ui::icon_button("open-search", Lucide::Search, t!("list-search"))
                     .on_click(cx.listener(|this, _, window, cx| this.focus_search(window, cx))),
             )
             .child(self.new_chat_button(cx))
@@ -1327,27 +1242,22 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
         } else {
             (theme::accent(), theme::on_accent())
         };
-        div()
-            .flex_none()
-            .min_w(px(22.))
-            .h(px(22.))
-            .px_1p5()
-            .rounded_full()
-            .bg(bg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_caption()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(fg)
-            .child(if room.mentions > 0 {
-                "@".to_owned()
-            } else if room.unread > 0 {
-                room.unread.to_string()
-            } else {
-                // Marked unread by hand: a badge without a count.
-                String::new()
-            })
+        // Larger than the rail's, and in grey for a muted chat.
+        ui::badge(if room.mentions > 0 {
+            "@".to_owned()
+        } else if room.unread > 0 {
+            room.unread.to_string()
+        } else {
+            // Marked unread by hand: a badge without a count.
+            String::new()
+        })
+        .flex_none()
+        .min_w(px(22.))
+        .h(px(22.))
+        .px_1p5()
+        .bg(bg)
+        .text_color(fg)
+        .font_weight(FontWeight::SEMIBOLD)
     });
     let pin =
         (room.is_pinned && badge.is_none()).then(|| Icon::new(Lucide::Pin).flex_none().size(px(16.)).text_color(muted));
@@ -1389,7 +1299,7 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
                     )
                     .children(mute)
                     .children(delivery)
-                    .children(time.map(|t| div().flex_none().text_caption().text_color(muted).child(t))),
+                    .children(time.map(|time| ui::caption(time).flex_none())),
             )
             // The badge, or the pin, sits at the bottom right.
             .child(h_flex().flex_1().min_h_0().items_end().gap_2().child(preview).children(badge).children(pin)),
@@ -1400,22 +1310,10 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
 fn others_row(count: usize, collapsed: bool) -> gpui::Div {
     list_row(
         false,
-        div()
-            .size(px(ROW_AVATAR))
-            .rounded_full()
-            .bg(theme::pill_bg())
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(theme::text_muted())
-            .child(Icon::new(Lucide::LayoutGrid).size(px(22.))),
+        ui::icon_disc(Lucide::LayoutGrid, ROW_AVATAR).bg(theme::pill_bg()).text_color(theme::text_muted()),
         h_flex()
             .gap_2()
-            .child(
-                title_lines(t!("list-other-rooms"), t!("list-other-rooms-count", count = count), theme::text_muted())
-                    .flex_1()
-                    .min_w_0(),
-            )
+            .child(title_lines(t!("list-other-rooms"), t!("list-other-rooms-count", count = count)).flex_1().min_w_0())
             .child(
                 Icon::new(if collapsed { Lucide::ChevronDown } else { Lucide::ChevronUp })
                     .size(px(18.))
@@ -1426,7 +1324,6 @@ fn others_row(count: usize, collapsed: bool) -> gpui::Div {
 
 /// A room of the space the user is not in yet.
 fn unjoined_row(child: &SpaceChild, selected: bool, cx: &mut gpui::App) -> gpui::Div {
-    let muted = theme::text_muted();
     let about = match &child.topic {
         Some(topic) => crate::format::one_line(topic),
         None => crate::format::members(child.members),
@@ -1440,7 +1337,7 @@ fn unjoined_row(child: &SpaceChild, selected: bool, cx: &mut gpui::App) -> gpui:
             px(ROW_AVATAR),
             cx,
         ),
-        title_lines(format::room_name(child.name.as_deref()), about, muted),
+        title_lines(format::room_name(child.name.as_deref()), about),
     )
 }
 
@@ -1462,11 +1359,17 @@ fn draft_in(message: &str, draft: &str) -> (String, Vec<std::ops::Range<usize>>)
     (line, labels.into_iter().filter(|label| !label.is_empty()).collect())
 }
 
-/// A row's name over one line about it, in `muted`.
-fn title_lines(title: String, about: String, muted: gpui::Hsla) -> gpui::Div {
+/// A row's name over one muted line about it.
+fn title_lines(title: String, about: String) -> gpui::Div {
     v_flex()
         .child(div().truncate().line_height(px(NAME_LINE)).font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(div().truncate().text_small().line_height(px(PREVIEW_LINE)).text_color(muted).child(about))
+        .child(ui::muted(about).truncate().line_height(px(PREVIEW_LINE)))
+}
+
+/// A person or message found by a search: inset less than the chat list's
+/// rows, and rounded, as it isn't one of them.
+fn search_row(id: impl Into<ElementId>) -> ListItem {
+    ListItem::new(id).px_2().py_1p5().rounded_lg()
 }
 
 /// A row of the list: the avatar, then `text`, with a hairline under the

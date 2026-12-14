@@ -43,6 +43,7 @@ use super::{
     room_preview::{PreviewEvent, PreviewSource, RoomPreview},
     settings::{self, Section, SettingsAction, SettingsEvent, SettingsView},
     space_home::{SpaceHome, SpaceHomeEvent},
+    ui::{self, ListItem},
     verification::{VerificationDialog, VerificationEvent},
     viewer::{self, GalleryItem, MediaViewer, ViewerEvent},
     window,
@@ -1334,37 +1335,21 @@ impl MainView {
                     .gap_3()
                     .map(theme::card)
                     .child(
-                        h_flex()
-                            .gap_3()
-                            .child(
-                                gpui_component::Icon::new(if call.video {
-                                    gpui_kit_assets::IconName::Video
-                                } else {
-                                    gpui_kit_assets::IconName::Phone
-                                })
-                                .size(px(24.))
-                                .text_color(theme::link()),
+                        ListItem::new("incoming-call-row")
+                            .leading(
+                                gpui_component::Icon::new(if call.video { Lucide::Video } else { Lucide::Phone })
+                                    .size(px(24.))
+                                    .text_color(theme::link()),
                             )
-                            .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .truncate()
-                                            .child(t!("main-calling", name = call.caller_name.as_str())),
-                                    )
-                                    .child(div().text_small().text_color(theme::text_muted()).child(if call.video {
-                                        t!("common-video-call")
-                                    } else {
-                                        t!("common-voice-call")
-                                    })),
-                            ),
+                            .title(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(t!("main-calling", name = call.caller_name.as_str())),
+                            )
+                            .detail(if call.video { t!("common-video-call") } else { t!("common-voice-call") }),
                     )
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .justify_end()
+                        ui::buttons()
                             .child(
                                 Button::new("decline-call")
                                     .danger()
@@ -1471,39 +1456,26 @@ impl MainView {
         let unverified = self.device_verified == Some(false);
         let no_backup = self.recovery == RecoveryStatus::NotSetUp && !unverified;
         (needs_key || unverified || no_backup).then(|| {
-            h_flex()
-                .flex_none()
-                .gap_3()
-                .px_4()
-                .py_2()
-                .map(theme::top_bar)
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .child(div().text_body().child(if unverified {
-                            t!("main-verify-title")
-                        } else if no_backup {
-                            t!("common-back-up-keys")
-                        } else {
-                            t!("main-unlock-title")
-                        }))
-                        .child(
-                            div()
-                                .text_caption()
-                                .text_color(
-                                    self.recovery_error.as_ref().map_or(theme::text_muted(), |_| theme::danger()),
-                                )
-                                .child(self.recovery_error.clone().unwrap_or_else(|| {
-                                    match (unverified, needs_key) {
-                                        (true, true) => t!("main-verify-or-unlock-description"),
-                                        (true, false) => t!("main-verify-description"),
-                                        _ if no_backup => t!("main-backup-description"),
-                                        _ => t!("main-unlock-description"),
-                                    }
-                                    .into()
-                                })),
-                        ),
-                )
+            let description = match (unverified, needs_key) {
+                (true, true) => t!("main-verify-or-unlock-description"),
+                (true, false) => t!("main-verify-description"),
+                _ if no_backup => t!("main-backup-description"),
+                _ => t!("main-unlock-description"),
+            };
+            ui::banner("recovery-banner")
+                .wrap()
+                .title(div().text_body().child(if unverified {
+                    t!("main-verify-title")
+                } else if no_backup {
+                    t!("common-back-up-keys")
+                } else {
+                    t!("main-unlock-title")
+                }))
+                // A failed unlock says why in place of the description.
+                .detail(match self.recovery_error.clone() {
+                    Some(error) => ui::error(error).text_caption(),
+                    None => ui::caption(description),
+                })
                 .when(unverified, |this| {
                     this.child(
                         Button::new("verify-device")
@@ -1620,16 +1592,7 @@ impl Render for MainView {
         // Cached: redrawn only when it changes, not whenever the list does.
         let chat = match pane {
             Some(view) => view.cached(StyleRefinement::default().size_full()).into_any_element(),
-            None => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(div().px_3().py_1().rounded_full().bg(theme::pill_bg()).text_body().child(if self.signing_out {
-                    t!("main-signing-out")
-                } else {
-                    t!("main-no-chat")
-                }))
+            None => ui::centered(ui::pill(if self.signing_out { t!("main-signing-out") } else { t!("main-no-chat") }))
                 .into_any_element(),
         };
 

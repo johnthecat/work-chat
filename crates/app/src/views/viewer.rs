@@ -21,7 +21,7 @@ use gpui_component::{Icon, h_flex, spinner::Spinner, v_flex};
 use gpui_kit_assets::IconName as Lucide;
 use work_chat_core::{Session, media::MediaSize, timeline::MediaItem};
 
-use crate::theme::TextScale as _;
+use super::{layout::HEADER_HEIGHT, ui};
 #[cfg(target_os = "macos")]
 use crate::video::VideoPlayer;
 use crate::{
@@ -442,11 +442,10 @@ impl MediaViewer {
             MediaCache::global(cx).update(cx, |cache, cx| cache.image(&current.item.media, MediaSize::Original, cx));
         let image = match state {
             MediaState::Ready(image) => image,
-            MediaState::Loading => return centered(Spinner::new().into_any_element()),
+            MediaState::Loading => return ui::centered(Spinner::new()).into_any_element(),
             MediaState::Failed => {
-                return centered(
-                    div().text_color(night().text_muted).child(t!("viewer-image-failed")).into_any_element(),
-                );
+                return ui::centered(div().text_color(night().text_muted).child(t!("viewer-image-failed")))
+                    .into_any_element();
             }
         };
         if self.natural.is_none() {
@@ -480,7 +479,7 @@ impl MediaViewer {
                     Some(frame) => self
                         .place(gpui::surface(frame).object_fit(ObjectFit::Fill))
                         .unwrap_or_else(|| div().into_any_element()),
-                    None => centered(Spinner::new().into_any_element()),
+                    None => ui::centered(Spinner::new()).into_any_element(),
                 }
             }
             Video::Failed(message) => {
@@ -517,7 +516,7 @@ impl MediaViewer {
                             img(image).max_w_full().max_h_full().object_fit(ObjectFit::Contain).opacity(0.6)
                         }),
                     )
-                    .child(div().absolute().inset_0().flex().items_center().justify_center().child(Spinner::new()))
+                    .child(ui::cover().child(Spinner::new()))
                     .into_any_element()
             }
         }
@@ -538,16 +537,6 @@ impl MediaViewer {
             None => clock(position),
         };
         let bounds = self.seek_bar.clone();
-        let icon_button = |id: &'static str, icon: Lucide| {
-            div()
-                .id(id)
-                .flex_none()
-                .p_1()
-                .rounded_md()
-                .cursor_pointer()
-                .hover(|this| this.bg(night().hover))
-                .child(Icon::new(icon).size(px(20.)))
-        };
         Some(
             h_flex()
                 .flex_none()
@@ -557,7 +546,7 @@ impl MediaViewer {
                 .pb_4()
                 .bg(theme::black().opacity(BAND_OPACITY))
                 .child(
-                    icon_button("viewer-play", if player.is_playing() { Lucide::Pause } else { Lucide::Play })
+                    night_button("viewer-play", if player.is_playing() { Lucide::Pause } else { Lucide::Play })
                         .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                             if event.standard_click() {
                                 this.toggle_play(cx);
@@ -573,14 +562,7 @@ impl MediaViewer {
                         .flex()
                         .items_center()
                         .cursor_pointer()
-                        .child(
-                            div()
-                                .w_full()
-                                .h(px(4.))
-                                .rounded_full()
-                                .bg(theme::white().opacity(0.25))
-                                .child(div().h_full().rounded_full().bg(theme::accent()).w(gpui::relative(fraction))),
-                        )
+                        .child(ui::progress(fraction, theme::accent()).w_full().bg(theme::white().opacity(0.25)))
                         .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().inset_0())
                         .on_mouse_down(
                             MouseButton::Left,
@@ -600,9 +582,9 @@ impl MediaViewer {
                             }
                         })),
                 )
-                .child(div().flex_none().text_small().text_color(night().text_muted).child(time))
+                .child(muted(time).flex_none())
                 .child(
-                    icon_button("viewer-mute", if player.is_muted() { Lucide::VolumeX } else { Lucide::Volume2 })
+                    night_button("viewer-mute", if player.is_muted() { Lucide::VolumeX } else { Lucide::Volume2 })
                         .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                             if event.standard_click() {
                                 this.toggle_mute(cx);
@@ -635,33 +617,28 @@ fn open_elsewhere(
     decrypted: Option<PathBuf>,
     cx: &mut Context<MediaViewer>,
 ) -> AnyElement {
-    centered(
-        v_flex()
-            .items_center()
-            .gap_3()
-            .child(div().text_color(night().text_muted).child(message))
-            .child(
-                h_flex()
-                    .id("viewer-open-external")
-                    .gap_2()
-                    .px_4()
-                    .py_2()
-                    .rounded_lg()
-                    .cursor_pointer()
-                    .bg(night().hover)
-                    .child(Icon::new(Lucide::ExternalLink).size(px(16.)))
-                    .child(label)
-                    // The stage beneath takes a press as a click beside the media.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        if event.standard_click() {
-                            cx.emit(ViewerEvent::OpenExternally(item.clone(), decrypted.clone()));
-                        }
-                    })),
-            )
-            .into_any_element(),
-    )
+    ui::centered(div().text_color(night().text_muted).child(message))
+        .child(
+            h_flex()
+                .id("viewer-open-external")
+                .gap_2()
+                .px_4()
+                .py_2()
+                .rounded_lg()
+                .cursor_pointer()
+                .bg(night().hover)
+                .child(Icon::new(Lucide::ExternalLink).size(px(16.)))
+                .child(label)
+                // The stage beneath takes a press as a click beside the media.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    if event.standard_click() {
+                        cx.emit(ViewerEvent::OpenExternally(item.clone(), decrypted.clone()));
+                    }
+                })),
+        )
+        .into_any_element()
 }
 
 /// The viewer's window, which lost the focus: closed if another window of
@@ -711,22 +688,39 @@ fn night() -> &'static theme::Palette {
     theme::palette_of(theme::Look::Night)
 }
 
-fn centered(child: AnyElement) -> AnyElement {
-    div().size_full().flex().items_center().justify_center().child(child).into_any_element()
+/// A line that qualifies the main text, in the night palette's muted
+/// colour: the shared one would follow the app's look.
+fn muted(content: impl IntoElement) -> gpui::Div {
+    ui::muted(content).text_color(night().text_muted)
+}
+
+/// A button that is only an icon, on the viewer's dark bands: in the header
+/// and under a playing video. Not the app's ghost button, whose hover
+/// follows the app's look.
+fn night_button(id: &'static str, icon: Lucide) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .p_1()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(|this| this.bg(night().hover))
+        .child(Icon::new(icon).size(px(22.)))
 }
 
 /// A round arrow at a side of the viewer.
 fn nav_arrow(id: &'static str, icon: Lucide) -> gpui::Stateful<gpui::Div> {
-    div().id(id).absolute().top_0().bottom_0().w(px(96.)).flex().items_center().justify_center().cursor_pointer().child(
-        div()
-            .size(px(48.))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme::black().opacity(0.45))
-            .child(Icon::new(icon).size(px(28.))),
-    )
+    div()
+        .id(id)
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(px(96.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .child(ui::icon_disc(icon, 48.).bg(theme::black().opacity(0.45)))
 }
 
 impl Render for MediaViewer {
@@ -741,15 +735,6 @@ impl Render for MediaViewer {
         let when = format::day_time(current.timestamp);
         let (index, total) = (self.index + 1, self.gallery.len());
         let counter = (total > 1).then(|| t!("viewer-counter", index = index, total = total));
-        let header_button = |id: &'static str, icon: Lucide| {
-            div()
-                .id(id)
-                .p_1()
-                .rounded_md()
-                .cursor_pointer()
-                .hover(|this| this.bg(night().hover))
-                .child(Icon::new(icon).size(px(22.)))
-        };
         let zoomed = self.zoom > 1.;
         let stage_bounds = self.stage.clone();
         let entity = cx.entity_id();
@@ -765,7 +750,7 @@ impl Render for MediaViewer {
             .child(
                 h_flex()
                     .flex_none()
-                    .h(px(56.))
+                    .h(px(HEADER_HEIGHT))
                     .bg(theme::black().opacity(BAND_OPACITY))
                     .px_4()
                     .gap_3()
@@ -779,19 +764,12 @@ impl Render for MediaViewer {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .child(super::name::short(&current.sender_name)),
                             )
-                            .child(div().text_small().text_color(night().text_muted).child(when)),
+                            .child(muted(when)),
                     )
-                    .children(counter.map(|counter| div().text_small().text_color(night().text_muted).child(counter)))
-                    .when(zoomed, |this| {
-                        this.child(
-                            div()
-                                .text_small()
-                                .text_color(night().text_muted)
-                                .child(format!("{:.0}%", self.zoom * 100.)),
-                        )
-                    })
+                    .children(counter.map(muted))
+                    .when(zoomed, |this| this.child(muted(format!("{:.0}%", self.zoom * 100.))))
                     .child(
-                        header_button("viewer-zoom-toggle", if zoomed { Lucide::ZoomOut } else { Lucide::ZoomIn })
+                        night_button("viewer-zoom-toggle", if zoomed { Lucide::ZoomOut } else { Lucide::ZoomIn })
                             .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                                 if event.standard_click() {
                                     if this.zoom > 1. {
@@ -802,7 +780,7 @@ impl Render for MediaViewer {
                                 }
                             })),
                     )
-                    .child(header_button("viewer-close", Lucide::X).on_click(cx.listener(
+                    .child(night_button("viewer-close", Lucide::X).on_click(cx.listener(
                         |_, event: &ClickEvent, _, cx| {
                             if event.standard_click() {
                                 cx.emit(ViewerEvent::Close);
