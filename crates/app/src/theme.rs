@@ -599,6 +599,10 @@ pub fn apply(choice: ThemeChoice, cx: &mut gpui::App) {
     // The library's own light or dark defaults for whatever is not set here.
     Theme::change(if p.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     Theme::update(cx, |theme| {
+        // A menu rounds its box by this and its rows by at most 8px, 4px in:
+        // 12px keeps the two corners concentric. Buttons and inputs round
+        // by it too.
+        theme.radius = gpui::px(12.);
         theme.primary = accent;
         theme.primary_hover = accent_hover;
         theme.primary_active = accent_active;
