@@ -12162,9 +12162,11 @@ dependencies = [
 name = "work-chat-core"
 version = "0.5.3"
 dependencies = [
+ "aes 0.9.4",
  "anyhow",
  "apple-native-keyring-store",
  "base64 0.22.1",
+ "ctr",
  "dirs 6.0.0",
  "eyeball-im",
  "flate2",

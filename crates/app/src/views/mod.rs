@@ -266,6 +266,7 @@ impl AppView {
         crate::media::MediaCache::global(cx).update(cx, |cache, cx| cache.set_session(None, cx));
         crate::playback::Playback::global(cx).update(cx, |playback, cx| playback.stop(cx));
         crate::link_previews::LinkPreviews::global(cx).update(cx, |previews, cx| previews.clear(cx));
+        crate::downloads::Downloads::global(cx).update(cx, |downloads, cx| downloads.clear(cx));
         let login = cx.new(|cx| LoginView::new(notice, window, cx));
         cx.subscribe_in(&login, window, |this, _, LoggedIn(session), window, cx| {
             this.show_main(session.clone(), window, cx);

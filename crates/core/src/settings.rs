@@ -93,6 +93,9 @@ pub struct Settings {
     /// Where the main window was, as it was last moved or resized; `None`
     /// to open it centered at its default size.
     pub window: Option<WindowPlacement>,
+    /// Where received files are downloaded; `None` for the system's
+    /// downloads folder (see [`Settings::downloads_folder`]).
+    pub download_dir: Option<std::path::PathBuf>,
 }
 
 /// The main window's place on screen, in the system's logical pixels.
@@ -122,6 +125,7 @@ impl Default for Settings {
             check_for_updates: true,
             chat_list_width: None,
             window: None,
+            download_dir: None,
         }
     }
 }
@@ -140,6 +144,12 @@ fn known_kinds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeSet<Ch
 }
 
 impl Settings {
+    /// Where received files go: the folder picked in settings, or the
+    /// system's downloads folder (`~/Downloads`; on Linux the XDG one).
+    pub fn downloads_folder(&self) -> std::path::PathBuf {
+        self.download_dir.clone().unwrap_or_else(default_downloads_folder)
+    }
+
     /// The saved settings, or the defaults.
     pub fn load() -> Self {
         let read = || -> Result<Self> {
@@ -161,6 +171,12 @@ impl Settings {
         create_private_dir(&dir).context("creating the data folder")?;
         write_private(&dir.join("settings.json"), &serde_json::to_vec_pretty(self)?).context("saving settings")
     }
+}
+
+/// The system's downloads folder, or one named so in the home folder where
+/// the system names none.
+pub fn default_downloads_folder() -> std::path::PathBuf {
+    dirs::download_dir().unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join("Downloads"))
 }
 
 #[cfg(test)]

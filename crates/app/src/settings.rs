@@ -42,7 +42,14 @@ fn log_changes(before: Option<serde_json::Value>, after: Option<serde_json::Valu
         return;
     };
     for (key, value) in after.iter().filter(|(key, _)| !matches!(key.as_str(), "window" | "chat_list_width")) {
-        if before.get(key) != Some(value) {
+        if before.get(key) == Some(value) {
+            continue;
+        }
+        // A folder's path can name people or projects.
+        if key == "download_dir" {
+            let to = if value.is_null() { "the default" } else { "another folder" };
+            tracing::info!(target: work_chat_core::activity::TARGET, "setting {key}: {to}");
+        } else {
             tracing::info!(target: work_chat_core::activity::TARGET, "setting {key}: {value}");
         }
     }

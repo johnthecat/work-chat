@@ -20,8 +20,10 @@
 
 **Your conversations stay yours.** Messages are end-to-end encrypted. Sign-in
 secrets live in the system keychain, everything else on disk is in an
-encrypted store, and decrypted media stays in memory; a file you open in
-another app is deleted when you quit or sign out. If your server signs a
+encrypted store, and decrypted media stays in memory; a video handed to the
+system's player is deleted when you quit or sign out. The app never opens
+or unpacks a file: one you click goes to your downloads folder, and what to
+do with it there is up to you. If your server signs a
 device out, the app wipes that device's data.
 
 **Quiet by default.** Nothing is sent or changed on your account unless you
@@ -219,11 +221,21 @@ The app updates itself where it can replace its own files:
 Anywhere else, such as running from the DMG or a folder you can't write
 to, the app tells you about the new version and links to its download page.
 
+### Files
+
+Pictures and videos open in the app; right-click one to copy it or to save
+it where you choose. Any other file is downloaded into your downloads folder
+when you click it (**Settings → Storage** changes the folder). Once it is
+there, the message shows **Show in folder**, which opens your file manager
+at it. A file already in the folder under its name counts only if it is the
+same file: for an encrypted one, its content is checked against what the
+sender uploaded. Copying on Linux needs `wl-clipboard` or `xclip`.
+
 ### Reporting a bug
 
 Attach the app's log to the [issue](https://github.com/johnthecat/work-chat/issues):
-**Settings → Advanced → Copy Log File to Clipboard** copies it (the file on
-macOS, its text elsewhere), and **Open Log** shows it. It records what you
+**Settings → Advanced → Copy Log File to Clipboard** copies it (as a file;
+on Linux that needs `wl-clipboard` or `xclip`, else its text), and **Open Log** shows it. It records what you
 did in the app (sent a message, changed a setting, joined a call) and every
 warning and error, but no messages, names, addresses or files. People,
 chats and servers appear as short codes that change each time the app

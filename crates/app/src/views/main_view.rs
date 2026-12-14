@@ -749,7 +749,6 @@ impl MainView {
                 };
                 self.open_viewer(gallery, index, window, cx);
             }
-            ChatEvent::OpenFile(item) => self.open_externally(item.clone(), None, window, cx),
             ChatEvent::VerifyUser(user_id) => self.verify_user(user_id.clone(), cx),
             ChatEvent::Report(event_id) => {
                 let room_id = chat.read(cx).room.id.clone();

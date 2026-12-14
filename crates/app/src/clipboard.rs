@@ -1,9 +1,17 @@
-//! Images on the clipboard, for pasting as attachments.
+//! Pictures and files on the clipboard: reading an image to paste as an
+//! attachment, and putting pictures and files there to paste elsewhere.
 //!
 //! gpui's macOS clipboard reader returns the text form whenever the
 //! clipboard has one, and an image only when there is no text at all. An
 //! image copied together with its address (Safari's Copy Image) or a path
 //! would paste as that text, so on macOS the paste handler asks here first.
+//!
+//! gpui writes pictures on macOS and Windows but only text on Linux, and
+//! files nowhere; the writing side fills those gaps each system's way.
+
+use std::path::Path;
+
+use anyhow::{Context as _, Result};
 
 #[cfg(any(target_os = "macos", test))]
 use gpui::{Image, ImageFormat};
@@ -55,6 +63,158 @@ fn as_sendable(format: ImageFormat, bytes: Vec<u8>) -> Option<Image> {
     let mut png = Vec::new();
     decoded.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
     Some(Image::from_bytes(ImageFormat::Png, png))
+}
+
+/// Put a picture on the clipboard, as pasted into a document or another
+/// chat. `false` when its format can't go there as a picture (HEIC, say):
+/// copy it as a file instead.
+pub fn copy_image(bytes: Vec<u8>, mimetype: &str, cx: &mut gpui::App) -> Result<bool> {
+    let Some(format) = gpui::ImageFormat::from_mime_type(mimetype) else { return Ok(false) };
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (cx, format);
+        linux::copy(mimetype, bytes)?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    cx.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(format, bytes)));
+    Ok(true)
+}
+
+/// Put a file on the clipboard, as the file manager copies one: pasted into
+/// a folder it is copied there, and apps that take files attach it.
+pub fn copy_file(path: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    return mac::copy_file(path);
+    #[cfg(windows)]
+    return win::copy_file(path);
+    #[cfg(target_os = "linux")]
+    {
+        let url = url::Url::from_file_path(path).map_err(|()| anyhow::anyhow!("not a full path"))?;
+        // Files as GNOME's and KDE's file managers copy them.
+        linux::copy("text/uri-list", format!("{url}\r\n").into_bytes())
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::path::Path;
+
+    use anyhow::{Result, ensure};
+
+    pub fn copy_file(path: &Path) -> Result<()> {
+        use objc2::runtime::ProtocolObject;
+        use objc2_app_kit::{NSPasteboard, NSPasteboardWriting};
+        use objc2_foundation::{NSArray, NSString, NSURL};
+
+        let path = path.to_str().ok_or_else(|| anyhow::anyhow!("the file's path isn't text"))?;
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+        let objects: objc2::rc::Retained<NSArray<ProtocolObject<dyn NSPasteboardWriting>>> =
+            NSArray::from_retained_slice(&[ProtocolObject::from_retained(url)]);
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        ensure!(pasteboard.writeObjects(&objects), "the clipboard refused the file");
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use std::{os::windows::ffi::OsStrExt as _, path::Path};
+
+    use anyhow::{Context as _, Result};
+    use windows::Win32::{
+        Foundation::{GlobalFree, HANDLE},
+        System::{
+            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+            Ole::CF_HDROP,
+        },
+        UI::Shell::DROPFILES,
+    };
+
+    /// As Explorer copies a file: a `CF_HDROP` list of one path.
+    pub fn copy_file(path: &Path) -> Result<()> {
+        // The path in UTF-16, ended by a NUL, and the list by another.
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+        let header = size_of::<DROPFILES>();
+        let size = header + wide.len() * size_of::<u16>();
+        // SAFETY: the memory is `size` bytes, written within those bounds
+        // while locked; once the clipboard takes it, the system owns it.
+        unsafe {
+            let memory = GlobalAlloc(GMEM_MOVEABLE, size).context("allocating for the clipboard")?;
+            let start = GlobalLock(memory).cast::<u8>();
+            if start.is_null() {
+                GlobalFree(Some(memory)).ok();
+                anyhow::bail!("could not lock the clipboard's memory");
+            }
+            let files = DROPFILES { pFiles: header as u32, fWide: true.into(), ..Default::default() };
+            start.cast::<DROPFILES>().write_unaligned(files);
+            std::ptr::copy_nonoverlapping(wide.as_ptr().cast::<u8>(), start.add(header), wide.len() * 2);
+            // Fails "with no error" once unlocked, which is the success.
+            GlobalUnlock(memory).ok();
+            if let Err(error) = OpenClipboard(None) {
+                GlobalFree(Some(memory)).ok();
+                return Err(error).context("opening the clipboard");
+            }
+            let set = EmptyClipboard().and_then(|()| SetClipboardData(u32::from(CF_HDROP.0), Some(HANDLE(memory.0))));
+            CloseClipboard().ok();
+            if let Err(error) = set {
+                GlobalFree(Some(memory)).ok();
+                return Err(error).context("writing to the clipboard");
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::io::Write as _;
+
+    use anyhow::{Context as _, Result};
+
+    /// Hand `bytes` of type `mime` to the desktop's clipboard tool:
+    /// `wl-copy` on Wayland, `xclip` on X11. Both stay running, serving the
+    /// clipboard, until something else is copied.
+    pub fn copy(mime: &str, bytes: Vec<u8>) -> Result<()> {
+        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+        let mut command = if wayland {
+            let mut command = std::process::Command::new("wl-copy");
+            command.args(["--type", mime]);
+            command
+        } else {
+            let mut command = std::process::Command::new("xclip");
+            command.args(["-selection", "clipboard", "-target", mime, "-in"]);
+            command
+        };
+        let tool = if wayland { "wl-copy (wl-clipboard)" } else { "xclip" };
+        let mut child = command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .with_context(|| format!("copying needs {tool}, which isn't installed"))?;
+        child.stdin.take().context("no pipe to the clipboard tool")?.write_all(&bytes)?;
+        // Both fork to keep serving the clipboard; the first process ends.
+        std::thread::spawn(move || child.wait());
+        Ok(())
+    }
+}
+
+/// Copy a picture or video already on disk (decrypted into the private
+/// folder): a picture as itself, when its format can go on the clipboard,
+/// anything else as a file. The format is read from the picture's bytes,
+/// not taken from what its sender called it.
+pub fn copy_media_file(path: &Path, video: bool, cx: &mut gpui::App) -> Result<()> {
+    if !video {
+        let bytes = std::fs::read(path).context("reading the picture")?;
+        if let Ok(format) = image::guess_format(&bytes)
+            && copy_image(bytes, format.to_mime_type(), cx)?
+        {
+            return Ok(());
+        }
+    }
+    copy_file(path)
 }
 
 #[cfg(test)]

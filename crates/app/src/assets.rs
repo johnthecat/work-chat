@@ -44,6 +44,7 @@ gpui_kit_assets::icon_assets!(
         Globe,
         Languages,
         Wrench,
+        HardDrive,
         KeyRound,
         ListTree,
         ListChecks,

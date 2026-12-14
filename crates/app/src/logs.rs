@@ -83,17 +83,14 @@ pub fn open() {
 }
 
 /// Put the log file on the clipboard, to paste into a bug report or a
-/// message. Elsewhere than on macOS, where gpui can't put files on the
-/// clipboard, its text. False if there is no log to copy.
+/// message; its text where the file can.t go there. False if there is no
+/// log to copy.
 pub fn copy(cx: &mut gpui::App) -> bool {
     tracing::info!(target: work_chat_core::activity::TARGET, "copy the log");
     let Some(path) = path().filter(|path| path.exists()) else { return false };
-    #[cfg(target_os = "macos")]
-    {
-        let _ = cx;
-        copy_file(&path)
-    }
-    #[cfg(not(target_os = "macos"))]
+    let Err(error) = crate::clipboard::copy_file(&path) else { return true };
+    // Without a clipboard tool on Linux: its text, then.
+    tracing::warn!("could not copy the log file: {error:#}");
     match std::fs::read(&path) {
         Ok(bytes) => {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::from_utf8_lossy_owned(bytes)));
@@ -104,21 +101,6 @@ pub fn copy(cx: &mut gpui::App) -> bool {
             false
         }
     }
-}
-
-#[cfg(target_os = "macos")]
-fn copy_file(path: &Path) -> bool {
-    use objc2::runtime::ProtocolObject;
-    use objc2_app_kit::{NSPasteboard, NSPasteboardWriting};
-    use objc2_foundation::{NSArray, NSString, NSURL};
-
-    let Some(path) = path.to_str() else { return false };
-    let url = NSURL::fileURLWithPath(&NSString::from_str(path));
-    let objects: objc2::rc::Retained<NSArray<ProtocolObject<dyn NSPasteboardWriting>>> =
-        NSArray::from_retained_slice(&[ProtocolObject::from_retained(url)]);
-    let pasteboard = NSPasteboard::generalPasteboard();
-    pasteboard.clearContents();
-    pasteboard.writeObjects(&objects)
 }
 
 /// The log's files: written one at a time, moved aside when full.

@@ -70,7 +70,6 @@ pub enum ChatEvent {
         item: MediaItem,
         is_video: bool,
     },
-    OpenFile(MediaItem),
     /// A Matrix link (person, room, message) was clicked.
     OpenLink(Permalink),
     /// Pick a chat to forward a message to.
@@ -120,6 +119,11 @@ pub enum MessageAction {
     Report,
     /// Close the user's own poll and show its results.
     EndPoll,
+    /// Put a picture or video on the clipboard.
+    CopyMedia,
+    /// Save a picture or video where the user picks, in the system's
+    /// save dialog.
+    SaveMedia,
 }
 
 /// The versions of an edited message, shown over the chat.
@@ -2155,6 +2159,14 @@ impl ChatView {
                 let Some(event_id) = event.event_id.clone() else { return };
                 self.show_edit_history(event_id, cx);
             }
+            MessageAction::CopyMedia | MessageAction::SaveMedia => {
+                let (EventBody::Image(item) | EventBody::Video(item)) = &event.body else { return };
+                let video = matches!(event.body, EventBody::Video(_));
+                match action {
+                    MessageAction::CopyMedia => self.copy_media(item.clone(), video, window, cx),
+                    _ => self.save_media(item.clone(), window, cx),
+                }
+            }
             MessageAction::Retry | MessageAction::Discard => {
                 let Some(timeline) = self.timeline_for(target.thread.as_ref()) else {
                     return;
@@ -2460,6 +2472,53 @@ impl ChatView {
     }
 
     /// Run `future` and show a notification if it fails.
+    /// Copy a picture or video, decrypted into the private folder first.
+    fn copy_media(&mut self, item: MediaItem, video: bool, window: &mut Window, cx: &mut Context<Self>) {
+        tracing::info!(target: work_chat_core::activity::TARGET, "copy a {}", if video { "video" } else { "picture" });
+        let session = self.session.clone();
+        let decrypted =
+            runtime::spawn(cx, async move { session.decrypt_to_private_file(&item.media, &item.filename).await });
+        cx.spawn_in(window, async move |_, cx| {
+            let path = decrypted.await.flatten();
+            cx.update(|window, cx| {
+                let copied = path.and_then(|path| crate::clipboard::copy_media_file(&path, video, cx));
+                let notification = match copied {
+                    Ok(()) => Notification::info(t!("message-media-copied")),
+                    Err(error) => {
+                        tracing::warn!("could not copy a picture or video: {error:#}");
+                        Notification::error(format!("{error:#}"))
+                    }
+                };
+                window.push_notification(notification, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Save a picture or video where the user picks in the system's save
+    /// dialog, which opens in the downloads folder.
+    fn save_media(&mut self, item: MediaItem, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = crate::settings::get(cx).downloads_folder();
+        let picked = cx.prompt_for_new_path(&folder, Some(&work_chat_core::media::download_name(&item.filename)));
+        let session = self.session.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            let Some(path) = picked.await.ok().and_then(Result::ok).flatten() else { return };
+            tracing::info!(target: work_chat_core::activity::TARGET, "save a picture or video");
+            let save = async move { session.save_media(&item.media, &path).await };
+            let Ok(saved) = cx.update(|_, cx| runtime::spawn(cx, save)) else { return };
+            let notification = match saved.await.flatten() {
+                Ok(()) => Notification::info(t!("message-media-saved")),
+                Err(error) => {
+                    tracing::warn!("could not save a picture or video: {error:#}");
+                    Notification::error(format!("{error:#}"))
+                }
+            };
+            cx.update(|window, cx| window.push_notification(notification, cx)).ok();
+        })
+        .detach();
+    }
+
     fn report_failure(
         &mut self,
         future: impl Future<Output = anyhow::Result<()>> + Send + 'static,

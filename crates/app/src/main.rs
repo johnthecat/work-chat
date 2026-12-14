@@ -11,6 +11,7 @@ mod audio;
 mod clipboard;
 #[cfg(feature = "demo")]
 mod demo;
+mod downloads;
 mod external;
 mod format;
 mod link_previews;
@@ -95,6 +96,7 @@ fn main() {
         media::MediaCache::init(cx);
         playback::Playback::init(cx);
         link_previews::LinkPreviews::init(cx);
+        downloads::Downloads::init(cx);
         notify::init(cx);
         mcp::init(cx);
         theme::apply(settings::get(cx).theme, cx);

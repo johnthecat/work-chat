@@ -10,7 +10,9 @@ use gpui::{
     StyledImage as _, TouchPhase, WeakEntity, Window, canvas, div, img, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::{
-    ActiveTheme as _, Icon, ThemeStyled as _, h_flex,
+    ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
     menu::{PopupMenu, PopupMenuItem},
     text::{TextView, TextViewStyle},
     v_flex,
@@ -850,6 +852,23 @@ fn message_menu(
     if event.text().is_some() {
         menu = menu.item(item(t!("message-copy-text"), Lucide::Copy, MessageAction::Copy));
     }
+    match &event.body {
+        EventBody::Image(_) => {
+            menu = menu.item(item(t!("message-copy-image"), Lucide::Copy, MessageAction::CopyMedia)).item(item(
+                t!("message-save-image"),
+                Lucide::Download,
+                MessageAction::SaveMedia,
+            ));
+        }
+        EventBody::Video(_) => {
+            menu = menu.item(item(t!("message-copy-video"), Lucide::Copy, MessageAction::CopyMedia)).item(item(
+                t!("message-save-video"),
+                Lucide::Download,
+                MessageAction::SaveMedia,
+            ));
+        }
+        _ => {}
+    }
     let forwardable = !matches!(
         event.body,
         EventBody::Redacted | EventBody::Undecryptable(_) | EventBody::Unsupported(_) | EventBody::Service(_)
@@ -1396,7 +1415,7 @@ fn body(
         EventBody::Image(item) => media_box(&event.key, item, false, flush, view, cx),
         EventBody::Video(item) => media_box(&event.key, item, true, flush, view, cx),
         EventBody::Sticker(item) => sticker(item, cx),
-        EventBody::Audio(item) | EventBody::File(item) => file(&event.key, item, view),
+        EventBody::Audio(item) | EventBody::File(item) => file(&event.key, item, cx),
         EventBody::Voice { item, waveform } => voice(&event.key, item, waveform, cx),
         EventBody::Redacted => stand_in(crate::summary::summary(&work_chat_core::timeline::Summary::Deleted)),
         EventBody::Undecryptable(reason) => stand_in(undecryptable_text(*reason)),
@@ -1521,10 +1540,6 @@ fn location(description: &str, geo_uri: &str) -> AnyElement {
 
 /// A call in the room: going (with Join) or over.
 fn call_card(event: &EventEntry, call: &work_chat_core::timeline::Call, view: WeakEntity<ChatView>) -> AnyElement {
-    use gpui_component::{
-        Sizable as _,
-        button::{Button, ButtonVariants as _},
-    };
     let title = match (call.legacy, call.video, call.active) {
         (true, _, _) => t!("common-call"),
         (false, true, true) => t!("common-video-call"),
@@ -2358,19 +2373,61 @@ fn resample_bars(waveform: &[f32], bars: usize) -> Vec<f32> {
     })
 }
 
-fn file(key: &str, item: &MediaItem, view: WeakEntity<ChatView>) -> AnyElement {
-    let target = item.clone();
+/// A file that isn't a picture or video: pressed, it downloads into the
+/// downloads folder; once there, "Show in Folder" opens the file manager
+/// at it. Never opened from here (downloads.rs).
+fn file(key: &str, item: &MediaItem, cx: &mut App) -> AnyElement {
+    use crate::downloads::{Downloads, FileState};
+    let downloads = Downloads::global(cx);
+    let state = downloads.update(cx, |downloads, cx| downloads.state(item, cx));
+    let size = item.size_bytes.map_or_default(format::bytes);
+    let (icon, detail) = match &state {
+        FileState::Downloading { received } => (
+            Lucide::Download,
+            match item.size_bytes.filter(|total| *total > 0) {
+                Some(total) => {
+                    t!("file-downloading-of", received = format::bytes(*received), total = format::bytes(total))
+                }
+                None => t!("file-downloading", received = format::bytes(*received)),
+            },
+        ),
+        FileState::Failed => (Lucide::RotateCw, t!("file-download-failed")),
+        FileState::Downloaded(_) => (Lucide::File, size),
+        FileState::Checking | FileState::NotDownloaded => (Lucide::Download, size),
+    };
+    let busy = matches!(state, FileState::Downloading { .. });
+    let press = |downloads: &gpui::Entity<Downloads>, item: &MediaItem| {
+        let (downloads, item) = (downloads.clone(), item.clone());
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            downloads.update(cx, |downloads, cx| downloads.press(&item, cx));
+        }
+    };
     let row = ListItem::new(SharedString::from(format!("file-{key}")))
         .py_1()
-        .cursor_pointer()
-        .leading(ui::icon_disc(Lucide::File, 44.).bg(theme::accent()).text_color(theme::on_accent()))
+        .when(!busy, |this| this.cursor_pointer())
+        .leading(ui::icon_disc(icon, 44.).bg(theme::accent()).text_color(theme::on_accent()))
         .title(div().font_weight(FontWeight::MEDIUM).child(item.filename.clone()))
-        .detail(item.size_bytes.map(format::bytes).unwrap_or_else(|| t!("common-open")));
+        .detail(detail)
+        .when(matches!(state, FileState::Downloaded(_)), |this| {
+            let show = press(&downloads, item);
+            this.child(
+                Button::new(SharedString::from(format!("file-show-{key}")))
+                    .small()
+                    .label(t!("file-show-in-folder"))
+                    .on_click(move |click, window, cx| {
+                        // Not the row's press as well.
+                        cx.stop_propagation();
+                        show(click, window, cx);
+                    }),
+            )
+        });
     // Pressed like the bubble it fills, without a row's highlight.
-    gpui::StatefulInteractiveElement::on_click(
-        row,
-        tap(&view, move |_, _, cx| cx.emit(ChatEvent::OpenFile(target.clone()))),
-    )
+    let tap = press(&downloads, item);
+    gpui::StatefulInteractiveElement::on_click(row, move |click, window, cx| {
+        if click.standard_click() {
+            tap(click, window, cx);
+        }
+    })
     .into_any_element()
 }
 

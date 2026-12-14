@@ -62,39 +62,41 @@ pub const KEY_CONTEXT: &str = "Settings";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Account,
+    General,
     Appearance,
     Language,
     Notifications,
     Privacy,
     Devices,
     Agents,
+    Storage,
     Updates,
     Advanced,
 }
 
 impl Section {
-    /// Below the account, in groups divided by a gap.
-    const GROUPS: [&[Section]; 2] = [
-        &[
-            Section::Appearance,
-            Section::Language,
-            Section::Notifications,
-            Section::Privacy,
-            Section::Devices,
-            Section::Agents,
-        ],
+    /// Below the account, in groups divided by a gap: how chats behave;
+    /// how the app looks and talks to you; who can read your chats; where
+    /// they go outside it; the app itself.
+    const GROUPS: [&[Section]; 5] = [
+        &[Section::General],
+        &[Section::Appearance, Section::Language, Section::Notifications],
+        &[Section::Privacy, Section::Devices],
+        &[Section::Storage, Section::Agents],
         &[Section::Updates, Section::Advanced],
     ];
 
     fn title(self) -> String {
         match self {
             Section::Account => t!("settings-account"),
+            Section::General => t!("settings-general"),
             Section::Appearance => t!("settings-appearance"),
             Section::Language => t!("settings-language"),
             Section::Notifications => t!("settings-notifications"),
             Section::Privacy => t!("settings-privacy"),
             Section::Devices => t!("settings-devices"),
             Section::Agents => t!("settings-agents"),
+            Section::Storage => t!("settings-storage"),
             Section::Updates => t!("settings-updates"),
             Section::Advanced => t!("settings-advanced"),
         }
@@ -103,12 +105,14 @@ impl Section {
     fn icon(self) -> Lucide {
         match self {
             Section::Account => Lucide::CircleUser,
+            Section::General => Lucide::Settings,
             Section::Appearance => Lucide::Palette,
             Section::Language => Lucide::Languages,
             Section::Notifications => Lucide::Bell,
             Section::Privacy => Lucide::Lock,
             Section::Devices => Lucide::Monitor,
             Section::Agents => Lucide::Bot,
+            Section::Storage => Lucide::HardDrive,
             Section::Updates => Lucide::RefreshCw,
             Section::Advanced => Lucide::Wrench,
         }
@@ -118,11 +122,13 @@ impl Section {
     fn tint(self) -> Hsla {
         hsla(match self {
             Section::Account | Section::Privacy => oklch(0.60, 0.17, 255.),
+            Section::General => oklch(0.58, 0.04, 250.),
             Section::Appearance => oklch(0.60, 0.20, 300.),
             Section::Language => oklch(0.62, 0.15, 200.),
             Section::Notifications => oklch(0.63, 0.21, 25.),
             Section::Devices => oklch(0.58, 0.02, 260.),
             Section::Agents => oklch(0.70, 0.16, 55.),
+            Section::Storage => oklch(0.58, 0.15, 275.),
             Section::Updates => oklch(0.64, 0.16, 150.),
             Section::Advanced => oklch(0.55, 0.03, 280.),
         })
@@ -604,12 +610,14 @@ impl SettingsView {
     fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match self.section {
             Section::Account => self.account(cx),
+            Section::General => self.general(cx),
             Section::Appearance => self.appearance(cx),
             Section::Language => self.language(cx),
             Section::Notifications => self.notifications(cx),
             Section::Privacy => self.privacy(cx),
             Section::Devices => self.devices(window, cx),
             Section::Agents => self.agents(cx),
+            Section::Storage => self.storage(cx),
             Section::Updates => self.updates(cx),
             Section::Advanced => self.advanced(cx),
         }
@@ -652,9 +660,9 @@ impl SettingsView {
         ]
     }
 
-    fn appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// How writing and reading chats behaves.
+    fn general(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         vec![
-            titled(t!("settings-theme"), group([self.themes(cx)])).into_any_element(),
             group([toggle(
                 "settings-mention-chips",
                 t!("settings-mention-chips"),
@@ -665,6 +673,10 @@ impl SettingsView {
             .into_any_element(),
             self.chat_events(cx).into_any_element(),
         ]
+    }
+
+    fn appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![titled(t!("settings-theme"), group([self.themes(cx)])).into_any_element()]
     }
 
     /// Each kind of room change, checked while it shows in chats.
@@ -1002,6 +1014,63 @@ impl SettingsView {
             )])
             .into_any_element(),
         ]
+    }
+
+    /// Where downloaded files go.
+    fn storage(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let settings = crate::settings::get(cx);
+        let folder = settings.downloads_folder();
+        let custom = settings.download_dir.is_some();
+        let shown = match std::env::home_dir().and_then(|home| folder.strip_prefix(home).ok().map(ToOwned::to_owned)) {
+            Some(inside) => format!("~{}{}", std::path::MAIN_SEPARATOR, inside.display()),
+            None => folder.display().to_string(),
+        };
+        let mut rows = vec![
+            ListItem::in_group("settings-downloads-folder")
+                .gap_4()
+                .title(t!("settings-downloads-folder"))
+                .detail(shown)
+                .child(
+                    Button::new("settings-downloads-change")
+                        .small()
+                        .label(t!("settings-downloads-change"))
+                        .on_click(cx.listener(|this, _, _, cx| this.pick_downloads_folder(cx))),
+                ),
+        ];
+        if custom {
+            rows.push(self.action_row(
+                "settings-downloads-default",
+                t!("settings-downloads-default"),
+                |_, _, cx| crate::settings::update(cx, |settings| settings.download_dir = None),
+                cx,
+            ));
+        }
+        vec![
+            v_flex()
+                .gap_1p5()
+                .child(titled(t!("settings-downloads"), group(rows)))
+                .child(note(t!("settings-downloads-note")))
+                .into_any_element(),
+        ]
+    }
+
+    /// Ask for the folder files are downloaded into.
+    fn pick_downloads_folder(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(t!("settings-downloads-pick").into()),
+        });
+        cx.spawn(async move |_, cx| {
+            let Some(folder) =
+                picked.await.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next())
+            else {
+                return;
+            };
+            cx.update(|cx| crate::settings::update(cx, |settings| settings.download_dir = Some(folder)));
+        })
+        .detach();
     }
 
     /// The log, to send with a bug report.
