@@ -71,20 +71,23 @@ const MAX_PAGES: usize = 50;
 impl Session {
     /// Create a space, private (invite only) to start with.
     pub async fn create_space(&self, name: &str) -> Result<OwnedRoomId> {
-        use matrix_sdk::ruma::{
-            api::client::room::create_room::v3::{CreationContent, Request, RoomPreset},
-            serde::Raw,
-        };
-        let name = name.trim();
-        anyhow::ensure!(!name.is_empty(), "the space needs a name");
-        let mut creation = CreationContent::new();
-        creation.room_type = Some(RoomType::Space);
-        let mut request = Request::new();
-        request.name = Some(name.to_owned());
-        request.preset = Some(RoomPreset::PrivateChat);
-        request.creation_content = Some(Raw::new(&creation).context("describing the space")?);
-        let room = self.client().create_room(request).await.context("creating the space")?;
-        Ok(room.room_id().to_owned())
+        crate::activity::act("create space".to_owned(), async move {
+            use matrix_sdk::ruma::{
+                api::client::room::create_room::v3::{CreationContent, Request, RoomPreset},
+                serde::Raw,
+            };
+            let name = name.trim();
+            anyhow::ensure!(!name.is_empty(), "the space needs a name");
+            let mut creation = CreationContent::new();
+            creation.room_type = Some(RoomType::Space);
+            let mut request = Request::new();
+            request.name = Some(name.to_owned());
+            request.preset = Some(RoomPreset::PrivateChat);
+            request.creation_content = Some(Raw::new(&creation).context("describing the space")?);
+            let room = self.client().create_room(request).await.context("creating the space")?;
+            Ok(room.room_id().to_owned())
+        })
+        .await
     }
 
     /// Whether the user may add and remove the space's rooms.
@@ -99,18 +102,24 @@ impl Session {
 
     /// Put a room the user is in into a space.
     pub async fn add_to_space(&self, space_id: &RoomId, room_id: &RoomId) -> Result<()> {
-        self.space_service()
-            .add_child_to_space(room_id.to_owned(), space_id.to_owned())
-            .await
-            .context("adding the room to the space")
+        crate::activity::act(format!("add to space {space_id}: room {room_id}"), async move {
+            self.space_service()
+                .add_child_to_space(room_id.to_owned(), space_id.to_owned())
+                .await
+                .context("adding the room to the space")
+        })
+        .await
     }
 
     /// Take a room out of a space. The room itself stays as it is.
     pub async fn remove_from_space(&self, space_id: &RoomId, room_id: &RoomId) -> Result<()> {
-        self.space_service()
-            .remove_child_from_space(room_id.to_owned(), space_id.to_owned())
-            .await
-            .context("taking the room out of the space")
+        crate::activity::act(format!("take out of space {space_id}: room {room_id}"), async move {
+            self.space_service()
+                .remove_child_from_space(room_id.to_owned(), space_id.to_owned())
+                .await
+                .context("taking the room out of the space")
+        })
+        .await
     }
 
     /// Every room in a space's tree, from the server (`/hierarchy`). Rooms
@@ -309,9 +318,12 @@ impl Session {
 
     /// Leave these rooms, in order; stops at the first that fails.
     pub async fn leave_rooms(&self, rooms: &[OwnedRoomId]) -> Result<()> {
-        for room_id in rooms {
-            self.leave_room(room_id).await?;
-        }
-        Ok(())
+        crate::activity::act(format!("leave {} rooms", rooms.len()), async move {
+            for room_id in rooms {
+                self.leave_room(room_id).await?;
+            }
+            Ok(())
+        })
+        .await
     }
 }

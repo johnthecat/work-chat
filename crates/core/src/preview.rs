@@ -119,8 +119,14 @@ impl Session {
 
     /// Ask to be let into a room. Members who may invite see the request.
     pub async fn knock(&self, room_id: &RoomId, via: Vec<OwnedServerName>) -> Result<()> {
-        self.client().knock(OwnedRoomOrAliasId::from(room_id.to_owned()), None, via).await.context("asking to join")?;
-        Ok(())
+        crate::activity::act(format!("ask to join: room {room_id}"), async move {
+            self.client()
+                .knock(OwnedRoomOrAliasId::from(room_id.to_owned()), None, via)
+                .await
+                .context("asking to join")?;
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -188,12 +194,15 @@ impl Session {
         user_id: &matrix_sdk::ruma::UserId,
         admit: bool,
     ) -> Result<()> {
-        let room = self.room(room_id)?;
-        if admit {
-            room.invite_user_by_id(user_id).await.context("letting them in")?;
-        } else {
-            room.kick_user(user_id, None).await.context("turning the request down")?;
-        }
-        Ok(())
+        crate::activity::act(format!("answer join request (let in: {admit}): {user_id}, room {room_id}"), async move {
+            let room = self.room(room_id)?;
+            if admit {
+                room.invite_user_by_id(user_id).await.context("letting them in")?;
+            } else {
+                room.kick_user(user_id, None).await.context("turning the request down")?;
+            }
+            Ok(())
+        })
+        .await
     }
 }

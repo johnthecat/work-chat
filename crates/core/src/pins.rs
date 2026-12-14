@@ -52,13 +52,16 @@ impl Session {
     }
 
     pub async fn set_message_pinned(&self, room_id: &RoomId, event_id: &EventId, pinned: bool) -> Result<()> {
-        let room = self.room(room_id)?;
-        if pinned {
-            room.pin_event(event_id).await.context("pinning the message")?;
-        } else {
-            room.unpin_event(event_id).await.context("unpinning the message")?;
-        }
-        Ok(())
+        crate::activity::act(format!("pin message ({pinned}) {event_id}: room {room_id}"), async move {
+            let room = self.room(room_id)?;
+            if pinned {
+                room.pin_event(event_id).await.context("pinning the message")?;
+            } else {
+                room.unpin_event(event_id).await.context("unpinning the message")?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Whether the user may pin and unpin messages in the room.

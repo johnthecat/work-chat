@@ -12111,6 +12111,7 @@ dependencies = [
  "chrono",
  "color",
  "cpal",
+ "dirs 6.0.0",
  "eyeball-im",
  "fluent-langneg",
  "fluent-syntax",

@@ -26,6 +26,8 @@ imbl.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# The home folder, cut from log lines (logs.rs).
+dirs.workspace = true
 open.workspace = true
 # Month and weekday names in the language shown (format.rs).
 chrono = { workspace = true, features = ["unstable-locales"] }

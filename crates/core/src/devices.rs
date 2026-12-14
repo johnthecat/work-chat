@@ -96,60 +96,66 @@ impl Session {
     }
 
     pub async fn rename_device(&self, id: &DeviceId, name: &str) -> Result<()> {
-        self.client().rename_device(id, name.trim()).await.context("renaming the session")?;
-        Ok(())
+        crate::activity::act(format!("rename session {id}"), async move {
+            self.client().rename_device(id, name.trim()).await.context("renaming the session")?;
+            Ok(())
+        })
+        .await
     }
 
     /// Sign another session out. The server usually asks to confirm it's the
     /// user first: call again with what [`SignOut`] asked for.
     pub async fn sign_out_device(&self, id: &DeviceId, confirmation: Option<Confirmation>) -> Result<SignOut> {
-        let client = self.client();
-        if client.device_id() == Some(id) {
-            bail!("use Sign out to end this session");
-        }
-        if let Some(AuthApi::OAuth(oauth)) = client.auth_api() {
-            let metadata = oauth.server_metadata().await.context("loading the account page")?;
-            let url = metadata
-                .account_management_url_with_action(AccountManagementActionData::DeviceDelete(DeviceDeleteData::new(
-                    id,
-                )))
-                .context("the sign-in provider has no account page")?;
-            return Ok(SignOut::OnAccountPage(url));
-        }
-        let auth = confirmation.map(|confirmation| match confirmation {
-            Confirmation::Password { password, session } => {
-                let mut password = Password::new(self.user_id().into(), password);
-                password.session = session;
-                AuthData::Password(password)
+        crate::activity::act(format!("sign out session {id}"), async move {
+            let client = self.client();
+            if client.device_id() == Some(id) {
+                bail!("use Sign out to end this session");
             }
-            Confirmation::Browser { session } => {
-                AuthData::FallbackAcknowledgement(FallbackAcknowledgement::new(session))
+            if let Some(AuthApi::OAuth(oauth)) = client.auth_api() {
+                let metadata = oauth.server_metadata().await.context("loading the account page")?;
+                let url = metadata
+                    .account_management_url_with_action(AccountManagementActionData::DeviceDelete(
+                        DeviceDeleteData::new(id),
+                    ))
+                    .context("the sign-in provider has no account page")?;
+                return Ok(SignOut::OnAccountPage(url));
             }
-        });
-        let Err(error) = client.delete_devices(&[id.to_owned()], auth).await else {
-            return Ok(SignOut::Done);
-        };
-        let Some(info) = error.as_uiaa_response() else {
-            return Err(error).context("signing the session out");
-        };
-        if let Some(problem) = &info.auth_error {
-            tracing::debug!(?problem, "confirmation refused");
-        }
-        let offers = |kind: &AuthType| info.flows.iter().any(|flow| flow.stages.first() == Some(kind));
-        if offers(&AuthType::Password) {
-            if info.auth_error.is_some() {
-                bail!("wrong password");
+            let auth = confirmation.map(|confirmation| match confirmation {
+                Confirmation::Password { password, session } => {
+                    let mut password = Password::new(self.user_id().into(), password);
+                    password.session = session;
+                    AuthData::Password(password)
+                }
+                Confirmation::Browser { session } => {
+                    AuthData::FallbackAcknowledgement(FallbackAcknowledgement::new(session))
+                }
+            });
+            let Err(error) = client.delete_devices(&[id.to_owned()], auth).await else {
+                return Ok(SignOut::Done);
+            };
+            let Some(info) = error.as_uiaa_response() else {
+                return Err(error).context("signing the session out");
+            };
+            if let Some(problem) = &info.auth_error {
+                tracing::debug!(?problem, "confirmation refused");
             }
-            return Ok(SignOut::NeedsPassword { session: info.session.clone() });
-        }
-        let session = info.session.clone().context("the server did not start a confirmation")?;
-        if offers(&AuthType::Sso) {
-            let mut url = client.homeserver();
-            url.set_path("/_matrix/client/v3/auth/m.login.sso/fallback/web");
-            url.query_pairs_mut().append_pair("session", &session);
-            return Ok(SignOut::NeedsBrowser { url, session });
-        }
-        bail!("the server asks for a confirmation this app does not support")
+            let offers = |kind: &AuthType| info.flows.iter().any(|flow| flow.stages.first() == Some(kind));
+            if offers(&AuthType::Password) {
+                if info.auth_error.is_some() {
+                    bail!("wrong password");
+                }
+                return Ok(SignOut::NeedsPassword { session: info.session.clone() });
+            }
+            let session = info.session.clone().context("the server did not start a confirmation")?;
+            if offers(&AuthType::Sso) {
+                let mut url = client.homeserver();
+                url.set_path("/_matrix/client/v3/auth/m.login.sso/fallback/web");
+                url.query_pairs_mut().append_pair("session", &session);
+                return Ok(SignOut::NeedsBrowser { url, session });
+            }
+            bail!("the server asks for a confirmation this app does not support")
+        })
+        .await
     }
 
     /// Where the password is changed: here, or on the sign-in provider's
@@ -162,24 +168,27 @@ impl Session {
 
     /// Change the account password; other sessions stay signed in.
     pub async fn change_password(&self, current: &str, new: &str) -> Result<()> {
-        if new.chars().count() < 8 {
-            bail!("the new password must have at least 8 characters");
-        }
-        let account = self.client().account();
-        // The first try only learns the confirmation session.
-        let session = match account.change_password(new, None).await {
-            Ok(_) => return Ok(()),
-            Err(error) => match error.as_uiaa_response() {
-                Some(info) => info.session.clone(),
-                None => return Err(error).context("changing the password"),
-            },
-        };
-        let mut password = Password::new(self.user_id().into(), current.to_owned());
-        password.session = session;
-        match account.change_password(new, Some(AuthData::Password(password))).await {
-            Ok(_) => Ok(()),
-            Err(error) if error.as_uiaa_response().is_some() => bail!("wrong current password"),
-            Err(error) => Err(error).context("changing the password"),
-        }
+        crate::activity::act("change password".to_owned(), async move {
+            if new.chars().count() < 8 {
+                bail!("the new password must have at least 8 characters");
+            }
+            let account = self.client().account();
+            // The first try only learns the confirmation session.
+            let session = match account.change_password(new, None).await {
+                Ok(_) => return Ok(()),
+                Err(error) => match error.as_uiaa_response() {
+                    Some(info) => info.session.clone(),
+                    None => return Err(error).context("changing the password"),
+                },
+            };
+            let mut password = Password::new(self.user_id().into(), current.to_owned());
+            password.session = session;
+            match account.change_password(new, Some(AuthData::Password(password))).await {
+                Ok(_) => Ok(()),
+                Err(error) if error.as_uiaa_response().is_some() => bail!("wrong current password"),
+                Err(error) => Err(error).context("changing the password"),
+            }
+        })
+        .await
     }
 }

@@ -15,6 +15,7 @@ mod external;
 mod format;
 mod link_previews;
 mod location;
+mod logs;
 mod mcp;
 mod media;
 mod motion;
@@ -43,14 +44,8 @@ pub const APP_NAME: &str = if cfg!(debug_assertions) { "Work Chat (dev)" } else 
 pub const APP_ID: &str = "dev.workchat.WorkChat";
 
 fn main() {
-    // Logs never include message content or tokens: the SDK logs those only
-    // at debug/trace, which are off unless RUST_LOG asks for them.
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "warn,tantivy=error,work_chat=info,work_chat_core=info".into()),
-        )
-        .init();
+    // Never message content, names or tokens: see logs.rs.
+    logs::init();
 
     if work_chat_core::migrate_from_old_name() == work_chat_core::Migration::OldAppRunning {
         tracing::info!("the app is running under its old name");

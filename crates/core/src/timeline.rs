@@ -33,7 +33,7 @@ use matrix_sdk_ui::timeline::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Feed, Session, media::Media, rooms::profile_name};
+use crate::{Feed, Session, activity::act, media::Media, rooms::profile_name};
 
 /// One row of a room's timeline.
 #[derive(Clone, Debug)]
@@ -57,6 +57,16 @@ impl TimelineEntry {
 /// echoes that have no event ID yet.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ItemId(TimelineEventItemId);
+
+/// The event's ID, or for one not sent yet its transaction ID: for the log.
+impl std::fmt::Display for ItemId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            TimelineEventItemId::EventId(id) => write!(f, "{id}"),
+            TimelineEventItemId::TransactionId(id) => write!(f, "unsent {id}"),
+        }
+    }
+}
 
 /// A file to send: one on disk, or bytes from the clipboard.
 #[derive(Clone, Debug)]
@@ -444,6 +454,14 @@ impl RoomTimeline {
         self.thread_root.as_ref()
     }
 
+    /// Where an action happens, for the log: the room, and the thread.
+    pub(crate) fn place(&self) -> String {
+        match &self.thread_root {
+            Some(root) => format!("room {}, thread {root}", self.room.room_id()),
+            None => format!("room {}", self.room.room_id()),
+        }
+    }
+
     /// The current items and a feed of changes to them.
     pub async fn subscribe(&self) -> (Vector<TimelineEntry>, Feed<Vec<VectorDiff<TimelineEntry>>>) {
         let (items, stream) = self.timeline.subscribe().await;
@@ -530,6 +548,20 @@ impl RoomTimeline {
         caption: Option<String>,
         reply_to: Option<OwnedEventId>,
     ) -> Result<()> {
+        let from = match &upload {
+            Upload::File(_) => "a file",
+            Upload::Data { .. } => "the clipboard",
+        };
+        let what = format!(
+            "send file from {from}: caption {}, reply {}, {}",
+            caption.is_some(),
+            reply_to.is_some(),
+            self.place()
+        );
+        act(what, self.send_upload(upload, caption, reply_to)).await
+    }
+
+    async fn send_upload(&self, upload: Upload, caption: Option<String>, reply_to: Option<OwnedEventId>) -> Result<()> {
         use matrix_sdk::attachment::{AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo};
         use matrix_sdk::ruma::{UInt, events::room::message::TextMessageEventContent};
         use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource};
@@ -537,12 +569,14 @@ impl RoomTimeline {
         let (bytes, filename) = match upload {
             Upload::File(path) => {
                 let filename = path.file_name().and_then(|name| name.to_str()).unwrap_or("file").to_owned();
-                let bytes = tokio::fs::read(&path).await.with_context(|| format!("reading {}", path.display()))?;
+                // Not the path in the error: it names the user's files.
+                let bytes = tokio::fs::read(&path).await.context("reading the file")?;
                 (bytes, filename)
             }
             Upload::Data { bytes, filename } => (bytes, filename),
         };
         let mime = mime_guess::from_path(&filename).first_or_octet_stream();
+        tracing::info!(target: crate::activity::TARGET, "the file: {mime}, {} bytes", bytes.len());
         let size = UInt::new(bytes.len() as u64);
         let info = match mime.type_() {
             mime_guess::mime::IMAGE => {
@@ -597,17 +631,27 @@ impl RoomTimeline {
     /// On a thread timeline the message goes into the thread. `mentions`
     /// are the people picked while typing, as `@Name` in `text`.
     pub async fn send_text(&self, text: &str, reply_to: Option<OwnedEventId>, mentions: &[Mention]) -> Result<()> {
-        let content = message_content(text, mentions);
-        match reply_to {
-            Some(event_id) => {
-                self.timeline.send_reply(content, event_id).await.context("sending the reply")?;
+        let what = format!(
+            "send message: {} characters, {} mentions, reply {}, {}",
+            text.chars().count(),
+            mentions.len(),
+            reply_to.is_some(),
+            self.place()
+        );
+        act(what, async {
+            let content = message_content(text, mentions);
+            match reply_to {
+                Some(event_id) => {
+                    self.timeline.send_reply(content, event_id).await.context("sending the reply")?;
+                }
+                None => {
+                    let content = content.with_relation(None);
+                    self.timeline.send(content.into()).await.context("sending the message")?;
+                }
             }
-            None => {
-                let content = content.with_relation(None);
-                self.timeline.send(content.into()).await.context("sending the message")?;
-            }
-        }
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     /// Send a copy of a message to another room. Messages from an
@@ -615,6 +659,11 @@ impl RoomTimeline {
     /// and the keys of its files, which would otherwise reach the server in
     /// the clear.
     pub async fn forward(&self, event_id: &matrix_sdk::ruma::EventId, to: &Room) -> Result<()> {
+        let what = format!("forward {event_id}: from {} to room {}", self.place(), to.room_id());
+        act(what, self.forward_to(event_id, to)).await
+    }
+
+    async fn forward_to(&self, event_id: &matrix_sdk::ruma::EventId, to: &Room) -> Result<()> {
         let item = self.timeline.item_by_event_id(event_id).await.context("the message is no longer loaded")?;
         let message = item.content().as_message().context("only messages can be forwarded")?;
         let from_encrypted = !matches!(
@@ -633,27 +682,45 @@ impl RoomTimeline {
 
     /// Replace the text of one of our messages.
     pub async fn edit(&self, item: &ItemId, text: &str) -> Result<()> {
-        let content = RoomMessageEventContentWithoutRelation::text_markdown(text);
-        self.timeline.edit(&item.0, EditedContent::RoomMessage(content)).await.context("editing the message")
+        act(format!("edit message {item}: {} characters, {}", text.chars().count(), self.place()), async {
+            let content = RoomMessageEventContentWithoutRelation::text_markdown(text);
+            self.timeline.edit(&item.0, EditedContent::RoomMessage(content)).await.context("editing the message")
+        })
+        .await
     }
 
     /// Add our reaction, or remove it if it's there.
     pub async fn toggle_reaction(&self, item: &ItemId, key: &str) -> Result<()> {
-        self.timeline.toggle_reaction(&item.0, key).await.context("reacting")?;
-        Ok(())
+        act(format!("toggle reaction on {item}: {}", self.place()), async {
+            self.timeline.toggle_reaction(&item.0, key).await.context("reacting")?;
+            Ok(())
+        })
+        .await
     }
 
     /// Vote in a poll: `answers` replaces the user's earlier vote.
     pub async fn vote(&self, poll: &matrix_sdk::ruma::EventId, answers: Vec<String>) -> Result<()> {
         use matrix_sdk::ruma::events::poll::unstable_response::UnstablePollResponseEventContent;
-        let content = UnstablePollResponseEventContent::new(answers, poll.to_owned());
-        self.timeline.send(content.into()).await.context("voting")?;
-        Ok(())
+        act(format!("vote in poll {poll}: {} answers, {}", answers.len(), self.place()), async {
+            let content = UnstablePollResponseEventContent::new(answers, poll.to_owned());
+            self.timeline.send(content.into()).await.context("voting")?;
+            Ok(())
+        })
+        .await
     }
 
     /// Start a poll. `multiple`: people may pick several answers. `hidden`:
     /// results show only once the poll is ended, else as votes come in.
     pub async fn create_poll(&self, question: &str, answers: &[String], multiple: bool, hidden: bool) -> Result<()> {
+        let what = format!(
+            "start poll: {} options, multiple {multiple}, hidden results {hidden}, {}",
+            answers.len(),
+            self.place()
+        );
+        act(what, self.send_poll(question, answers, multiple, hidden)).await
+    }
+
+    async fn send_poll(&self, question: &str, answers: &[String], multiple: bool, hidden: bool) -> Result<()> {
         use matrix_sdk::ruma::events::poll::{
             start::PollKind,
             unstable_start::{
@@ -687,32 +754,44 @@ impl RoomTimeline {
     /// End a poll the user started; its results then show to everyone.
     pub async fn end_poll(&self, poll: &matrix_sdk::ruma::EventId) -> Result<()> {
         use matrix_sdk::ruma::events::poll::unstable_end::UnstablePollEndEventContent;
-        let content = UnstablePollEndEventContent::new("The poll has ended.", poll.to_owned());
-        self.timeline.send(content.into()).await.context("ending the poll")?;
-        Ok(())
+        act(format!("end poll {poll}: {}", self.place()), async {
+            let content = UnstablePollEndEventContent::new("The poll has ended.", poll.to_owned());
+            self.timeline.send(content.into()).await.context("ending the poll")?;
+            Ok(())
+        })
+        .await
     }
 
     /// Send again a message the server refused or that could not go out.
     pub async fn retry_send(&self, item: &ItemId) -> Result<()> {
-        self.timeline
-            .retry_send(&item.0, matrix_sdk_ui::timeline::SendTarget::Event)
-            .await
-            .context("sending the message again")?;
-        Ok(())
+        act(format!("send again {item}: {}", self.place()), async {
+            self.timeline
+                .retry_send(&item.0, matrix_sdk_ui::timeline::SendTarget::Event)
+                .await
+                .context("sending the message again")?;
+            Ok(())
+        })
+        .await
     }
 
     /// Drop a message that hasn't gone out; nobody else ever sees it.
     pub async fn discard_unsent(&self, item: &ItemId) -> Result<()> {
-        self.timeline
-            .abort_send(&item.0, matrix_sdk_ui::timeline::SendTarget::Event)
-            .await
-            .context("discarding the message")?;
-        Ok(())
+        act(format!("discard unsent {item}: {}", self.place()), async {
+            self.timeline
+                .abort_send(&item.0, matrix_sdk_ui::timeline::SendTarget::Event)
+                .await
+                .context("discarding the message")?;
+            Ok(())
+        })
+        .await
     }
 
     /// Delete a message for everyone.
     pub async fn redact(&self, item: &ItemId) -> Result<()> {
-        self.timeline.redact(&item.0, None).await.context("deleting the message")
+        act(format!("delete message {item}: {}", self.place()), async {
+            self.timeline.redact(&item.0, None).await.context("deleting the message")
+        })
+        .await
     }
 
     /// Tell the server (and other devices) everything up to now has been

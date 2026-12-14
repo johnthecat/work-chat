@@ -16,13 +16,16 @@ impl Session {
     /// Turn on key backup protected by a new recovery key, and return the
     /// key. It is shown once; the server only keeps what it protects.
     pub async fn enable_recovery(&self) -> Result<String> {
-        self.client()
-            .encryption()
-            .recovery()
-            .enable()
-            .wait_for_backups_to_upload()
-            .await
-            .context("setting up key backup")
+        crate::activity::act("set up recovery".to_owned(), async move {
+            self.client()
+                .encryption()
+                .recovery()
+                .enable()
+                .wait_for_backups_to_upload()
+                .await
+                .context("setting up key backup")
+        })
+        .await
     }
 
     /// Start over without the recovery key: delete the key backup and make
@@ -31,8 +34,12 @@ impl Session {
     ///
     /// This already deletes the backup; [`IdentityReset::finish`] completes it.
     pub async fn reset_identity(&self) -> Result<IdentityReset> {
-        let handle = self.client().encryption().recovery().reset_identity().await.context("resetting the identity")?;
-        Ok(IdentityReset { handle: handle.map(Arc::new), client: self.client().clone() })
+        crate::activity::act("reset identity".to_owned(), async move {
+            let handle =
+                self.client().encryption().recovery().reset_identity().await.context("resetting the identity")?;
+            Ok(IdentityReset { handle: handle.map(Arc::new), client: self.client().clone() })
+        })
+        .await
     }
 }
 
@@ -67,23 +74,26 @@ impl IdentityReset {
     /// browser approval this waits, up to two minutes, for it), then set up a
     /// new recovery key and return it.
     pub async fn finish(&self, password: Option<String>) -> Result<String> {
-        if let Some(handle) = &self.handle {
-            let auth = match handle.auth_type() {
-                CrossSigningResetAuthType::Uiaa(info) => {
-                    let user_id = self.client.user_id().context("not signed in")?.to_owned();
-                    let password = password.context("enter your password")?;
-                    info.as_password_auth_data(user_id.into(), password)
-                }
-                CrossSigningResetAuthType::OAuth(info) => info.as_auth_data(),
-            };
-            handle.reset(auth).await.map_err(|error| match &error {
-                matrix_sdk::encryption::recovery::RecoveryError::Sdk(sdk) if sdk.as_uiaa_response().is_some() => {
-                    anyhow::anyhow!("The password was not accepted.")
-                }
-                _ => anyhow::Error::from(error).context("confirming the reset"),
-            })?;
-        }
-        self.client.encryption().recovery().enable().await.context("setting up the new recovery key")
+        crate::activity::act(format!("finish identity reset: password given {}", password.is_some()), async move {
+            if let Some(handle) = &self.handle {
+                let auth = match handle.auth_type() {
+                    CrossSigningResetAuthType::Uiaa(info) => {
+                        let user_id = self.client.user_id().context("not signed in")?.to_owned();
+                        let password = password.context("enter your password")?;
+                        info.as_password_auth_data(user_id.into(), password)
+                    }
+                    CrossSigningResetAuthType::OAuth(info) => info.as_auth_data(),
+                };
+                handle.reset(auth).await.map_err(|error| match &error {
+                    matrix_sdk::encryption::recovery::RecoveryError::Sdk(sdk) if sdk.as_uiaa_response().is_some() => {
+                        anyhow::anyhow!("The password was not accepted.")
+                    }
+                    _ => anyhow::Error::from(error).context("confirming the reset"),
+                })?;
+            }
+            self.client.encryption().recovery().enable().await.context("setting up the new recovery key")
+        })
+        .await
     }
 
     /// Stop waiting for approval. The old backup is already gone.

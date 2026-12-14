@@ -67,6 +67,8 @@ struct Inner {
     _search_backfill: AbortOnDrop,
     /// Saves refreshed tokens and handles revocation; stops with the session.
     _watcher: AbortOnDrop,
+    /// Logs failed sends and the connection's ups and downs (activity.rs).
+    _activity: AbortOnDrop,
 }
 
 pub(crate) type Ended = Arc<std::sync::Mutex<bool>>;
@@ -173,6 +175,7 @@ impl Session {
         tracing::debug!("sync service built");
         sync.start().await;
         tracing::debug!("sync service started");
+        let activity = AbortOnDrop(tokio::spawn(crate::activity::watch(client.clone(), sync.state())));
         let spaces = SpaceService::new(client.clone()).await;
         tracing::debug!("space service ready");
         let search_backfill = AbortOnDrop(tokio::spawn({
@@ -196,6 +199,7 @@ impl Session {
                 ended,
                 _search_backfill: search_backfill,
                 _watcher: AbortOnDrop(watcher),
+                _activity: activity,
             }),
         })
     }
@@ -234,14 +238,17 @@ impl Session {
 
     /// Sign out on the server and delete all local data for this account.
     pub async fn logout(self) -> Result<()> {
-        // From here on nothing is saved: a token refresh the logout request
-        // itself triggers must not bring the session back.
-        *lock_ended(&self.inner.ended) = true;
-        self.inner.sync.stop().await;
-        if let Err(error) = self.inner.client.logout().await {
-            tracing::warn!(%error, "server-side logout failed; removing local data anyway");
-        }
-        end_session(&self.inner.ended)
+        crate::activity::act("sign out".to_owned(), async move {
+            // From here on nothing is saved: a token refresh the logout request
+            // itself triggers must not bring the session back.
+            *lock_ended(&self.inner.ended) = true;
+            self.inner.sync.stop().await;
+            if let Err(error) = self.inner.client.logout().await {
+                tracing::warn!(%error, "server-side logout failed; removing local data anyway");
+            }
+            end_session(&self.inner.ended)
+        })
+        .await
     }
 
     /// Resolves when the server ends this session (an administrator signed
@@ -279,12 +286,15 @@ impl Session {
     /// Unlock key backup and cross-signing with the account's recovery key
     /// (or passphrase).
     pub async fn recover(&self, recovery_key: &str) -> Result<()> {
-        self.client()
-            .encryption()
-            .recovery()
-            .recover(recovery_key.trim())
-            .await
-            .context("the recovery key was not accepted")
+        crate::activity::act("unlock with recovery key".to_owned(), async move {
+            self.client()
+                .encryption()
+                .recovery()
+                .recover(recovery_key.trim())
+                .await
+                .context("the recovery key was not accepted")
+        })
+        .await
     }
 
     /// Keep the room's timeline fully up to date while it is open.

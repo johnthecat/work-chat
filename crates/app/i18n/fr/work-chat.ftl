@@ -73,6 +73,13 @@ settings-privacy = Confidentialité et sécurité
 settings-devices = Appareils
 settings-agents = Agents IA
 settings-updates = Mises à jour
+settings-advanced = Avancé
+settings-log = Journal
+settings-log-open = Ouvrir le journal
+settings-log-copy = Copier le fichier journal
+settings-log-copied = Journal copié : collez-le dans un rapport de bug.
+settings-log-missing = Il n’y a pas encore de journal.
+settings-log-note = Le journal note ce que vous faites dans Work Chat et ce qui se passe mal, pour les rapports de bug. Il ne contient ni messages, ni noms, ni adresses, ni fichiers : les personnes et les discussions y figurent sous forme de codes courts qui changent à chaque lancement de l’app.
 
 # The app's language: the system's, or one picked. Each language is listed
 # by its own name, with its name in the current language beside it.

@@ -64,6 +64,19 @@ pub fn agent_logs_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Folder of the app’s log (crates/app/src/logs.rs), where each system
+/// keeps apps’ logs: outside the account’s data, so a sign-out that
+/// wipes it keeps the log of what led there. Readable only by this user.
+pub fn logs_dir() -> Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let base = dirs::home_dir().context("no home folder on this system")?.join("Library/Logs");
+    #[cfg(not(target_os = "macos"))]
+    let base = dirs::state_dir().or_else(dirs::data_local_dir).context("no data directory on this system")?;
+    let dir = if cfg!(target_os = "macos") { base.join(APP_DIR) } else { base.join(APP_DIR).join("logs") };
+    create_private_dir(&dir)?;
+    Ok(dir)
+}
+
 /// Folder for decrypted files opened in external apps.
 pub(crate) fn open_dir() -> Result<PathBuf> {
     Ok(dirs::cache_dir().context("no cache directory on this system")?.join(APP_DIR).join("open"))

@@ -58,43 +58,52 @@ impl Session {
     /// The direct chat with `user_id`, creating it (end-to-end encrypted,
     /// with an invitation for them) when there is none.
     pub async fn direct_chat_with(&self, user_id: &UserId) -> Result<OwnedRoomId> {
-        if user_id == self.user_id() {
-            anyhow::bail!("that is you");
-        }
-        direct_chat(self.client(), self.started_chats(), user_id).await
+        crate::activity::act(format!("start direct chat: {user_id}"), async move {
+            if user_id == self.user_id() {
+                anyhow::bail!("that is you");
+            }
+            direct_chat(self.client(), self.started_chats(), user_id).await
+        })
+        .await
     }
 
     /// Create a private, end-to-end encrypted group and invite people.
     pub async fn create_group(&self, name: &str, invite: Vec<OwnedUserId>) -> Result<OwnedRoomId> {
-        use matrix_sdk::ruma::{
-            api::client::room::create_room::v3::{Request, RoomPreset},
-            events::{InitialStateEvent, room::encryption::RoomEncryptionEventContent},
-        };
-        let name = name.trim();
-        anyhow::ensure!(!name.is_empty(), "the group needs a name");
-        let mut request = Request::new();
-        request.name = Some(name.to_owned());
-        request.invite = invite;
-        request.preset = Some(RoomPreset::PrivateChat);
-        request.initial_state = vec![
-            InitialStateEvent::with_empty_state_key(RoomEncryptionEventContent::with_recommended_defaults())
-                .to_raw_any(),
-        ];
-        let room = self.client().create_room(request).await.context("creating the group")?;
-        Ok(room.room_id().to_owned())
+        crate::activity::act(format!("create group: {} invited", invite.len()), async move {
+            use matrix_sdk::ruma::{
+                api::client::room::create_room::v3::{Request, RoomPreset},
+                events::{InitialStateEvent, room::encryption::RoomEncryptionEventContent},
+            };
+            let name = name.trim();
+            anyhow::ensure!(!name.is_empty(), "the group needs a name");
+            let mut request = Request::new();
+            request.name = Some(name.to_owned());
+            request.invite = invite;
+            request.preset = Some(RoomPreset::PrivateChat);
+            request.initial_state = vec![
+                InitialStateEvent::with_empty_state_key(RoomEncryptionEventContent::with_recommended_defaults())
+                    .to_raw_any(),
+            ];
+            let room = self.client().create_room(request).await.context("creating the group")?;
+            Ok(room.room_id().to_owned())
+        })
+        .await
     }
 
     /// Invite people to a room; returns who could not be invited.
     pub async fn invite(&self, room_id: &RoomId, people: Vec<OwnedUserId>) -> Result<Vec<OwnedUserId>> {
-        let room = self.joined_room(room_id)?;
-        let mut failed = Vec::new();
-        for user_id in people {
-            if let Err(error) = room.invite_user_by_id(&user_id).await {
-                tracing::warn!(%user_id, "could not invite: {error}");
-                failed.push(user_id);
+        crate::activity::act(format!("invite {} people: room {room_id}", people.len()), async move {
+            let room = self.joined_room(room_id)?;
+            let mut failed = Vec::new();
+            for user_id in people {
+                if let Err(error) = room.invite_user_by_id(&user_id).await {
+                    tracing::warn!(%user_id, "could not invite: {error}");
+                    failed.push(user_id);
+                }
             }
-        }
-        Ok(failed)
+            Ok(failed)
+        })
+        .await
     }
 
     /// A room we are in, for sending to it.

@@ -73,6 +73,13 @@ settings-privacy = Privacidad y seguridad
 settings-devices = Dispositivos
 settings-agents = Agentes de IA
 settings-updates = Actualizaciones
+settings-advanced = Avanzado
+settings-log = Registro
+settings-log-open = Abrir registro
+settings-log-copy = Copiar archivo de registro
+settings-log-copied = Registro copiado: pégalo en un informe de errores.
+settings-log-missing = Todavía no hay registro.
+settings-log-note = El registro anota lo que haces en Work Chat y lo que falla, para los informes de errores. No contiene mensajes, nombres, direcciones ni archivos: las personas y los chats aparecen como códigos cortos que cambian cada vez que se abre la app.
 
 # The app's language: the system's, or one picked. Each language is listed
 # by its own name, with its name in the current language beside it.

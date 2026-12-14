@@ -55,25 +55,31 @@ pub enum Placement {
 
 /// Send `text` (Markdown) to `room` as written by `agent`.
 pub async fn send(room: &Room, agent: &str, text: &str, placement: Placement) -> Result<OwnedEventId> {
-    let agent = agent.trim();
-    ensure!(!agent.is_empty() && agent.chars().count() <= MAX_NAME, "the agent's name is empty or too long");
-    let content = labelled(text, agent);
-    let reply = |event_id, enforce_thread| Reply { event_id, enforce_thread, add_mentions: AddMentions::No };
-    let reply = match placement {
-        Placement::Room => None,
-        Placement::ReplyTo(event_id) => Some(reply(event_id, EnforceThread::MaybeThreaded)),
-        Placement::Thread(event_id) => Some(reply(event_id, EnforceThread::Threaded(ReplyWithinThread::No))),
-    };
-    let content = match reply {
-        None => content.with_relation(None),
-        Some(reply) => room.make_reply_event(content, reply).await.context("finding the message to answer")?,
-    };
-    let mut content = serde_json::to_value(&content).context("writing the message")?;
-    content[AGENT_KEY] = json!({ "name": agent });
-    // Mentions no one, even where notices notify.
-    content["m.mentions"] = json!({});
-    let sent = room.send_raw("m.room.message", content).await.context("sending the message")?;
-    Ok(sent.response.event_id)
+    crate::activity::act(
+        format!("AI agent sends message: {} characters, {placement:?}, room {}", text.chars().count(), room.room_id()),
+        async move {
+            let agent = agent.trim();
+            ensure!(!agent.is_empty() && agent.chars().count() <= MAX_NAME, "the agent's name is empty or too long");
+            let content = labelled(text, agent);
+            let reply = |event_id, enforce_thread| Reply { event_id, enforce_thread, add_mentions: AddMentions::No };
+            let reply = match placement {
+                Placement::Room => None,
+                Placement::ReplyTo(event_id) => Some(reply(event_id, EnforceThread::MaybeThreaded)),
+                Placement::Thread(event_id) => Some(reply(event_id, EnforceThread::Threaded(ReplyWithinThread::No))),
+            };
+            let content = match reply {
+                None => content.with_relation(None),
+                Some(reply) => room.make_reply_event(content, reply).await.context("finding the message to answer")?,
+            };
+            let mut content = serde_json::to_value(&content).context("writing the message")?;
+            content[AGENT_KEY] = json!({ "name": agent });
+            // Mentions no one, even where notices notify.
+            content["m.mentions"] = json!({});
+            let sent = room.send_raw("m.room.message", content).await.context("sending the message")?;
+            Ok(sent.response.event_id)
+        },
+    )
+    .await
 }
 
 /// A notice of `text` (Markdown) with the agent's label in front of its

@@ -73,6 +73,13 @@ settings-privacy = গোপনীয়তা ও নিরাপত্তা
 settings-devices = ডিভাইস
 settings-agents = AI এজেন্ট
 settings-updates = আপডেট
+settings-advanced = উন্নত
+settings-log = লগ
+settings-log-open = লগ খুলুন
+settings-log-copy = লগ ফাইল ক্লিপবোর্ডে কপি করুন
+settings-log-copied = লগ কপি হয়েছে: বাগ রিপোর্টে পেস্ট করুন।
+settings-log-missing = এখনো কোনো লগ নেই।
+settings-log-note = লগে Work Chat-এ আপনি কী করেন আর কী ভুল হয় তা লেখা থাকে, বাগ রিপোর্টের জন্য। এতে কোনো মেসেজ, নাম, ঠিকানা বা ফাইল নেই: মানুষ ও চ্যাট ছোট কোড হিসেবে দেখায়, যা অ্যাপ প্রতিবার চালু হলে বদলে যায়।
 
 # The app's language: the system's, or one picked. Each language is listed
 # by its own name, with its name in the current language beside it.

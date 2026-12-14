@@ -121,66 +121,83 @@ impl Session {
     }
 
     pub async fn set_room_access(&self, room_id: &RoomId, access: Access) -> Result<()> {
-        let rule = match access {
-            Access::Invite => JoinRule::Invite,
-            Access::Knock => JoinRule::Knock,
-            Access::Public => JoinRule::Public,
-            Access::SpaceMembers(spaces) => {
-                anyhow::ensure!(!spaces.is_empty(), "the room isn\u{2019}t in a space");
-                JoinRule::Restricted(Restricted::new(spaces.into_iter().map(AllowRule::room_membership).collect()))
-            }
-            Access::Other(_) => anyhow::bail!("that rule can\u{2019}t be set here"),
-        };
-        self.room(room_id)?.privacy_settings().update_join_rule(rule).await.context("changing who can join")
+        crate::activity::act(format!("set who may join ({access:?}): room {room_id}"), async move {
+            let rule = match access {
+                Access::Invite => JoinRule::Invite,
+                Access::Knock => JoinRule::Knock,
+                Access::Public => JoinRule::Public,
+                Access::SpaceMembers(spaces) => {
+                    anyhow::ensure!(!spaces.is_empty(), "the room isn\u{2019}t in a space");
+                    JoinRule::Restricted(Restricted::new(spaces.into_iter().map(AllowRule::room_membership).collect()))
+                }
+                Access::Other(_) => anyhow::bail!("that rule can\u{2019}t be set here"),
+            };
+            self.room(room_id)?.privacy_settings().update_join_rule(rule).await.context("changing who can join")
+        })
+        .await
     }
 
     pub async fn set_room_history(&self, room_id: &RoomId, history: History) -> Result<()> {
-        let visibility = match history {
-            History::SinceInvited => HistoryVisibility::Invited,
-            History::SinceJoined => HistoryVisibility::Joined,
-            History::AllForMembers => HistoryVisibility::Shared,
-            History::Anyone => HistoryVisibility::WorldReadable,
-        };
-        self.room(room_id)?
-            .privacy_settings()
-            .update_room_history_visibility(visibility)
-            .await
-            .context("changing who can read the history")
+        crate::activity::act(format!("set who may read history ({history:?}): room {room_id}"), async move {
+            let visibility = match history {
+                History::SinceInvited => HistoryVisibility::Invited,
+                History::SinceJoined => HistoryVisibility::Joined,
+                History::AllForMembers => HistoryVisibility::Shared,
+                History::Anyone => HistoryVisibility::WorldReadable,
+            };
+            self.room(room_id)?
+                .privacy_settings()
+                .update_room_history_visibility(visibility)
+                .await
+                .context("changing who can read the history")
+        })
+        .await
     }
 
     /// Turn on encryption. It can't be turned off again.
     pub async fn enable_room_encryption(&self, room_id: &RoomId) -> Result<()> {
-        self.room(room_id)?.enable_encryption().await.context("turning on encryption")
+        crate::activity::act(format!("turn on encryption: room {room_id}"), async move {
+            self.room(room_id)?.enable_encryption().await.context("turning on encryption")
+        })
+        .await
     }
 
     /// Give the room the address `#localpart:server`, or take its address
     /// away with an empty `localpart`.
     pub async fn set_room_alias(&self, room_id: &RoomId, localpart: &str) -> Result<()> {
-        let room = self.room(room_id)?;
-        let settings = room.privacy_settings();
-        let localpart = localpart.trim().trim_start_matches('#');
-        let old = room.canonical_alias();
-        if localpart.is_empty() {
-            settings.update_canonical_alias(None, Vec::new()).await.context("removing the address")?;
-            if let Some(old) = old {
-                settings.remove_room_alias_from_room_directory(&old).await.context("removing the address")?;
-            }
-            return Ok(());
-        }
-        let alias: OwnedRoomAliasId = RoomAliasId::parse(format!("#{localpart}:{}", self.user_id().server_name()))
-            .context("that address isn\u{2019}t valid")?;
-        if old.as_ref() == Some(&alias) {
-            return Ok(());
-        }
-        let published = settings.publish_room_alias_in_room_directory(&alias).await.context("reserving the address")?;
-        anyhow::ensure!(published, "that address is taken");
-        settings.update_canonical_alias(Some(alias), Vec::new()).await.context("setting the address")?;
-        if let Some(old) = old {
-            // The old address would still lead here; free it.
-            if let Err(error) = settings.remove_room_alias_from_room_directory(&old).await {
-                tracing::warn!("could not free the old address: {error:#}");
-            }
-        }
-        Ok(())
+        crate::activity::act(
+            format!("set address (remove: {}): room {room_id}", localpart.trim().trim_start_matches('#').is_empty()),
+            async move {
+                let room = self.room(room_id)?;
+                let settings = room.privacy_settings();
+                let localpart = localpart.trim().trim_start_matches('#');
+                let old = room.canonical_alias();
+                if localpart.is_empty() {
+                    settings.update_canonical_alias(None, Vec::new()).await.context("removing the address")?;
+                    if let Some(old) = old {
+                        settings.remove_room_alias_from_room_directory(&old).await.context("removing the address")?;
+                    }
+                    return Ok(());
+                }
+                let alias: OwnedRoomAliasId =
+                    RoomAliasId::parse(format!("#{localpart}:{}", self.user_id().server_name()))
+                        .context("that address isn\u{2019}t valid")?;
+                if old.as_ref() == Some(&alias) {
+                    return Ok(());
+                }
+                let published =
+                    settings.publish_room_alias_in_room_directory(&alias).await.context("reserving the address")?;
+                anyhow::ensure!(published, "that address is taken");
+                settings.update_canonical_alias(Some(alias), Vec::new()).await.context("setting the address")?;
+                if let Some(old) = old {
+                    // The old address would still lead here; free it.
+                    if let Err(error) = settings.remove_room_alias_from_room_directory(&old).await {
+                        tracing::warn!("could not free the old address: {error:#}");
+                    }
+                }
+                Ok(())
+            },
+        )
+        .await
     }
 }

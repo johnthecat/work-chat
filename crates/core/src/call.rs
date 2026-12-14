@@ -167,47 +167,51 @@ impl Session {
         intent: CallIntent,
         video: bool,
     ) -> Result<CallWidget> {
-        let room = self.room(room_id)?;
-        let direct = room.is_direct().await.unwrap_or(false);
-        let intent = match (intent, direct, video) {
-            (CallIntent::Start, false, _) => Intent::StartCall,
-            (CallIntent::Join, false, _) => Intent::JoinExisting,
-            (CallIntent::Start, true, true) => Intent::StartCallDm,
-            (CallIntent::Start, true, false) => Intent::StartCallDmVoice,
-            (CallIntent::Join, true, true) => Intent::JoinExistingDm,
-            (CallIntent::Join, true, false) => Intent::JoinExistingDmVoice,
-        };
-        let encryption = if room.latest_encryption_state().await.is_ok_and(|s| s.is_encrypted()) {
-            EncryptionSystem::PerParticipantKeys
-        } else {
-            EncryptionSystem::Unencrypted
-        };
-        let props = VirtualElementCallWidgetProperties {
-            element_call_url: app_url.to_owned(),
-            widget_id: format!("work-chat-call-{}", uuid_like()),
-            encryption,
-            ..Default::default()
-        };
-        // `header` would replace `hide_header`, but its type isn't exported.
-        #[allow(deprecated)]
-        let config = VirtualElementCallWidgetConfig {
-            intent: Some(intent),
-            // The window has its own title bar.
-            hide_header: Some(true),
-            ..Default::default()
-        };
-        let settings = WidgetSettings::new_virtual_element_call_widget(props, config).context("setting up the call")?;
-        let url = settings
-            .generate_webview_url(&room, ClientProperties::new("work-chat", None, Some("dark".to_owned())))
-            .await
-            .context("setting up the call")?;
-        let (driver, handle) = WidgetDriver::new(settings);
-        let driver = tokio::spawn(async move {
-            if driver.run(room, TrustedCallApp).await.is_err() {
-                tracing::warn!("the call widget stopped with an error");
-            }
-        });
-        Ok(CallWidget { url, handle: Arc::new(handle), _driver: crate::session::AbortOnDrop(driver) })
+        crate::activity::act(format!("call ({intent:?}): room {room_id}"), async move {
+            let room = self.room(room_id)?;
+            let direct = room.is_direct().await.unwrap_or(false);
+            let intent = match (intent, direct, video) {
+                (CallIntent::Start, false, _) => Intent::StartCall,
+                (CallIntent::Join, false, _) => Intent::JoinExisting,
+                (CallIntent::Start, true, true) => Intent::StartCallDm,
+                (CallIntent::Start, true, false) => Intent::StartCallDmVoice,
+                (CallIntent::Join, true, true) => Intent::JoinExistingDm,
+                (CallIntent::Join, true, false) => Intent::JoinExistingDmVoice,
+            };
+            let encryption = if room.latest_encryption_state().await.is_ok_and(|s| s.is_encrypted()) {
+                EncryptionSystem::PerParticipantKeys
+            } else {
+                EncryptionSystem::Unencrypted
+            };
+            let props = VirtualElementCallWidgetProperties {
+                element_call_url: app_url.to_owned(),
+                widget_id: format!("work-chat-call-{}", uuid_like()),
+                encryption,
+                ..Default::default()
+            };
+            // `header` would replace `hide_header`, but its type isn't exported.
+            #[allow(deprecated)]
+            let config = VirtualElementCallWidgetConfig {
+                intent: Some(intent),
+                // The window has its own title bar.
+                hide_header: Some(true),
+                ..Default::default()
+            };
+            let settings =
+                WidgetSettings::new_virtual_element_call_widget(props, config).context("setting up the call")?;
+            let url = settings
+                .generate_webview_url(&room, ClientProperties::new("work-chat", None, Some("dark".to_owned())))
+                .await
+                .context("setting up the call")?;
+            let (driver, handle) = WidgetDriver::new(settings);
+            let driver = tokio::spawn(async move {
+                if driver.run(room, TrustedCallApp).await.is_err() {
+                    tracing::warn!("the call widget stopped with an error");
+                }
+            });
+            Ok(CallWidget { url, handle: Arc::new(handle), _driver: crate::session::AbortOnDrop(driver) })
+        })
+        .await
     }
 }
 
@@ -307,9 +311,12 @@ impl Session {
 
     /// Tell the caller this user won't join.
     pub async fn decline_call(&self, room_id: &RoomId, event_id: matrix_sdk::ruma::OwnedEventId) -> Result<()> {
-        use matrix_sdk::ruma::events::rtc::decline::RtcDeclineEventContent;
-        self.room(room_id)?.send(RtcDeclineEventContent::new(event_id)).await.context("declining the call")?;
-        Ok(())
+        crate::activity::act(format!("decline call {event_id}: room {room_id}"), async move {
+            use matrix_sdk::ruma::events::rtc::decline::RtcDeclineEventContent;
+            self.room(room_id)?.send(RtcDeclineEventContent::new(event_id)).await.context("declining the call")?;
+            Ok(())
+        })
+        .await
     }
 }
 

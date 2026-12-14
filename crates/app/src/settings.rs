@@ -20,7 +20,9 @@ pub fn get(cx: &App) -> &Settings {
 pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     let settings = &mut cx.global_mut::<AppSettings>().0;
     let theme = settings.theme;
+    let before = serde_json::to_value(&*settings);
     change(settings);
+    log_changes(before.ok(), serde_json::to_value(&*settings).ok());
     if let Err(error) = settings.save() {
         tracing::warn!("{error:#}");
     }
@@ -30,4 +32,18 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     }
     crate::mcp::settings_changed(cx);
     cx.refresh_windows();
+}
+
+/// Log the settings the user changed, with their new values: choices and
+/// switches, nothing personal. Not the window's size and place, which
+/// change as it moves.
+fn log_changes(before: Option<serde_json::Value>, after: Option<serde_json::Value>) {
+    let (Some(serde_json::Value::Object(before)), Some(serde_json::Value::Object(after))) = (before, after) else {
+        return;
+    };
+    for (key, value) in after.iter().filter(|(key, _)| !matches!(key.as_str(), "window" | "chat_list_width")) {
+        if before.get(key) != Some(value) {
+            tracing::info!(target: work_chat_core::activity::TARGET, "setting {key}: {value}");
+        }
+    }
 }

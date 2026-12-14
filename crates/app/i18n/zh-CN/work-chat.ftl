@@ -73,6 +73,13 @@ settings-privacy = 隐私与安全
 settings-devices = 设备
 settings-agents = AI 智能体
 settings-updates = 更新
+settings-advanced = 高级
+settings-log = 日志
+settings-log-open = 打开日志
+settings-log-copy = 将日志文件复制到剪贴板
+settings-log-copied = 日志已复制：可粘贴到错误报告中。
+settings-log-missing = 还没有日志。
+settings-log-note = 日志记录你在 Work Chat 中的操作和出现的问题，用于错误报告。其中没有消息、姓名、地址或文件：人和聊天以简短代码表示，每次启动应用都会改变。
 
 # The app's language: the system's, or one picked. Each language is listed
 # by its own name, with its name in the current language beside it.

@@ -228,6 +228,7 @@ impl Updater {
     /// Install the staged update and start it, then quit.
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         let Some(staged) = self.staged.take() else { return };
+        tracing::info!(target: work_chat_core::activity::TARGET, "restart into update {}", staged.version());
         let result = staged.apply().and_then(|()| staged.installed().relaunch());
         match result {
             Ok(()) => cx.quit(),

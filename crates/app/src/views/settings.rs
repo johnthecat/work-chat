@@ -69,6 +69,7 @@ pub enum Section {
     Devices,
     Agents,
     Updates,
+    Advanced,
 }
 
 impl Section {
@@ -82,7 +83,7 @@ impl Section {
             Section::Devices,
             Section::Agents,
         ],
-        &[Section::Updates],
+        &[Section::Updates, Section::Advanced],
     ];
 
     fn title(self) -> String {
@@ -95,6 +96,7 @@ impl Section {
             Section::Devices => t!("settings-devices"),
             Section::Agents => t!("settings-agents"),
             Section::Updates => t!("settings-updates"),
+            Section::Advanced => t!("settings-advanced"),
         }
     }
 
@@ -108,6 +110,7 @@ impl Section {
             Section::Devices => Lucide::Monitor,
             Section::Agents => Lucide::Bot,
             Section::Updates => Lucide::RefreshCw,
+            Section::Advanced => Lucide::Wrench,
         }
     }
 
@@ -121,6 +124,7 @@ impl Section {
             Section::Devices => oklch(0.58, 0.02, 260.),
             Section::Agents => oklch(0.70, 0.16, 55.),
             Section::Updates => oklch(0.64, 0.16, 150.),
+            Section::Advanced => oklch(0.55, 0.03, 280.),
         })
     }
 }
@@ -607,6 +611,7 @@ impl SettingsView {
             Section::Devices => self.devices(window, cx),
             Section::Agents => self.agents(cx),
             Section::Updates => self.updates(cx),
+            Section::Advanced => self.advanced(cx),
         }
     }
 
@@ -996,6 +1001,39 @@ impl SettingsView {
                 |s| s.check_for_updates = !s.check_for_updates,
             )])
             .into_any_element(),
+        ]
+    }
+
+    /// The log, to send with a bug report.
+    fn advanced(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![
+            v_flex()
+                .gap_1p5()
+                .child(titled(
+                    t!("settings-log"),
+                    group([
+                        self.action_row(
+                            "settings-log-open",
+                            t!("settings-log-open"),
+                            |_, _, _| crate::logs::open(),
+                            cx,
+                        ),
+                        self.action_row(
+                            "settings-log-copy",
+                            t!("settings-log-copy"),
+                            |this, _, cx| {
+                                let notice = match crate::logs::copy(cx) {
+                                    true => t!("settings-log-copied"),
+                                    false => t!("settings-log-missing"),
+                                };
+                                this.show_notice(notice, cx);
+                            },
+                            cx,
+                        ),
+                    ]),
+                ))
+                .child(note(t!("settings-log-note")))
+                .into_any_element(),
         ]
     }
 

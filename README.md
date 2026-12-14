@@ -219,6 +219,21 @@ The app updates itself where it can replace its own files:
 Anywhere else, such as running from the DMG or a folder you can't write
 to, the app tells you about the new version and links to its download page.
 
+### Reporting a bug
+
+Attach the app's log to the [issue](https://github.com/johnthecat/work-chat/issues):
+**Settings → Advanced → Copy Log File to Clipboard** copies it (the file on
+macOS, its text elsewhere), and **Open Log** shows it. It records what you
+did in the app (sent a message, changed a setting, joined a call) and every
+warning and error, but no messages, names, addresses or files. People,
+chats and servers appear as short codes that change each time the app
+starts.
+
+The log is readable only by you. It is moved aside at 5 MB, and the last
+four old files are kept. It lives in `~/Library/Logs/work-chat` on macOS,
+`~/.local/state/work-chat/logs` on Linux and `%LOCALAPPDATA%\work-chat\logs`
+on Windows.
+
 ### AI agents (MCP)
 
 Any AI agent that supports MCP can use Work Chat through the

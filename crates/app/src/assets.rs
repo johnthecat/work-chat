@@ -43,6 +43,7 @@ gpui_kit_assets::icon_assets!(
         Clock,
         Globe,
         Languages,
+        Wrench,
         KeyRound,
         ListTree,
         ListChecks,

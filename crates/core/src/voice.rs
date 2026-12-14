@@ -160,25 +160,40 @@ pub fn waveform(samples: &[f32], bars: usize) -> Vec<f32> {
 impl crate::timeline::RoomTimeline {
     /// Send a voice message through the send queue.
     pub async fn send_voice(&self, voice: Voice, reply_to: Option<OwnedEventId>) -> Result<()> {
-        use matrix_sdk::{
-            attachment::{AttachmentInfo, BaseAudioInfo},
-            ruma::UInt,
-        };
-        use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource};
+        crate::activity::act(
+            format!(
+                "send voice message: {} seconds, reply {}, {}",
+                voice.samples / 48_000,
+                reply_to.is_some(),
+                self.place()
+            ),
+            async move {
+                use matrix_sdk::{
+                    attachment::{AttachmentInfo, BaseAudioInfo},
+                    ruma::UInt,
+                };
+                use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource};
 
-        let bytes = voice.to_ogg()?;
-        let info = AttachmentInfo::Voice(BaseAudioInfo {
-            duration: Some(voice.duration()),
-            size: UInt::new(bytes.len() as u64),
-            waveform: Some(voice.waveform),
-        });
-        let config = AttachmentConfig { info: Some(info), in_reply_to: reply_to, ..Default::default() };
-        let mime: mime_guess::Mime = "audio/ogg".parse().context("the audio type")?;
-        self.timeline
-            .send_attachment(AttachmentSource::Data { bytes, filename: "Voice message.ogg".to_owned() }, mime, config)
-            .use_send_queue()
-            .await
-            .context("sending the voice message")
+                let bytes = voice.to_ogg()?;
+                let info = AttachmentInfo::Voice(BaseAudioInfo {
+                    duration: Some(voice.duration()),
+                    size: UInt::new(bytes.len() as u64),
+                    waveform: Some(voice.waveform),
+                });
+                let config = AttachmentConfig { info: Some(info), in_reply_to: reply_to, ..Default::default() };
+                let mime: mime_guess::Mime = "audio/ogg".parse().context("the audio type")?;
+                self.timeline
+                    .send_attachment(
+                        AttachmentSource::Data { bytes, filename: "Voice message.ogg".to_owned() },
+                        mime,
+                        config,
+                    )
+                    .use_send_queue()
+                    .await
+                    .context("sending the voice message")
+            },
+        )
+        .await
     }
 }
 

@@ -29,16 +29,19 @@ const CLIENT_NAME: &str = "Work Chat";
 
 /// Sign in with a username (or full `@user:server` ID) and password.
 pub async fn login_password(homeserver: &str, username: &str, password: &str) -> Result<Session> {
-    let (client, store) = new_client(homeserver).await?;
-    let result = client
-        .matrix_auth()
-        .login_username(username, password)
-        .initial_device_display_name(DEVICE_DISPLAY_NAME)
-        .request_refresh_token()
-        .send()
-        .await
-        .context("sign-in failed");
-    finish(client, store, result.map(drop)).await
+    crate::activity::act("sign in with a password".to_owned(), async move {
+        let (client, store) = new_client(homeserver).await?;
+        let result = client
+            .matrix_auth()
+            .login_username(username, password)
+            .initial_device_display_name(DEVICE_DISPLAY_NAME)
+            .request_refresh_token()
+            .send()
+            .await
+            .context("sign-in failed");
+        finish(client, store, result.map(drop)).await
+    })
+    .await
 }
 
 /// Sign in through the homeserver's web page: OAuth 2.0 when the server
@@ -53,19 +56,22 @@ pub async fn login_browser(
     open_url: impl Fn(Url) + Send + Sync + 'static,
     cancelled: impl Future<Output = ()> + Send,
 ) -> Result<Session> {
-    let (client, store) = new_client(homeserver).await?;
-    let attempt = async {
-        if client.oauth().server_metadata().await.is_ok() {
-            login_oauth(&client, open_url).await
-        } else {
-            login_sso(&client, open_url).await
-        }
-    };
-    let result = tokio::select! {
-        result = attempt => result,
-        () = cancelled => Err(anyhow::anyhow!("sign-in was cancelled")),
-    };
-    finish(client, store, result).await
+    crate::activity::act("sign in through the browser".to_owned(), async move {
+        let (client, store) = new_client(homeserver).await?;
+        let attempt = async {
+            if client.oauth().server_metadata().await.is_ok() {
+                login_oauth(&client, open_url).await
+            } else {
+                login_sso(&client, open_url).await
+            }
+        };
+        let result = tokio::select! {
+            result = attempt => result,
+            () = cancelled => Err(anyhow::anyhow!("sign-in was cancelled")),
+        };
+        finish(client, store, result).await
+    })
+    .await
 }
 
 async fn login_oauth(client: &Client, open_url: impl Fn(Url)) -> Result<()> {

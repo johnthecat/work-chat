@@ -73,6 +73,13 @@ settings-privacy = Privacy and security
 settings-devices = Devices
 settings-agents = AI agents
 settings-updates = Updates
+settings-advanced = Advanced
+settings-log = Log
+settings-log-open = Open Log
+settings-log-copy = Copy Log File to Clipboard
+settings-log-copied = Copied the log: paste it into a bug report.
+settings-log-missing = There is no log yet.
+settings-log-note = The log records what you do in Work Chat and what goes wrong, for bug reports. It holds no messages, names, addresses or files: people and chats appear as short codes that change each time the app starts.
 
 # The app's language: the system's, or one picked. Each language is listed
 # by its own name, with its name in the current language beside it.

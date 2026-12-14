@@ -6,6 +6,7 @@
 //! never polls an SDK stream itself.
 
 mod actions;
+pub mod activity;
 pub mod agent_messages;
 pub mod alerts;
 pub mod call;
@@ -42,8 +43,8 @@ pub mod voice;
 pub use feed::Feed;
 pub use session::{RecoveryStatus, Session};
 pub use store::{
-    Migration, agent_logs_dir, load_agents, lock_single_instance, migrate_from_old_name, save_agents, webview_dir,
-    wipe_opened_files,
+    Migration, agent_logs_dir, load_agents, lock_single_instance, logs_dir, migrate_from_old_name, save_agents,
+    webview_dir, wipe_opened_files,
 };
 
 /// Re-exported so the UI can apply diffs without depending on the SDK directly.

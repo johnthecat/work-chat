@@ -274,15 +274,18 @@ impl Session {
 
     /// Change a room's name and topic (only what differs is sent).
     pub async fn update_room(&self, room_id: &RoomId, name: &str, topic: &str) -> Result<()> {
-        let room = self.room(room_id)?;
-        let (name, topic) = (name.trim(), topic.trim());
-        if room.name().as_deref().unwrap_or_default() != name {
-            room.set_name(name.to_owned()).await.context("renaming the room")?;
-        }
-        if room.topic().as_deref().unwrap_or_default() != topic {
-            room.set_room_topic(topic).await.context("changing the description")?;
-        }
-        Ok(())
+        crate::activity::act(format!("edit name and topic: room {room_id}"), async move {
+            let room = self.room(room_id)?;
+            let (name, topic) = (name.trim(), topic.trim());
+            if room.name().as_deref().unwrap_or_default() != name {
+                room.set_name(name.to_owned()).await.context("renaming the room")?;
+            }
+            if room.topic().as_deref().unwrap_or_default() != topic {
+                room.set_room_topic(topic).await.context("changing the description")?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// The user's own display name, as the server has it.
@@ -306,39 +309,61 @@ impl Session {
     /// image file. Photos are not encrypted: anyone who can see the profile
     /// or room can see them.
     pub async fn set_photo(&self, room_id: Option<&RoomId>, path: &std::path::Path) -> Result<()> {
-        const MAX_BYTES: u64 = 10 * 1024 * 1024;
-        let mime = mime_guess::from_path(path).first_or_octet_stream();
-        anyhow::ensure!(mime.type_() == mime_guess::mime::IMAGE, "pick an image file");
-        let size = tokio::fs::metadata(path).await.context("reading the image")?.len();
-        anyhow::ensure!(size <= MAX_BYTES, "the image is larger than 10 MB");
-        let data = tokio::fs::read(path).await.context("reading the image")?;
-        match room_id {
-            Some(room_id) => {
-                self.room(room_id)?.upload_avatar(&mime, data, None).await.context("changing the room photo")?;
-            }
-            None => {
-                self.client().account().upload_avatar(&mime, data).await.context("changing your photo")?;
-            }
-        }
-        Ok(())
+        crate::activity::act(
+            room_id
+                .map_or_else(|| "change own photo".to_owned(), |room_id| format!("change room photo: room {room_id}")),
+            async move {
+                const MAX_BYTES: u64 = 10 * 1024 * 1024;
+                let mime = mime_guess::from_path(path).first_or_octet_stream();
+                anyhow::ensure!(mime.type_() == mime_guess::mime::IMAGE, "pick an image file");
+                let size = tokio::fs::metadata(path).await.context("reading the image")?.len();
+                anyhow::ensure!(size <= MAX_BYTES, "the image is larger than 10 MB");
+                let data = tokio::fs::read(path).await.context("reading the image")?;
+                match room_id {
+                    Some(room_id) => {
+                        self.room(room_id)?
+                            .upload_avatar(&mime, data, None)
+                            .await
+                            .context("changing the room photo")?;
+                    }
+                    None => {
+                        self.client().account().upload_avatar(&mime, data).await.context("changing your photo")?;
+                    }
+                }
+                Ok(())
+            },
+        )
+        .await
     }
 
     /// Set the user's name and status, written into the display name as
     /// "Name | Status" (see [`crate::status`]).
     pub async fn set_display_name(&self, name: &str, status: &str) -> Result<()> {
-        let name = name.trim();
-        anyhow::ensure!(!name.is_empty(), "the name can't be empty");
-        anyhow::ensure!(!name.contains('|'), "the name can't have \u{201c}|\u{201d} in it: it sets off the status");
-        let full = crate::status::join(name, status);
-        self.client().account().set_display_name(Some(&full)).await.context("changing your name")?;
-        Ok(())
+        crate::activity::act(
+            format!("change own name and status: status set {}", !status.trim().is_empty()),
+            async move {
+                let name = name.trim();
+                anyhow::ensure!(!name.is_empty(), "the name can't be empty");
+                anyhow::ensure!(
+                    !name.contains('|'),
+                    "the name can't have \u{201c}|\u{201d} in it: it sets off the status"
+                );
+                let full = crate::status::join(name, status);
+                self.client().account().set_display_name(Some(&full)).await.context("changing your name")?;
+                Ok(())
+            },
+        )
+        .await
     }
 
     /// Give someone a role (power level) in a room.
     pub async fn set_power_level(&self, room_id: &RoomId, user_id: &UserId, level: i64) -> Result<()> {
-        let level = matrix_sdk::ruma::Int::new(level).context("that role level is out of range")?;
-        self.room(room_id)?.update_power_levels(vec![(user_id, level)]).await.context("changing the role")?;
-        Ok(())
+        crate::activity::act(format!("change role to level {level}: {user_id}, room {room_id}"), async move {
+            let level = matrix_sdk::ruma::Int::new(level).context("that role level is out of range")?;
+            self.room(room_id)?.update_power_levels(vec![(user_id, level)]).await.context("changing the role")?;
+            Ok(())
+        })
+        .await
     }
 
     /// A user's profile, as seen in `room` when given (room-specific name and

@@ -73,6 +73,13 @@ settings-privacy = الخصوصية والأمان
 settings-devices = الأجهزة
 settings-agents = وكلاء الذكاء الاصطناعي
 settings-updates = التحديثات
+settings-advanced = متقدّم
+settings-log = السجل
+settings-log-open = فتح السجل
+settings-log-copy = نسخ ملف السجل إلى الحافظة
+settings-log-copied = تم نسخ السجل: الصقه في بلاغ الخطأ.
+settings-log-missing = لا يوجد سجل بعد.
+settings-log-note = يسجّل السجل ما تفعله في Work Chat وما يحدث من أخطاء، لإرفاقه ببلاغات الأخطاء. لا يحتوي على رسائل أو أسماء أو عناوين أو ملفات: يظهر الأشخاص والمحادثات كرموز قصيرة تتغير مع كل تشغيل للتطبيق.
 
 # The app's language: the system's, or one picked. Each language is listed
 # by its own name, with its name in the current language beside it.

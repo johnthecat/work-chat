@@ -196,33 +196,43 @@ impl Session {
 
     /// Ask the user's other devices to verify this one.
     pub async fn verify_this_device(&self) -> Result<Verification> {
-        let encryption = self.client().encryption();
-        let identity = encryption
-            .get_user_identity(&self.user_id())
-            .await
-            .context("reading the account's identity")?
-            .context("this account has no cross-signing identity yet; set it up on another device first")?;
-        let request =
-            identity.request_verification_with_methods(methods()).await.context("sending the verification request")?;
-        Ok(Verification { request, client: self.client().clone() })
+        crate::activity::act("verify this session".to_owned(), async move {
+            let encryption = self.client().encryption();
+            let identity = encryption
+                .get_user_identity(&self.user_id())
+                .await
+                .context("reading the account's identity")?
+                .context("this account has no cross-signing identity yet; set it up on another device first")?;
+            let request = identity
+                .request_verification_with_methods(methods())
+                .await
+                .context("sending the verification request")?;
+            Ok(Verification { request, client: self.client().clone() })
+        })
+        .await
     }
 
     /// Ask another person to verify each other. Uses the direct chat with
     /// them, creating one if there is none.
     pub async fn verify_user(&self, user_id: &UserId) -> Result<Verification> {
-        if user_id == self.user_id() {
-            return self.verify_this_device().await;
-        }
-        let identity = self
-            .client()
-            .encryption()
-            .request_user_identity(user_id)
-            .await
-            .context("fetching their identity")?
-            .context("this person has not set up secure messaging yet")?;
-        let request =
-            identity.request_verification_with_methods(methods()).await.context("sending the verification request")?;
-        Ok(Verification { request, client: self.client().clone() })
+        crate::activity::act(format!("verify person: {user_id}"), async move {
+            if user_id == self.user_id() {
+                return self.verify_this_device().await;
+            }
+            let identity = self
+                .client()
+                .encryption()
+                .request_user_identity(user_id)
+                .await
+                .context("fetching their identity")?
+                .context("this person has not set up secure messaging yet")?;
+            let request = identity
+                .request_verification_with_methods(methods())
+                .await
+                .context("sending the verification request")?;
+            Ok(Verification { request, client: self.client().clone() })
+        })
+        .await
     }
 }
 
@@ -315,42 +325,57 @@ impl Verification {
 
     /// Accept someone else's request.
     pub async fn accept(&self) -> Result<()> {
-        self.request.accept_with_methods(methods()).await.context("accepting the request")
+        crate::activity::act("verification: accept".to_owned(), async move {
+            self.request.accept_with_methods(methods()).await.context("accepting the request")
+        })
+        .await
     }
 
     /// The emoji match on both sides, or the other device confirmed it
     /// scanned our code.
     pub async fn confirm(&self) -> Result<()> {
-        if let Some(qr) = self.qr().await.filter(QrVerification::has_been_scanned) {
-            return qr.confirm().await.context("confirming");
-        }
-        self.sas().await?.confirm().await.context("confirming")
+        crate::activity::act("verification: they match".to_owned(), async move {
+            if let Some(qr) = self.qr().await.filter(QrVerification::has_been_scanned) {
+                return qr.confirm().await.context("confirming");
+            }
+            self.sas().await?.confirm().await.context("confirming")
+        })
+        .await
     }
 
     /// The emoji differ, or the other device did not confirm the scan:
     /// someone may be intercepting. Ends the verification.
     pub async fn mismatch(&self) -> Result<()> {
-        if let Some(qr) = self.qr().await {
-            return qr.cancel().await.context("reporting the mismatch");
-        }
-        self.sas().await?.mismatch().await.context("reporting the mismatch")
+        crate::activity::act("verification: they don't match".to_owned(), async move {
+            if let Some(qr) = self.qr().await {
+                return qr.cancel().await.context("reporting the mismatch");
+            }
+            self.sas().await?.mismatch().await.context("reporting the mismatch")
+        })
+        .await
     }
 
     /// Compare emoji instead of scanning the QR code.
     pub async fn use_emoji(&self) -> Result<()> {
-        self.request.start_sas().await.context("starting the emoji comparison")?;
-        Ok(())
+        crate::activity::act("verification: compare emoji".to_owned(), async move {
+            self.request.start_sas().await.context("starting the emoji comparison")?;
+            Ok(())
+        })
+        .await
     }
 
     /// Decline or stop the verification.
     pub async fn cancel(&self) -> Result<()> {
-        if let Ok(sas) = self.sas().await {
-            return sas.cancel().await.context("cancelling");
-        }
-        if let Some(qr) = self.qr().await {
-            return qr.cancel().await.context("cancelling");
-        }
-        self.request.cancel().await.context("cancelling")
+        crate::activity::act("verification: cancel".to_owned(), async move {
+            if let Ok(sas) = self.sas().await {
+                return sas.cancel().await.context("cancelling");
+            }
+            if let Some(qr) = self.qr().await {
+                return qr.cancel().await.context("cancelling");
+            }
+            self.request.cancel().await.context("cancelling")
+        })
+        .await
     }
 
     async fn sas(&self) -> Result<SasVerification> {
@@ -515,18 +540,21 @@ impl Session {
     /// Accept someone's new identity: trust it from now on, dropping an old
     /// verification it broke. Verifying them again is the safer choice.
     pub async fn accept_identity(&self, user_id: &UserId) -> Result<()> {
-        let identity = self
-            .client()
-            .encryption()
-            .get_user_identity(user_id)
-            .await
-            .context("loading their identity")?
-            .context("they have no identity to accept")?;
-        if identity.has_verification_violation() {
-            identity.withdraw_verification().await.context("dropping the old verification")?;
-        } else {
-            identity.pin().await.context("accepting the new identity")?;
-        }
-        Ok(())
+        crate::activity::act(format!("accept new identity: {user_id}"), async move {
+            let identity = self
+                .client()
+                .encryption()
+                .get_user_identity(user_id)
+                .await
+                .context("loading their identity")?
+                .context("they have no identity to accept")?;
+            if identity.has_verification_violation() {
+                identity.withdraw_verification().await.context("dropping the old verification")?;
+            } else {
+                identity.pin().await.context("accepting the new identity")?;
+            }
+            Ok(())
+        })
+        .await
     }
 }

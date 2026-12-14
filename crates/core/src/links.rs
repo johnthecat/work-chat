@@ -81,8 +81,11 @@ impl Session {
 
     /// Join a room by ID or alias (a link someone shared).
     pub async fn join_by_link(&self, room: &OwnedRoomOrAliasId, via: Vec<OwnedServerName>) -> Result<OwnedRoomId> {
-        let joined = self.client().join_room_by_id_or_alias(room, &via).await.context("joining the room")?;
-        Ok(joined.room_id().to_owned())
+        crate::activity::act(format!("join by link: {room}"), async move {
+            let joined = self.client().join_room_by_id_or_alias(room, &via).await.context("joining the room")?;
+            Ok(joined.room_id().to_owned())
+        })
+        .await
     }
 }
 

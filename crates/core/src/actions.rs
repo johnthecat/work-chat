@@ -8,40 +8,51 @@ use matrix_sdk::{
     ruma::{RoomId, api::client::receipt::create_receipt::v3::ReceiptType, events::receipt::ReceiptThread},
 };
 
-use crate::Session;
+use crate::{Session, activity::act};
 
 impl Session {
     /// Marks everything in the room as read, thread replies included, and
     /// clears the "marked unread" flag.
     pub async fn mark_room_read(&self, room_id: &RoomId) -> Result<()> {
-        let room = self.room(room_id)?;
-        mark_all_read(&room).await?;
-        mark_fully_read(&room).await
+        act(format!("mark read: room {room_id}"), async {
+            let room = self.room(room_id)?;
+            mark_all_read(&room).await?;
+            mark_fully_read(&room).await
+        })
+        .await
     }
 
     /// Flags the room as unread (MSC2867), shown as an unread dot until opened.
     pub async fn mark_room_unread(&self, room_id: &RoomId) -> Result<()> {
-        Ok(self.room(room_id)?.set_unread_flag(true).await?)
+        act(format!("mark unread: room {room_id}"), async { Ok(self.room(room_id)?.set_unread_flag(true).await?) })
+            .await
     }
 
     /// Pins the room to the top of the list (the `m.favourite` tag).
     pub async fn set_room_pinned(&self, room_id: &RoomId, pinned: bool) -> Result<()> {
-        Ok(self.room(room_id)?.set_is_favourite(pinned, None).await?)
+        act(format!("pin chat ({pinned}): room {room_id}"), async {
+            Ok(self.room(room_id)?.set_is_favourite(pinned, None).await?)
+        })
+        .await
     }
 
     /// Moves the room to the bottom of the list (the `m.lowpriority` tag).
     pub async fn set_room_low_priority(&self, room_id: &RoomId, low: bool) -> Result<()> {
-        Ok(self.room(room_id)?.set_is_low_priority(low, None).await?)
+        act(format!("low priority ({low}): room {room_id}"), async {
+            Ok(self.room(room_id)?.set_is_low_priority(low, None).await?)
+        })
+        .await
     }
 
     pub async fn set_room_muted(&self, room_id: &RoomId, muted: bool) -> Result<()> {
-        self.set_room_notifications(room_id, if muted { Some(RoomNotificationMode::Mute) } else { None }).await
+        let mode = muted.then_some(RoomNotificationMode::Mute);
+        act(format!("mute ({muted}): room {room_id}"), self.set_room_notifications(room_id, mode)).await
     }
 
     /// Notify only for mentions and keywords, or for everything again.
     pub async fn set_room_mentions_only(&self, room_id: &RoomId, on: bool) -> Result<()> {
         let mode = on.then_some(RoomNotificationMode::MentionsAndKeywordsOnly);
-        self.set_room_notifications(room_id, mode).await
+        act(format!("mentions only ({on}): room {room_id}"), self.set_room_notifications(room_id, mode)).await
     }
 
     /// `None` goes back to the account's default for this kind of room.
@@ -67,35 +78,44 @@ impl Session {
         user_id: &matrix_sdk::ruma::UserId,
         reason: Option<&str>,
     ) -> Result<()> {
-        self.room(room_id)?.kick_user(user_id, reason).await.context("removing them")?;
-        Ok(())
+        act(format!("remove from room: {user_id}, room {room_id}, reason given: {}", reason.is_some()), async {
+            self.room(room_id)?.kick_user(user_id, reason).await.context("removing them")?;
+            Ok(())
+        })
+        .await
     }
 
     /// Remove someone and keep them out.
     pub async fn ban(&self, room_id: &RoomId, user_id: &matrix_sdk::ruma::UserId, reason: Option<&str>) -> Result<()> {
-        self.room(room_id)?.ban_user(user_id, reason).await.context("banning them")?;
-        Ok(())
+        act(format!("ban: {user_id}, room {room_id}, reason given: {}", reason.is_some()), async {
+            self.room(room_id)?.ban_user(user_id, reason).await.context("banning them")?;
+            Ok(())
+        })
+        .await
     }
 
     /// Hide (or show again) everything from someone, in every room.
     pub async fn set_ignored(&self, user_id: &matrix_sdk::ruma::UserId, ignored: bool) -> Result<()> {
-        let account = self.client().account();
-        if ignored {
-            account.ignore_user(user_id).await.context("ignoring them")?;
-        } else {
-            account.unignore_user(user_id).await.context("showing them again")?;
-        }
-        Ok(())
+        act(format!("ignore ({ignored}): {user_id}"), async {
+            let account = self.client().account();
+            if ignored {
+                account.ignore_user(user_id).await.context("ignoring them")?;
+            } else {
+                account.unignore_user(user_id).await.context("showing them again")?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Leaves a joined room, or declines an invitation.
     pub async fn leave_room(&self, room_id: &RoomId) -> Result<()> {
-        Ok(self.room(room_id)?.leave().await?)
+        act(format!("leave: room {room_id}"), async { Ok(self.room(room_id)?.leave().await?) }).await
     }
 
     /// Accepts an invitation.
     pub async fn join_room(&self, room_id: &RoomId) -> Result<()> {
-        Ok(self.room(room_id)?.join().await?)
+        act(format!("accept invitation: room {room_id}"), async { Ok(self.room(room_id)?.join().await?) }).await
     }
 
     /// A `https://matrix.to/#/…` link to the room.
@@ -175,16 +195,22 @@ impl Session {
 
     /// Replace the alert keywords with `keywords` (blank ones are dropped).
     pub async fn set_alert_keywords(&self, keywords: &[String]) -> Result<()> {
-        let settings = self.client().notification_settings().await;
-        let current = settings.enabled_keywords().await;
-        let wanted: Vec<String> =
-            keywords.iter().map(|keyword| keyword.trim().to_owned()).filter(|keyword| !keyword.is_empty()).collect();
-        for old in current.iter().filter(|old| !wanted.contains(old)) {
-            settings.remove_keyword(old).await.context("removing a keyword")?;
-        }
-        for new in wanted.into_iter().filter(|new| !current.contains(new)) {
-            settings.add_keyword(new).await.context("adding a keyword")?;
-        }
-        Ok(())
+        act(format!("set alert keywords: {} of them", keywords.len()), async {
+            let settings = self.client().notification_settings().await;
+            let current = settings.enabled_keywords().await;
+            let wanted: Vec<String> = keywords
+                .iter()
+                .map(|keyword| keyword.trim().to_owned())
+                .filter(|keyword| !keyword.is_empty())
+                .collect();
+            for old in current.iter().filter(|old| !wanted.contains(old)) {
+                settings.remove_keyword(old).await.context("removing a keyword")?;
+            }
+            for new in wanted.into_iter().filter(|new| !current.contains(new)) {
+                settings.add_keyword(new).await.context("adding a keyword")?;
+            }
+            Ok(())
+        })
+        .await
     }
 }

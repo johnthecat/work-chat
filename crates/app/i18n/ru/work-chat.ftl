@@ -73,6 +73,13 @@ settings-privacy = Конфиденциальность и безопаснос�
 settings-devices = Устройства
 settings-agents = ИИ-агенты
 settings-updates = Обновления
+settings-advanced = Дополнительно
+settings-log = Журнал
+settings-log-open = Открыть журнал
+settings-log-copy = Скопировать файл журнала
+settings-log-copied = Журнал скопирован: вставьте его в отчёт об ошибке.
+settings-log-missing = Журнала пока нет.
+settings-log-note = В журнал записывается, что вы делаете в Work Chat и что идёт не так, — для отчётов об ошибках. В нём нет сообщений, имён, адресов и файлов: люди и чаты записаны короткими кодами, которые меняются при каждом запуске.
 
 # The app's language: the system's, or one picked. Each language is listed
 # by its own name, with its name in the current language beside it.

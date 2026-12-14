@@ -329,6 +329,7 @@ impl Authority {
 
     /// Let an agent go: its tokens stop working at once.
     pub fn forget(&self, agent: &str) {
+        tracing::info!(target: "action", "AI agents: disconnect an agent");
         let mut state = self.state.lock().unwrap();
         state.saved.agents.retain(|grant| grant.id != agent);
         state.access.retain(|_, access| access.agent != agent);
@@ -347,12 +348,14 @@ impl Authority {
     }
 
     pub fn set_files(&self, files: bool) {
+        tracing::info!(target: "action", "AI agents: may download files {files}");
         let mut state = self.state.lock().unwrap();
         state.saved.files = files;
         self.save(&mut state).ok();
     }
 
     pub fn set_sending(&self, sending: Sending) {
+        tracing::info!(target: "action", "AI agents: may send {sending:?}");
         let mut state = self.state.lock().unwrap();
         state.saved.sending = sending;
         self.save(&mut state).ok();
@@ -366,6 +369,7 @@ impl Authority {
     /// Hide rooms from agents (saved once for them all).
     pub fn hide_rooms<'a>(&self, room_ids: impl IntoIterator<Item = &'a str>) {
         let mut state = self.state.lock().unwrap();
+        tracing::info!(target: "action", "AI agents: hide rooms");
         let rooms = &mut state.saved.hidden_rooms;
         for room_id in room_ids {
             if !rooms.iter().any(|room| room == room_id) {
@@ -377,6 +381,7 @@ impl Authority {
 
     /// Show a hidden room to agents again.
     pub fn show_room(&self, room_id: &str) {
+        tracing::info!(target: "action", "AI agents: show room {room_id}");
         let mut state = self.state.lock().unwrap();
         state.saved.hidden_rooms.retain(|room| room != room_id);
         self.save(&mut state).ok();
@@ -538,6 +543,7 @@ impl Authority {
         let (id_now, challenge) = (id.clone(), challenge.to_owned());
         tokio::spawn(async move {
             let allowed = allowed && matches!(tokio::time::timeout(CONSENT_TTL, answer).await, Ok(Ok(true)));
+            tracing::info!(target: "action", "AI agents: connection allowed {allowed}");
             let mut state = this.state.lock().unwrap();
             let outcome = if allowed {
                 let code = random_token();
