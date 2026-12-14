@@ -40,6 +40,10 @@ use crate::{
 };
 
 const AVATAR: f32 = 34.;
+/// Between a sender's avatar and their message.
+const AVATAR_GAP: f32 = 8.;
+/// On each side of a message's row, within the row's inset.
+const MESSAGE_INSET: f32 = 4.;
 const MAX_MEDIA: f32 = 380.;
 /// A picture at least this wide gives its bubble its width; a narrower one
 /// would squeeze its caption.
@@ -452,13 +456,13 @@ fn bubble_row(
 
     let row = h_flex()
         .w_full()
-        .px_4()
+        .px(px(MESSAGE_INSET))
         .items_end()
-        .gap_2()
+        .gap(px(AVATAR_GAP))
         .when(own, |this| this.justify_end())
         // One's own messages keep clear of the others' avatars, so all
         // bubbles start no further left than the others' do.
-        .when(own && !is_direct, |this| this.pl(px(16. + AVATAR + 8.)))
+        .when(own && !is_direct, |this| this.pl(px(MESSAGE_INSET + AVATAR + AVATAR_GAP)))
         .children(avatar_slot)
         .child(bubble);
     let row = if highlighted {
