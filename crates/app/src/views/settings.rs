@@ -1,6 +1,6 @@
 //! The settings window: a window of its own, its sections listed down the
-//! side (the account, appearance, notifications, privacy and security,
-//! devices, AI agents, updates), each shown as rounded groups of rows. The
+//! side (the account, appearance, language, notifications, privacy and
+//! security, devices, AI agents, updates), each shown as rounded groups of rows. The
 //! rail's quick menu keeps the most used of these.
 
 use std::path::PathBuf;
@@ -60,6 +60,7 @@ pub const KEY_CONTEXT: &str = "Settings";
 pub enum Section {
     Account,
     Appearance,
+    Language,
     Notifications,
     Privacy,
     Devices,
@@ -70,7 +71,14 @@ pub enum Section {
 impl Section {
     /// Below the account, in groups divided by a gap.
     const GROUPS: [&[Section]; 2] = [
-        &[Section::Appearance, Section::Notifications, Section::Privacy, Section::Devices, Section::Agents],
+        &[
+            Section::Appearance,
+            Section::Language,
+            Section::Notifications,
+            Section::Privacy,
+            Section::Devices,
+            Section::Agents,
+        ],
         &[Section::Updates],
     ];
 
@@ -78,6 +86,7 @@ impl Section {
         match self {
             Section::Account => t!("settings-account"),
             Section::Appearance => t!("settings-appearance"),
+            Section::Language => t!("settings-language"),
             Section::Notifications => t!("settings-notifications"),
             Section::Privacy => t!("settings-privacy"),
             Section::Devices => t!("settings-devices"),
@@ -90,6 +99,7 @@ impl Section {
         match self {
             Section::Account => Lucide::CircleUser,
             Section::Appearance => Lucide::Palette,
+            Section::Language => Lucide::Languages,
             Section::Notifications => Lucide::Bell,
             Section::Privacy => Lucide::Lock,
             Section::Devices => Lucide::Monitor,
@@ -103,6 +113,7 @@ impl Section {
         hsla(match self {
             Section::Account | Section::Privacy => oklch(0.60, 0.17, 255.),
             Section::Appearance => oklch(0.60, 0.20, 300.),
+            Section::Language => oklch(0.62, 0.15, 200.),
             Section::Notifications => oklch(0.63, 0.21, 25.),
             Section::Devices => oklch(0.58, 0.02, 260.),
             Section::Agents => oklch(0.70, 0.16, 55.),
@@ -144,6 +155,22 @@ pub fn notification_choices() -> [(String, NotificationContent); 4] {
         (t!("notify-hidden"), NotificationContent::Hidden),
         (t!("notify-off"), NotificationContent::Off),
     ]
+}
+
+/// A language's name in the language shown, by its tag.
+fn language_name(tag: &str) -> String {
+    match tag {
+        "en" => t!("language-en"),
+        "zh-CN" => t!("language-zh-CN"),
+        "hi" => t!("language-hi"),
+        "es" => t!("language-es"),
+        "ar" => t!("language-ar"),
+        "fr" => t!("language-fr"),
+        "bn" => t!("language-bn"),
+        "pt-BR" => t!("language-pt-BR"),
+        "ru" => t!("language-ru"),
+        _ => tag.to_owned(),
+    }
 }
 
 /// A theme's name, under its preview.
@@ -323,7 +350,9 @@ impl SettingsView {
             return;
         }
         let session = self.session.clone();
-        let keywords: Vec<String> = typed.split(',').map(str::to_owned).collect();
+        // Commas as each language types them: Chinese full-width and
+        // enumeration commas, the Arabic comma.
+        let keywords: Vec<String> = typed.split([',', '，', '、', '،']).map(str::to_owned).collect();
         runtime::run(cx, async move { session.set_alert_keywords(&keywords).await }, move |this, result, cx| {
             match result {
                 Ok(()) => {
@@ -581,6 +610,7 @@ impl SettingsView {
         match self.section {
             Section::Account => self.account(cx),
             Section::Appearance => self.appearance(cx),
+            Section::Language => self.language(cx),
             Section::Notifications => self.notifications(cx),
             Section::Privacy => self.privacy(cx),
             Section::Devices => self.devices(window, cx),
@@ -703,6 +733,94 @@ impl SettingsView {
                     }
                 })
         }))
+    }
+
+    /// The system's language, then each the app has, by its own name and
+    /// its name in the language shown. A change shows after a restart.
+    fn language(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let saved = crate::settings::get(cx).language.clone();
+        let row =
+            |ix: usize, choice: Option<&'static str>, name: SharedString, local: Option<String>| {
+                h_flex()
+                    .id(("language", ix))
+                    .gap_3()
+                    .px_4()
+                    .py_2p5()
+                    .cursor_pointer()
+                    .hover(|this| this.bg(theme::hover()))
+                    .child(
+                        v_flex().flex_1().min_w_0().child(name).children(
+                            local.map(|local| div().text_small().text_color(theme::text_muted()).child(local)),
+                        ),
+                    )
+                    .child(radio(saved.as_deref() == choice))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        if event.standard_click() {
+                            this.pick_language(choice, window, cx);
+                        }
+                    }))
+            };
+        let system = row(0, None, t!("language-system").into(), None);
+        let languages = crate::i18n::LANGUAGES.iter().enumerate().map(|(ix, language)| {
+            let local = language_name(language.tag);
+            let local = (local != language.name).then_some(local);
+            row(ix + 1, Some(language.tag), language.name.into(), local)
+        });
+        let mut page = vec![group([system]).into_any_element(), group(languages).into_any_element()];
+        if !crate::i18n::shows(saved.as_deref()) {
+            page.push(
+                v_flex()
+                    .gap_1p5()
+                    .child(group([self.action_row(
+                        "settings-language-restart",
+                        t!("language-restart"),
+                        |this, _, cx| this.restart(cx),
+                        cx,
+                    )]))
+                    .child(note(t!("language-restart-pending")))
+                    .into_any_element(),
+            );
+        }
+        page
+    }
+
+    /// Keep `language` as the setting, and offer to restart into it.
+    fn pick_language(&mut self, language: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::settings::get(cx).language.as_deref() == language {
+            return;
+        }
+        crate::settings::update(cx, |s| s.language = language.map(ToOwned::to_owned));
+        if crate::i18n::shows(language) {
+            return;
+        }
+        use gpui_component::WindowExt as _;
+        let view = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let view = view.clone();
+            alert
+                .title(t!("language-restart-title"))
+                .description(t!("language-restart-description"))
+                .confirm()
+                .close_button(true)
+                .keyboard(true)
+                .ok_text(t!("language-restart"))
+                .cancel_text(t!("language-restart-later"))
+                .on_ok(move |_, _, cx| {
+                    view.update(cx, |this, cx| this.restart(cx)).ok();
+                    true
+                })
+        });
+    }
+
+    /// Start the app again, in the language now set.
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        match work_chat_core::update::relaunch_this() {
+            Ok(()) => cx.quit(),
+            Err(error) => {
+                tracing::warn!("restarting failed: {error:#}");
+                self.show_notice(t!("language-restart-failed"), cx);
+            }
+        }
     }
 
     fn notifications(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

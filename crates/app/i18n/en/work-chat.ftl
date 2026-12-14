@@ -67,11 +67,33 @@ common-send = Send
 
 settings-account = Account
 settings-appearance = Appearance
+settings-language = Language
 settings-notifications = Notifications
 settings-privacy = Privacy and security
 settings-devices = Devices
 settings-agents = AI agents
 settings-updates = Updates
+
+# The app's language: the system's, or one picked. Each language is listed
+# by its own name, with its name in the current language beside it.
+language-system = Same as the system
+language-en = English
+language-zh-CN = Chinese (Simplified)
+language-hi = Hindi
+language-es = Spanish
+language-ar = Arabic
+language-fr = French
+language-bn = Bengali
+language-pt-BR = Portuguese (Brazil)
+language-ru = Russian
+# Asked after another language is picked: the app shows it once restarted.
+language-restart-title = Restart { -app-name }?
+language-restart-description = { -app-name } shows the new language after it restarts.
+language-restart = Restart
+language-restart-later = Later
+# Under the list, when the picked language isn't shown yet.
+language-restart-pending = The new language shows after { -app-name } restarts.
+language-restart-failed = Couldn’t restart { -app-name }. Quit it and open it again.
 
 notify-sender = Chat and sender
 notify-message = Chat, sender and message
@@ -287,6 +309,18 @@ app-photo-failed = Could not change the photo: { $error }
 
 format-today = Today
 format-yesterday = Yesterday
+# Dates, as chrono strftime patterns: %B the month's name, %-d the day,
+# %Y the year, %a the weekday's short name, %d/%m/%y the day, month and
+# year in two digits. The names come in the language; a translation sets
+# the order and the words around them.
+# A day this year, in date dividers: "March 3".
+format-date = %B %-d
+# A day in another year: "March 3, 2024".
+format-date-year = %B %-d, %Y
+# A day this week, in the chat list: "Mon".
+format-weekday = %a
+# An older day, in the chat list: "03/03/24".
+format-date-short = %d/%m/%y
 format-members = { $count ->
         [one] { $count } member
        *[other] { $count } members
@@ -712,7 +746,8 @@ chat-join-admit = Let in
 # " (3 more people too)", when others changed too.
 chat-identity-more-people = { $more ->
         [0] {""}
-       *[other] {" "}({ $more } more people too)
+        [one] {" "}(and { $more } more person)
+       *[other] {" "}(and { $more } more people)
     }
 chat-identity-changed-verified = { $name }’s verified identity has changed. Verify them again before sharing anything sensitive.{ chat-identity-more-people }
 chat-identity-changed = { $name }’s identity has changed. Make sure it is really them before sharing anything sensitive.{ chat-identity-more-people }

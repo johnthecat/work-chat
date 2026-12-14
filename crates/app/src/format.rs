@@ -11,6 +11,17 @@ pub fn time(timestamp_ms: u64) -> String {
     local(timestamp_ms).format("%H:%M").to_string()
 }
 
+/// `then` by a pattern from the translation, with month and weekday names
+/// in its language; the ISO date if the pattern is broken.
+fn date(then: DateTime<Local>, pattern: &str) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    match write!(text, "{}", then.format_localized(pattern, crate::i18n::date_locale())) {
+        Ok(()) => text,
+        Err(_) => then.format("%Y-%m-%d").to_string(),
+    }
+}
+
 /// Chat list: time today, weekday this week, else date.
 pub fn list_time(timestamp_ms: u64) -> String {
     let then = local(timestamp_ms);
@@ -19,9 +30,9 @@ pub fn list_time(timestamp_ms: u64) -> String {
     if days == 0 {
         then.format("%H:%M").to_string()
     } else if days < 7 {
-        then.format("%a").to_string()
+        date(then, &t!("format-weekday"))
     } else {
-        then.format("%d/%m/%y").to_string()
+        date(then, &t!("format-date-short"))
     }
 }
 
@@ -32,8 +43,8 @@ pub fn day(timestamp_ms: u64) -> String {
     match (now.date_naive() - then.date_naive()).num_days() {
         0 => t!("format-today"),
         1 => t!("format-yesterday"),
-        _ if then.year() == now.year() => then.format("%B %-d").to_string(),
-        _ => then.format("%B %-d, %Y").to_string(),
+        _ if then.year() == now.year() => date(then, &t!("format-date")),
+        _ => date(then, &t!("format-date-year")),
     }
 }
 

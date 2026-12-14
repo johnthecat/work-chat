@@ -42,6 +42,7 @@ gpui_kit_assets::icon_assets!(
         Upload,
         Clock,
         Globe,
+        Languages,
         KeyRound,
         ListTree,
         ListChecks,
@@ -98,5 +99,47 @@ impl AssetSource for AppAssets {
         paths.sort();
         paths.dedup();
         Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every icon the app's code names is embedded: an icon left out of the
+    /// list above draws blank, and nothing else would tell.
+    #[test]
+    fn every_icon_used_is_embedded() {
+        let embedded = AppAssets.list("icons/").unwrap();
+        let named = regex::Regex::new(r"\b(?:Lucide|IconName)::([A-Z][A-Za-z0-9]*)").unwrap();
+        let mut missing = std::collections::BTreeSet::new();
+        let mut dirs = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let code = std::fs::read_to_string(&path).unwrap();
+                    for name in named.captures_iter(&code) {
+                        // ShieldQuestionMark → shield-question-mark, Volume2 → volume-2.
+                        let mut file = String::new();
+                        for (ix, c) in name[1].char_indices() {
+                            let prev = name[1][..ix].chars().last();
+                            let starts_word = c.is_ascii_uppercase()
+                                || (c.is_ascii_digit() && prev.is_some_and(|p| !p.is_ascii_digit()));
+                            if ix > 0 && starts_word {
+                                file.push('-');
+                            }
+                            file.push(c.to_ascii_lowercase());
+                        }
+                        if !embedded.iter().any(|path| path.as_ref() == format!("icons/{file}.svg")) {
+                            missing.insert(name[1].to_owned());
+                        }
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "add these to ExtraIcons in assets.rs: {missing:?}");
     }
 }

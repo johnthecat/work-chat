@@ -68,6 +68,10 @@ pub struct Settings {
     /// set up once keep reaching it; picked when first turned on.
     pub ai_agents_port: Option<u16>,
     pub theme: ThemeChoice,
+    /// The language the app is shown in, by its tag (`fr`, `pt-BR`); `None`
+    /// to follow the system. A tag the app no longer has falls back the same
+    /// way.
+    pub language: Option<String>,
     /// A person picked after `@` goes into the composer as a chip, one
     /// block deleted whole, rather than as text that can be edited.
     pub mention_chips: bool,
@@ -103,6 +107,7 @@ impl Default for Settings {
             ai_agents: false,
             ai_agents_port: None,
             theme: ThemeChoice::default(),
+            language: None,
             mention_chips: false,
             check_for_updates: true,
             chat_list_width: None,

@@ -32,6 +32,9 @@ Ground rules for everything here:
 - **Live location:** show others', share your own for a set time.
 - **Rooms and people:** roles, room settings, spaces, reporting, presence.
 - **Platforms:** Linux and Windows versions of every macOS-only part.
+- **Languages:** English, Chinese (Simplified), Hindi, Spanish, Arabic,
+  French, Bengali, Portuguese (Brazil) and Russian, picked in Settings or
+  from the system (Fluent files; Arabic is laid out left to right).
 - **Releases and updates:** a tag builds, attests and publishes every
   platform; the app updates itself from signed releases.
 - **AI agents:** an MCP server with OAuth and per-agent logs, off by default;

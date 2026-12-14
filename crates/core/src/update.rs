@@ -41,8 +41,9 @@ use url::Url;
 
 use crate::store::{create_private_dir, data_dir};
 
-/// Passed to the new copy when the app restarts itself to finish an update:
-/// it waits for this one to let go of the single-instance lock.
+/// Passed to the new copy when the app restarts itself, to finish an update
+/// or to show another language: it waits for this one to let go of the
+/// single-instance lock.
 pub const RELAUNCH_ARG: &str = "--relaunched-after-update";
 
 /// The largest file an update may be. Far above the app's size; a bound on
@@ -362,12 +363,7 @@ impl Installed {
 
     fn at(exe: &Path) -> std::result::Result<Self, CannotUpdate> {
         let path = if cfg!(target_os = "macos") {
-            let bundle = exe.parent().and_then(Path::parent).and_then(Path::parent);
-            let bundle = bundle.filter(|bundle| {
-                bundle.extension().is_some_and(|ext| ext == "app")
-                    && exe.parent().is_some_and(|dir| dir.ends_with("Contents/MacOS"))
-            });
-            let Some(bundle) = bundle else {
+            let Some(bundle) = bundle_of(exe) else {
                 return Err(CannotUpdate::NotInstalled);
             };
             let text = bundle.to_string_lossy();
@@ -455,17 +451,40 @@ impl Installed {
 
     /// Start the installed app (after an update) once this copy has quit.
     pub fn relaunch(&self) -> Result<()> {
-        let mut command = if cfg!(target_os = "macos") {
-            let mut open = std::process::Command::new("/usr/bin/open");
-            // A new instance, even while this one is still quitting.
-            open.arg("-n").arg(&self.path).arg("--args");
-            open
-        } else {
-            std::process::Command::new(&self.path)
-        };
-        command.arg(RELAUNCH_ARG).spawn().context("starting the new version")?;
-        Ok(())
+        launch(&self.path).context("starting the new version")
     }
+}
+
+/// Start this copy of the app again, from wherever it runs, once this one
+/// has quit: its `.app` bundle on macOS when it is in one, else its
+/// executable.
+pub fn relaunch_this() -> Result<()> {
+    let exe = std::env::current_exe().and_then(|exe| exe.canonicalize()).context("finding the app")?;
+    let path = if cfg!(target_os = "macos") { bundle_of(&exe).unwrap_or(&exe) } else { &exe };
+    launch(path).context("starting the app again")
+}
+
+/// The `.app` bundle an executable is in, on macOS.
+fn bundle_of(exe: &Path) -> Option<&Path> {
+    let bundle = exe.parent().and_then(Path::parent).and_then(Path::parent)?;
+    let in_bundle = bundle.extension().is_some_and(|ext| ext == "app")
+        && exe.parent().is_some_and(|dir| dir.ends_with("Contents/MacOS"));
+    in_bundle.then_some(bundle)
+}
+
+/// Start the app at `path` (a bundle on macOS), telling it to wait for
+/// this copy to quit.
+fn launch(path: &Path) -> Result<()> {
+    let mut command = if path.extension().is_some_and(|ext| ext == "app") {
+        let mut open = std::process::Command::new("/usr/bin/open");
+        // A new instance, even while this one is still quitting.
+        open.arg("-n").arg(path).arg("--args");
+        open
+    } else {
+        std::process::Command::new(path)
+    };
+    command.arg(RELAUNCH_ARG).spawn()?;
+    Ok(())
 }
 
 /// `path` with its file name changed by `name`.

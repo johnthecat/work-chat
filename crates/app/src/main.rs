@@ -95,12 +95,12 @@ fn main() {
     application.run(move |cx: &mut App| {
         runtime::init(handle, cx);
         gpui_component::init(cx);
-        i18n::init();
+        settings::init(cx);
+        i18n::init(settings::get(cx).language.as_deref());
         media::MediaCache::init(cx);
         playback::Playback::init(cx);
         link_previews::LinkPreviews::init(cx);
         notify::init(cx);
-        settings::init(cx);
         mcp::init(cx);
         theme::apply(settings::get(cx).theme, cx);
         views::bind_keys(cx);
@@ -182,7 +182,7 @@ fn lock_instance(wait: bool) -> anyhow::Result<Option<std::fs::File>> {
 fn already_running() {
     gpui_platform::application().with_assets(assets::AppAssets).run(|cx: &mut App| {
         gpui_component::init(cx);
-        i18n::init();
+        i18n::init(work_chat_core::settings::Settings::load().language.as_deref());
         theme::apply(work_chat_core::settings::ThemeChoice::System, cx);
         let bounds = Bounds::centered(None, size(px(380.), px(150.)), cx);
         let options = WindowOptions {
