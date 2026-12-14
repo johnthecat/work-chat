@@ -21,8 +21,8 @@ use work_chat_core::{
     links::Permalink,
     media::{Media, MediaSize},
     timeline::{
-        EventBody, EventEntry, MediaItem, Reaction, ReplyPreview, SendState, Shield, TextKind, ThreadSummary,
-        TimelineEntry, Undecryptable,
+        ChangeKind, EventBody, EventEntry, MediaItem, Reaction, ReplyPreview, RoomChange, SendState, Shield, TextKind,
+        ThreadSummary, TimelineEntry, Undecryptable,
     },
 };
 
@@ -102,11 +102,14 @@ enum RowKind {
     Unread,
 }
 
-/// What row `ix` shows as, or nothing when it takes no space: a room
-/// change folded into the run above it, or the unread line with nothing
-/// but room changes below it.
+/// What row `ix` shows as, or nothing when it takes no space: a row
+/// [`hidden_rows`] hides, a room change folded into the run above it, or
+/// the unread line with nothing but room changes below it.
 fn row_kind(context: &RowContext, ix: usize) -> Option<RowKind> {
     let items = &context.items;
+    if is_hidden(context, ix) {
+        return None;
+    }
     match items.get(ix)? {
         TimelineEntry::DateDivider { .. } | TimelineEntry::TimelineStart => Some(RowKind::Date),
         TimelineEntry::ReadMarker => context.unread_line.then_some(RowKind::Unread),
@@ -118,10 +121,45 @@ fn row_kind(context: &RowContext, ix: usize) -> Option<RowKind> {
             _ => Some(RowKind::Notice),
         },
         TimelineEntry::Event(event) => {
-            let prev = ix.checked_sub(1).and_then(|i| items.get(i)).and_then(TimelineEntry::as_event);
+            let prev = (0..ix).rev().find(|&i| !is_hidden(context, i)).and_then(|i| shown_event(context, i));
             Some(RowKind::Message { first: !same_group(prev, event) })
         }
     }
+}
+
+fn is_hidden(context: &RowContext, ix: usize) -> bool {
+    context.hidden.get(ix).copied().unwrap_or(false)
+}
+
+/// The event at row `ix`, if that row is one.
+fn shown_event(context: &RowContext, ix: usize) -> Option<&EventEntry> {
+    context.items.get(ix).and_then(TimelineEntry::as_event)
+}
+
+/// Which rows the user hides: room changes of the kinds in `kinds`, and a
+/// date with nothing left to show under it.
+pub fn hidden_rows(items: &Vector<TimelineEntry>, kinds: &std::collections::BTreeSet<ChangeKind>) -> Vec<bool> {
+    let mut hidden: Vec<bool> = items
+        .iter()
+        .map(|item| {
+            item.as_event().is_some_and(
+                |event| matches!(&event.body, EventBody::Service(change) if kinds.contains(&change.kind())),
+            )
+        })
+        .collect();
+    // From the newest row up, so each date knows what is under it.
+    let mut shown_below = false;
+    for (ix, item) in items.iter().enumerate().rev() {
+        match item {
+            TimelineEntry::DateDivider { .. } => {
+                hidden[ix] = !shown_below;
+                shown_below = false;
+            }
+            TimelineEntry::Event(_) => shown_below |= !hidden[ix],
+            TimelineEntry::ReadMarker | TimelineEntry::TimelineStart => {}
+        }
+    }
+    hidden
 }
 
 /// The space above a row of `kind` with `above` the row shown over it. A
@@ -161,7 +199,7 @@ fn row_content(context: &RowContext, ix: usize, kind: RowKind, view: WeakEntity<
             }
         }
         TimelineEntry::Event(event) => {
-            let next = items.get(ix + 1).and_then(TimelineEntry::as_event);
+            let next = (ix + 1..items.len()).find(|&i| !is_hidden(context, i)).and_then(|i| shown_event(context, i));
             let first_in_group = kind == RowKind::Message { first: true };
             let last_in_group = !same_group(next, event);
             let thread = event.event_id.as_ref().and_then(|id| context.threads.get(id));
@@ -190,44 +228,82 @@ fn same_group(other: Option<&EventEntry>, event: &EventEntry) -> bool {
     })
 }
 
-/// Consecutive room changes (renames, settings, invitations…) that fold
-/// into one line. Joins and leaves stay on their own.
+/// Consecutive room changes of one [`Fold`] that fold into one line.
+/// Hidden rows between them don't break a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoticeRun {
     /// The row the run starts at.
     pub start: usize,
+    /// Past its last row.
+    pub end: usize,
+    /// How many room changes it shows.
     pub len: usize,
+    pub fold: Fold,
 }
 
-/// For each row, the run of foldable room changes it belongs to.
-pub fn notice_runs(items: &Vector<TimelineEntry>) -> Vec<Option<NoticeRun>> {
-    let foldable: Vec<bool> = items
+/// What a run of room changes holds. Joins and leaves each fold into a
+/// count ("5 people joined"); anything else into its first line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fold {
+    Joins,
+    Leaves,
+    Other,
+}
+
+/// For each row, the run of room changes it belongs to; none for a row in
+/// `hidden`.
+pub fn notice_runs(items: &Vector<TimelineEntry>, hidden: &[bool]) -> Vec<Option<NoticeRun>> {
+    let folds: Vec<Option<Fold>> = items
         .iter()
-        .map(|item| {
-            item.as_event()
-                .is_some_and(|event| matches!(&event.body, EventBody::Service(change) if !change.is_join_or_leave()))
+        .map(|item| match &item.as_event()?.body {
+            EventBody::Service(RoomChange::Joined(_)) => Some(Fold::Joins),
+            EventBody::Service(RoomChange::Left(_)) => Some(Fold::Leaves),
+            EventBody::Service(_) => Some(Fold::Other),
+            _ => None,
         })
         .collect();
-    runs_of(&foldable)
+    runs_of(&folds, hidden)
 }
 
-/// The runs of consecutive `true` rows.
-fn runs_of(foldable: &[bool]) -> Vec<Option<NoticeRun>> {
-    let mut runs = vec![None; foldable.len()];
-    let mut ix = 0;
-    while ix < foldable.len() {
-        if !foldable[ix] {
-            ix += 1;
+/// The runs of rows of one fold with nothing but `hidden` rows between them.
+fn runs_of(folds: &[Option<Fold>], hidden: &[bool]) -> Vec<Option<NoticeRun>> {
+    let mut runs = vec![None; folds.len()];
+    let mut members = Vec::new();
+    let mut close = |members: &mut Vec<usize>, fold: Option<Fold>| {
+        if let (Some(fold), Some(&start), Some(&last)) = (fold, members.first(), members.last()) {
+            let run = NoticeRun { start, end: last + 1, len: members.len(), fold };
+            for &ix in members.iter() {
+                runs[ix] = Some(run);
+            }
+        }
+        members.clear();
+    };
+    let mut current = None;
+    for (ix, &fold) in folds.iter().enumerate() {
+        if hidden.get(ix).copied().unwrap_or(false) {
             continue;
         }
-        let start = ix;
-        while ix < foldable.len() && foldable[ix] {
-            ix += 1;
+        if fold != current {
+            close(&mut members, current);
+            current = fold;
         }
-        let run = NoticeRun { start, len: ix - start };
-        runs[start..ix].fill(Some(run));
+        if fold.is_some() {
+            members.push(ix);
+        }
     }
+    close(&mut members, current);
     runs
+}
+
+/// How many people a run of joins or leaves is about: someone in it twice
+/// counts once.
+fn people_in(context: &RowContext, run: NoticeRun) -> usize {
+    (run.start..run.end)
+        .filter(|&ix| !is_hidden(context, ix))
+        .filter_map(|ix| shown_event(context, ix))
+        .map(|event| &event.sender)
+        .collect::<std::collections::HashSet<_>>()
+        .len()
 }
 
 /// The first row of a run of room changes, `text` being its own: folded,
@@ -239,7 +315,7 @@ fn notice_in_run(context: &RowContext, run: NoticeRun, text: &str, view: WeakEnt
     };
     let key = first.key.clone();
     let expanded = context.expanded_notices.contains(&key);
-    let rows = run.start..run.start + run.len;
+    let rows = run.start..run.end;
     let toggle = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
         let (key, rows) = (key.clone(), rows.clone());
         view.update(cx, |chat, cx| chat.toggle_notices(key, rows, cx)).ok();
@@ -266,19 +342,29 @@ fn notice_in_run(context: &RowContext, run: NoticeRun, text: &str, view: WeakEnt
             .child(notice(text.to_owned()))
             .into_any_element();
     }
-    let others = run.len - 1;
-    centred(
-        notice_line(h_flex().id(id))
-            .gap_2()
-            .rounded_xl()
-            .cursor_pointer()
-            .map(theme::selectable(false))
-            .on_click(toggle)
-            .child(div().min_w_0().truncate().child(text.to_owned()))
-            .child(ui::link(t!("message-more-count", count = others)).flex_none())
-            .child(Icon::new(Lucide::ChevronDown).size(px(14.)).text_color(theme::link())),
-    )
-    .into_any_element()
+    let line = notice_line(h_flex().id(id))
+        .gap_2()
+        .rounded_xl()
+        .cursor_pointer()
+        .map(theme::selectable(false))
+        .on_click(toggle);
+    let line = match run.fold {
+        Fold::Joins | Fold::Leaves => {
+            let count = people_in(context, run);
+            let summary = if run.fold == Fold::Joins {
+                t!("message-people-joined", count = count)
+            } else {
+                t!("message-people-left", count = count)
+            };
+            line.child(div().min_w_0().truncate().child(summary))
+        }
+        Fold::Other => {
+            let others = run.len - 1;
+            line.child(div().min_w_0().truncate().child(text.to_owned()))
+                .child(ui::link(t!("message-more-count", count = others)).flex_none())
+        }
+    };
+    centred(line.child(Icon::new(Lucide::ChevronDown).size(px(14.)).text_color(theme::link()))).into_any_element()
 }
 
 /// A room change, e.g. "Alice changed the topic": a quiet centred line in
@@ -2395,7 +2481,7 @@ mod tests {
         assert!(super::hidden_links(html).is_empty());
     }
 
-    use super::{NoticeRun, first_url, linkify, linkify_html, mark_words, runs_of, spoilers, trim_html_end};
+    use super::{Fold, NoticeRun, first_url, linkify, linkify_html, mark_words, runs_of, spoilers, trim_html_end};
 
     #[test]
     fn first_url_skips_matrix_links() {
@@ -2443,13 +2529,28 @@ mod tests {
 
     #[test]
     fn room_changes_in_a_row_fold_together() {
-        let run = |start, len| Some(NoticeRun { start, len });
-        assert_eq!(runs_of(&[]), vec![]);
-        assert_eq!(runs_of(&[false, true, false]), vec![None, run(1, 1), None]);
+        let (o, j, l) = (Some(Fold::Other), Some(Fold::Joins), Some(Fold::Leaves));
+        let run = |start, len, fold| Some(NoticeRun { start, end: start + len, len, fold });
+        assert_eq!(runs_of(&[], &[]), vec![]);
+        assert_eq!(runs_of(&[None, o, None], &[]), vec![None, run(1, 1, Fold::Other), None]);
+        let other = |start, len| run(start, len, Fold::Other);
         assert_eq!(
-            runs_of(&[true, true, false, true, true, true]),
-            vec![run(0, 2), run(0, 2), None, run(3, 3), run(3, 3), run(3, 3)]
+            runs_of(&[o, o, None, o, o, o], &[]),
+            vec![other(0, 2), other(0, 2), None, other(3, 3), other(3, 3), other(3, 3)]
         );
+        // Joins, leaves and other changes each fold on their own.
+        let joins = run(0, 2, Fold::Joins);
+        let leaves = run(2, 3, Fold::Leaves);
+        assert_eq!(runs_of(&[j, j, l, l, l, o], &[]), vec![joins, joins, leaves, leaves, leaves, other(5, 1)]);
+    }
+
+    #[test]
+    fn hidden_rows_dont_break_runs() {
+        // A hidden join between two renames, and a hidden row at the end.
+        let (o, j) = (Some(Fold::Other), Some(Fold::Joins));
+        let runs = runs_of(&[o, j, o, None, o], &[false, true, false, false, true]);
+        let both = Some(NoticeRun { start: 0, end: 3, len: 2, fold: Fold::Other });
+        assert_eq!(runs, vec![both, None, both, None, None]);
     }
 
     #[test]

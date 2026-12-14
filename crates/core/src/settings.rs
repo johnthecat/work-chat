@@ -2,10 +2,15 @@
 //! (`work-chat-dev` for a debug build).
 //! Nothing secret or account-specific goes here.
 
-use anyhow::{Context as _, Result};
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
-use crate::store::{create_private_dir, data_dir, write_private};
+use anyhow::{Context as _, Result};
+use serde::{Deserialize, Deserializer, Serialize, de::IntoDeserializer as _};
+
+use crate::{
+    store::{create_private_dir, data_dir, write_private},
+    timeline::ChangeKind,
+};
 
 /// How much a desktop notification reveals. The OS keeps delivered
 /// notifications in its notification center (on disk, unencrypted, and
@@ -75,6 +80,10 @@ pub struct Settings {
     /// A person picked after `@` goes into the composer as a chip, one
     /// block deleted whole, rather than as text that can be edited.
     pub mention_chips: bool,
+    /// The kinds of room change (joins, renames…) left out of chats. All
+    /// show by default.
+    #[serde(deserialize_with = "known_kinds")]
+    pub hidden_changes: BTreeSet<ChangeKind>,
     /// Look for new versions now and then, download them in the background
     /// and install them at the next restart (update.rs).
     pub check_for_updates: bool,
@@ -109,11 +118,25 @@ impl Default for Settings {
             theme: ThemeChoice::default(),
             language: None,
             mention_chips: false,
+            hidden_changes: BTreeSet::new(),
             check_for_updates: true,
             chat_list_width: None,
             window: None,
         }
     }
+}
+
+/// The kinds of room change named, without any this version doesn't have
+/// (rather than failing to read, and so resetting, every other setting).
+fn known_kinds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeSet<ChangeKind>, D::Error> {
+    let names = Vec::<String>::deserialize(deserializer)?;
+    Ok(names
+        .into_iter()
+        .filter_map(|name| {
+            let name: serde::de::value::StringDeserializer<serde::de::value::Error> = name.into_deserializer();
+            ChangeKind::deserialize(name).ok()
+        })
+        .collect())
 }
 
 impl Settings {
@@ -152,5 +175,16 @@ mod tests {
         let settings: Settings = serde_json::from_str(r#"{"theme":"tokyo_day","link_previews":true}"#).unwrap();
         assert_eq!(settings.theme, ThemeChoice::System);
         assert!(settings.link_previews);
+    }
+
+    #[test]
+    fn hidden_changes_survive_removed_kinds() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"hidden_changes":["joins","no_longer_a_kind","pins"],"link_previews":true}"#)
+                .unwrap();
+        assert_eq!(settings.hidden_changes, BTreeSet::from([ChangeKind::Joins, ChangeKind::Pins]));
+        assert!(settings.link_previews);
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&saved).unwrap(), settings);
     }
 }

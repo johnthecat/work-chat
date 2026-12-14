@@ -2,7 +2,7 @@
 //! root message) and composer.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -38,7 +38,7 @@ use work_chat_core::{
     pins::PinnedMessage,
     rooms::RoomEntry,
     search::MessageHit,
-    timeline::{EventBody, EventEntry, ItemId, MediaItem, Mention, RoomTimeline, TimelineEntry, Upload},
+    timeline::{ChangeKind, EventBody, EventEntry, ItemId, MediaItem, Mention, RoomTimeline, TimelineEntry, Upload},
 };
 
 use super::swipe::{Moved, Swipe, Toward};
@@ -267,6 +267,9 @@ pub fn swipe_id(target: &Target) -> String {
 /// What rendering the rows needs that depends on all of them.
 #[derive(Default)]
 struct RowFacts {
+    /// The kinds of room change hidden when these were worked out.
+    hidden_changes: BTreeSet<ChangeKind>,
+    hidden: Rc<Vec<bool>>,
     seen_upto: Option<usize>,
     notice_runs: Rc<Vec<Option<message::NoticeRun>>>,
     unread_line: bool,
@@ -282,6 +285,8 @@ pub struct RowContext {
     /// The row of the latest message someone else has read; our messages
     /// up to it show as read.
     pub seen_upto: Option<usize>,
+    /// Per row, whether the user hides it (Settings → Appearance).
+    pub hidden: Rc<Vec<bool>>,
     /// Per row, the run of room changes it folds into.
     pub notice_runs: Rc<Vec<Option<message::NoticeRun>>>,
     /// The unread line shows: a message (not just room changes) is under it.
@@ -490,6 +495,15 @@ impl ChatView {
         cx.observe(&crate::playback::Playback::global(cx), |_, _, cx| cx.notify()).detach();
         cx.observe_global::<CallsAvailable>(|_, cx| cx.notify()).detach();
         cx.observe(&crate::link_previews::LinkPreviews::global(cx), |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<crate::settings::AppSettings>(|this, cx| {
+            if crate::settings::get(cx).hidden_changes != this.rows.hidden_changes {
+                this.items_changed(cx);
+                let rows = this.items.len();
+                this.scroller.update(cx, |s, cx| s.remeasure_items(0..rows, cx));
+                cx.notify();
+            }
+        })
+        .detach();
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         // Re-render on scroll, to notice when the top is reached.
         cx.observe(&scroller, |this, _, cx| {
@@ -726,9 +740,13 @@ impl ChatView {
     /// the reply counts of threads new among them.
     fn items_changed(&mut self, cx: &mut Context<Self>) {
         let items = &self.items;
+        let hidden_changes = crate::settings::get(cx).hidden_changes.clone();
+        let hidden = message::hidden_rows(items, &hidden_changes);
         self.rows = RowFacts {
             seen_upto: items.iter().rposition(|item| item.as_event().is_some_and(|event| !event.seen_by.is_empty())),
-            notice_runs: Rc::new(message::notice_runs(items)),
+            notice_runs: Rc::new(message::notice_runs(items, &hidden)),
+            hidden: Rc::new(hidden),
+            hidden_changes,
             unread_line: items
                 .iter()
                 .skip_while(|item| !matches!(item, TimelineEntry::ReadMarker))
@@ -3300,6 +3318,7 @@ impl Render for ChatView {
             is_direct: self.room.is_direct,
             highlight: self.highlight.clone(),
             seen_upto: self.rows.seen_upto,
+            hidden: self.rows.hidden.clone(),
             notice_runs: self.rows.notice_runs.clone(),
             unread_line: self.rows.unread_line,
             expanded_notices: self.expanded_notices.clone(),

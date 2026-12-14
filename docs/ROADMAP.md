@@ -25,7 +25,8 @@ Ground rules for everything here:
   verification, key backup setup, identity reset, room key export/import.
 - **Messages:** local encrypted full-text search with highlights, spoilers,
   link previews (off by default, through the homeserver), polls with
-  multiple choice and hidden results, avatars in threads.
+  multiple choice and hidden results, avatars in threads, room events folded
+  ("5 people joined") or hidden by kind.
 - **Voice messages:** playback with a waveform and recording, in memory.
 - **Calls:** Element Call in its own window (pinned and hash-checked), call
   events in the timeline, ringing for incoming calls.

@@ -3,7 +3,8 @@
 use gpui::{App, Global};
 use work_chat_core::settings::Settings;
 
-struct AppSettings(Settings);
+/// The settings, as a global a view can observe to hear of changes.
+pub struct AppSettings(Settings);
 
 impl Global for AppSettings {}
 

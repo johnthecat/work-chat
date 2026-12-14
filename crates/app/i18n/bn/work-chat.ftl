@@ -116,6 +116,17 @@ settings-theme = থিম
 settings-mention-chips = মেনশন ব্লক হিসেবে
 settings-mention-chips-description = @ এর পরে আপনি যাঁকে বেছে নেন, তিনি সম্পাদনাযোগ্য লেখার বদলে একটি ব্লক হিসেবে যুক্ত হন, আর মুছলে পুরোটা একসাথে মুছে যায়।
 
+settings-chat-events = চ্যাটে ইভেন্ট
+settings-chat-events-note = টিক না দেওয়া ইভেন্টগুলো আপনার চ্যাটে দেখানো হয় না।
+settings-event-joins = যোগ দেওয়া ও চলে যাওয়া
+settings-event-invitations = আমন্ত্রণ ও যোগ দেওয়ার অনুরোধ
+settings-event-removals = সরানো ও নিষিদ্ধ করা
+settings-event-profiles = নাম ও ছবি পরিবর্তন
+settings-event-room-details = রুমের নাম, বিষয় ও ছবি
+settings-event-pins = পিন করা বার্তা
+settings-event-room-settings = রুমের অন্যান্য সেটিংস ও এনক্রিপশন
+settings-event-live-location = লাইভ লোকেশন শেয়ার শেষ
+
 settings-show-in-notifications = নোটিফিকেশনে দেখান
 settings-keywords = সতর্কতার কীওয়ার্ড
 settings-keywords-placeholder = যেমন রিলিজ, বিভ্রাট, আমার-টিম
@@ -786,6 +797,8 @@ message-unread = অপঠিত মেসেজ
 message-timeline-start = কথোপকথনের শুরু
 message-hide-room-changes = রুমের { $count }টি পরিবর্তন লুকান
 message-more-count = আরও +{ $count }
+message-people-joined = { $count } জন যোগ দিয়েছেন
+message-people-left = { $count } জন চলে গেছেন
 message-show-on-map = { $place } · ম্যাপে দেখুন
 
 message-open-link = লিংক খুলুন

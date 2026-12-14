@@ -116,6 +116,17 @@ settings-theme = Thème
 settings-mention-chips = Mentions en blocs
 settings-mention-chips-description = Une personne choisie après @ est insérée comme un seul bloc, supprimé d’un coup, au lieu d’un texte modifiable.
 
+settings-chat-events = Événements dans les discussions
+settings-chat-events-note = Les événements décochés ne s’affichent pas dans vos discussions.
+settings-event-joins = Arrivées et départs
+settings-event-invitations = Invitations et demandes d’accès
+settings-event-removals = Exclusions et bannissements
+settings-event-profiles = Changements de nom et de photo
+settings-event-room-details = Nom, sujet et photo du salon
+settings-event-pins = Messages épinglés
+settings-event-room-settings = Autres réglages du salon et chiffrement
+settings-event-live-location = Fin du partage de position en direct
+
 settings-show-in-notifications = Afficher dans les notifications
 settings-keywords = Mots-clés d’alerte
 settings-keywords-placeholder = p. ex. version, panne, mon-équipe
@@ -807,6 +818,14 @@ message-unread = Messages non lus
 message-timeline-start = Début de la conversation
 message-hide-room-changes = Masquer les modifications du salon ({ $count })
 message-more-count = +{ $count } de plus
+message-people-joined = { $count ->
+        [one] { $count } personne a rejoint la discussion
+       *[other] { $count } personnes ont rejoint la discussion
+    }
+message-people-left = { $count ->
+        [one] { $count } personne a quitté la discussion
+       *[other] { $count } personnes ont quitté la discussion
+    }
 message-show-on-map = { $place } · Afficher sur la carte
 
 message-open-link = Ouvrir le lien

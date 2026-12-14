@@ -116,6 +116,17 @@ settings-theme = 主题
 settings-mention-chips = 提及显示为整块
 settings-mention-chips-description = 在 @ 后选中的人会作为一个整块插入，删除时整块删除，而不是可以编辑的文字。
 
+settings-chat-events = 聊天中的事件
+settings-chat-events-note = 未勾选的事件不会显示在你的聊天中。
+settings-event-joins = 加入和离开
+settings-event-invitations = 邀请和加入请求
+settings-event-removals = 移除和封禁
+settings-event-profiles = 名字和头像变更
+settings-event-room-details = 房间名称、话题和头像
+settings-event-pins = 置顶消息
+settings-event-room-settings = 其他房间设置和加密
+settings-event-live-location = 实时位置共享结束
+
 settings-show-in-notifications = 通知中显示
 settings-keywords = 提醒关键词
 settings-keywords-placeholder = 例如：发布，故障，我的团队
@@ -783,6 +794,8 @@ message-unread = 未读消息
 message-timeline-start = 对话开始
 message-hide-room-changes = 隐藏 { $count } 条房间变更
 message-more-count = 另有 { $count } 条
+message-people-joined = { $count } 人已加入
+message-people-left = { $count } 人已离开
 message-show-on-map = { $place } · 在地图上查看
 
 message-open-link = 打开链接

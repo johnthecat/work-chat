@@ -116,6 +116,17 @@ settings-theme = Тема
 settings-mention-chips = Упоминания блоками
 settings-mention-chips-description = Человек, выбранный после @, вставляется одним блоком и удаляется целиком, а не как текст, который можно редактировать.
 
+settings-chat-events = События в чатах
+settings-chat-events-note = Неотмеченные события не показываются в ваших чатах.
+settings-event-joins = Вход и выход участников
+settings-event-invitations = Приглашения и запросы на вступление
+settings-event-removals = Исключения и блокировки
+settings-event-profiles = Смена имени и фото
+settings-event-room-details = Название, тема и фото комнаты
+settings-event-pins = Закреплённые сообщения
+settings-event-room-settings = Другие настройки комнаты и шифрование
+settings-event-live-location = Конец трансляции геопозиции
+
 settings-show-in-notifications = Показывать в уведомлениях
 settings-keywords = Ключевые слова для уведомлений
 settings-keywords-placeholder = например: релиз, сбой, моя-команда
@@ -857,6 +868,18 @@ message-hide-room-changes = { $count ->
        *[other] Скрыть { $count } изменения в чате
     }
 message-more-count = ещё { $count }
+message-people-joined = { $count ->
+        [one] { $count } человек присоединился
+        [few] { $count } человека присоединились
+        [many] { $count } человек присоединились
+       *[other] { $count } человека присоединились
+    }
+message-people-left = { $count ->
+        [one] { $count } человек вышел
+        [few] { $count } человека вышли
+        [many] { $count } человек вышли
+       *[other] { $count } человека вышли
+    }
 message-show-on-map = { $place } · Показать на карте
 
 message-open-link = Открыть ссылку

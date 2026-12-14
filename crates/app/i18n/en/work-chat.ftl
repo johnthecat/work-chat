@@ -116,6 +116,17 @@ settings-theme = Theme
 settings-mention-chips = Mentions as blocks
 settings-mention-chips-description = A person you pick after @ goes in as one block, deleted as a whole, instead of text you can edit.
 
+settings-chat-events = Events in chats
+settings-chat-events-note = Unchecked events are left out of your chats.
+settings-event-joins = Joins and leaves
+settings-event-invitations = Invitations and requests to join
+settings-event-removals = Removals and bans
+settings-event-profiles = Name and photo changes
+settings-event-room-details = Room name, topic and photo
+settings-event-pins = Pinned messages
+settings-event-room-settings = Other room settings and encryption
+settings-event-live-location = End of live location sharing
+
 settings-show-in-notifications = Show in notifications
 settings-keywords = Alert keywords
 settings-keywords-placeholder = e.g. release, outage, my-team
@@ -807,6 +818,14 @@ message-unread = Unread messages
 message-timeline-start = Beginning of the conversation
 message-hide-room-changes = Hide { $count } room changes
 message-more-count = +{ $count } more
+message-people-joined = { $count ->
+        [one] { $count } person joined
+       *[other] { $count } people joined
+    }
+message-people-left = { $count ->
+        [one] { $count } person left
+       *[other] { $count } people left
+    }
 message-show-on-map = { $place } · Show on map
 
 message-open-link = Open link

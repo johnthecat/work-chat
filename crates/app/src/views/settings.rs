@@ -14,6 +14,7 @@ use gpui::{
 use gpui_component::{
     Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     h_flex,
     input::{Input, InputEvent, InputState},
     switch::Switch,
@@ -26,6 +27,7 @@ use work_chat_core::{
     rooms::RoomEntry,
     settings::{NotificationContent, Settings, ThemeChoice},
     status,
+    timeline::ChangeKind,
 };
 
 use super::avatar::avatar;
@@ -656,7 +658,42 @@ impl SettingsView {
                 |settings| settings.mention_chips = !settings.mention_chips,
             )])
             .into_any_element(),
+            self.chat_events(cx).into_any_element(),
         ]
+    }
+
+    /// Each kind of room change, checked while it shows in chats.
+    fn chat_events(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let hidden = &crate::settings::get(cx).hidden_changes;
+        let rows = ChangeKind::ALL.into_iter().map(|kind| {
+            let flip = move |cx: &mut App| {
+                crate::settings::update(cx, |s| {
+                    if !s.hidden_changes.remove(&kind) {
+                        s.hidden_changes.insert(kind);
+                    }
+                });
+            };
+            let label = change_kind_name(kind);
+            ListItem::in_group(("settings-event", kind as usize))
+                .leading(
+                    Checkbox::new(("settings-event-check", kind as usize))
+                        .checked(!hidden.contains(&kind))
+                        // Its label is drawn beside it, by the row.
+                        .accessibility_label(label.clone())
+                        // The click is the row's too: flipped there as well,
+                        // the setting would end where it started.
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            flip(cx);
+                        }),
+                )
+                .title(label)
+                .on_click(move |_, _, cx| flip(cx))
+        });
+        v_flex()
+            .gap_1p5()
+            .child(titled(t!("settings-chat-events"), group(rows)))
+            .child(note(t!("settings-chat-events-note")))
     }
 
     /// A preview of each theme, drawn in its own colours: the chat
@@ -1089,6 +1126,21 @@ fn toggle(
                     crate::settings::update(cx, flip);
                 }),
         )
+}
+
+/// What a kind of room change is called in Settings → Appearance.
+fn change_kind_name(kind: ChangeKind) -> SharedString {
+    match kind {
+        ChangeKind::Joins => t!("settings-event-joins"),
+        ChangeKind::Invitations => t!("settings-event-invitations"),
+        ChangeKind::Removals => t!("settings-event-removals"),
+        ChangeKind::Profiles => t!("settings-event-profiles"),
+        ChangeKind::RoomDetails => t!("settings-event-room-details"),
+        ChangeKind::Pins => t!("settings-event-pins"),
+        ChangeKind::RoomSettings => t!("settings-event-room-settings"),
+        ChangeKind::LiveLocation => t!("settings-event-live-location"),
+    }
+    .into()
 }
 
 /// A preview's inner size, and its frame's border.

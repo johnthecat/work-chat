@@ -116,6 +116,17 @@ settings-theme = السمة
 settings-mention-chips = الإشارات ككتل
 settings-mention-chips-description = الشخص الذي تختاره بعد @ يُدرَج ككتلة واحدة تُحذف بأكملها، بدلًا من نص يمكنك تعديله.
 
+settings-chat-events = الأحداث في المحادثات
+settings-chat-events-note = الأحداث غير المحدَّدة لا تظهر في محادثاتك.
+settings-event-joins = الانضمام والمغادرة
+settings-event-invitations = الدعوات وطلبات الانضمام
+settings-event-removals = الإزالة والحظر
+settings-event-profiles = تغييرات الاسم والصورة
+settings-event-room-details = اسم الغرفة وموضوعها وصورتها
+settings-event-pins = الرسائل المثبتة
+settings-event-room-settings = إعدادات الغرفة الأخرى والتشفير
+settings-event-live-location = انتهاء مشاركة الموقع المباشر
+
 settings-show-in-notifications = العرض في الإشعارات
 settings-keywords = كلمات التنبيه
 settings-keywords-placeholder = مثلًا: إصدار، انقطاع، فريقي
@@ -899,6 +910,22 @@ message-more-count = { $count ->
         [few] و{ $count } تغييرات أخرى
         [many] و{ $count } تغييرًا آخر
        *[other] و{ $count } تغيير آخر
+    }
+message-people-joined = { $count ->
+        [zero] لم ينضم أحد
+        [one] انضم شخص واحد
+        [two] انضم شخصان
+        [few] انضم { $count } أشخاص
+        [many] انضم { $count } شخصًا
+       *[other] انضم { $count } شخص
+    }
+message-people-left = { $count ->
+        [zero] لم يغادر أحد
+        [one] غادر شخص واحد
+        [two] غادر شخصان
+        [few] غادر { $count } أشخاص
+        [many] غادر { $count } شخصًا
+       *[other] غادر { $count } شخص
     }
 message-show-on-map = { $place } · عرض على الخريطة
 

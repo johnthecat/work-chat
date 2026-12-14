@@ -116,6 +116,17 @@ settings-theme = थीम
 settings-mention-chips = मेंशन ब्लॉक के रूप में
 settings-mention-chips-description = @ के बाद चुना गया व्यक्ति एक ब्लॉक के रूप में जुड़ता है और पूरा एक साथ डिलीट होता है, एडिट किए जा सकने वाले टेक्स्ट की जगह।
 
+settings-chat-events = चैट में इवेंट
+settings-chat-events-note = जिन इवेंट पर निशान नहीं है, वे आपकी चैट में नहीं दिखते।
+settings-event-joins = जुड़ना और छोड़ना
+settings-event-invitations = न्योते और जुड़ने के अनुरोध
+settings-event-removals = हटाना और बैन करना
+settings-event-profiles = नाम और फ़ोटो में बदलाव
+settings-event-room-details = रूम का नाम, विषय और फ़ोटो
+settings-event-pins = पिन किए गए मैसेज
+settings-event-room-settings = रूम की अन्य सेटिंग और एन्क्रिप्शन
+settings-event-live-location = लाइव लोकेशन शेयरिंग का अंत
+
 settings-show-in-notifications = नोटिफ़िकेशन में दिखाएँ
 settings-keywords = अलर्ट कीवर्ड
 settings-keywords-placeholder = जैसे रिलीज़, आउटेज, मेरी-टीम
@@ -795,6 +806,8 @@ message-unread = बिना पढ़े मैसेज
 message-timeline-start = बातचीत की शुरुआत
 message-hide-room-changes = रूम के { $count } बदलाव छिपाएँ
 message-more-count = +{ $count } और
+message-people-joined = { $count } लोग शामिल हुए
+message-people-left = { $count } लोगों ने छोड़ दिया
 message-show-on-map = { $place } · मैप पर देखें
 
 message-open-link = लिंक खोलें

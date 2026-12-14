@@ -31,6 +31,7 @@ use matrix_sdk_ui::timeline::{
     Timeline, TimelineDetails, TimelineEventItemId, TimelineFocus, TimelineItem, TimelineItemContent, TimelineItemKind,
     TimelineReadReceiptTracking, VirtualTimelineItem,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::{Feed, Session, media::Media, rooms::profile_name};
 
@@ -1358,11 +1359,73 @@ pub enum RoomEdit {
 }
 
 impl RoomChange {
-    /// Someone joined or left: shown on its own, never folded into a run
-    /// of other room changes.
-    pub fn is_join_or_leave(&self) -> bool {
-        matches!(self, Self::Joined(_) | Self::Left(_))
+    /// Which kind of room change it is, for the user to hide by kind.
+    pub fn kind(&self) -> ChangeKind {
+        match self {
+            Self::Joined(_) | Self::Left(_) => ChangeKind::Joins,
+            Self::Invited { .. }
+            | Self::DeclinedInvitation(_)
+            | Self::WithdrewInvitation { .. }
+            | Self::AskedToJoin(_)
+            | Self::LetIn { .. }
+            | Self::NoLongerAsks(_)
+            | Self::DeclinedRequest { .. } => ChangeKind::Invitations,
+            Self::Removed { .. } | Self::Banned { .. } | Self::Unbanned { .. } => ChangeKind::Removals,
+            Self::NewName { .. } | Self::RemovedName(_) | Self::RemovedPhoto(_) | Self::ChangedPhoto(_) => {
+                ChangeKind::Profiles
+            }
+            Self::StoppedSharingLocation(_) => ChangeKind::LiveLocation,
+            Self::Encrypted => ChangeKind::RoomSettings,
+            Self::Room { edit, .. } => match edit {
+                RoomEdit::RemovedName
+                | RoomEdit::Renamed(_)
+                | RoomEdit::ChangedName
+                | RoomEdit::RemovedTopic
+                | RoomEdit::ChangedTopic
+                | RoomEdit::RemovedPhoto
+                | RoomEdit::ChangedPhoto => ChangeKind::RoomDetails,
+                RoomEdit::Pinned | RoomEdit::Unpinned | RoomEdit::ChangedPins => ChangeKind::Pins,
+                RoomEdit::InvitedByName(_) | RoomEdit::ChangedInvitation => ChangeKind::Invitations,
+                _ => ChangeKind::RoomSettings,
+            },
+        }
     }
+}
+
+/// The kinds of [`RoomChange`] the user can hide from their chats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeKind {
+    /// Someone joined or left.
+    Joins,
+    /// Invitations, and requests to join.
+    Invitations,
+    /// Someone was removed, banned or let back.
+    Removals,
+    /// Someone changed their name or photo.
+    Profiles,
+    /// The room's name, topic or photo changed.
+    RoomDetails,
+    /// Messages were pinned or unpinned.
+    Pins,
+    /// Any other room setting: access, history, permissions, encryption.
+    RoomSettings,
+    /// Someone stopped sharing their live location.
+    LiveLocation,
+}
+
+impl ChangeKind {
+    /// Every kind, in the order they are offered.
+    pub const ALL: [Self; 8] = [
+        Self::Joins,
+        Self::Invitations,
+        Self::Removals,
+        Self::Profiles,
+        Self::RoomDetails,
+        Self::Pins,
+        Self::RoomSettings,
+        Self::LiveLocation,
+    ];
 }
 
 /// A room event as a [`RoomChange`], or `None` for any other content.

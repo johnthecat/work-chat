@@ -116,6 +116,17 @@ settings-theme = Tema
 settings-mention-chips = Menciones como bloques
 settings-mention-chips-description = La persona que eliges después de @ se inserta como un solo bloque, que se borra entero, en lugar de texto que puedes editar.
 
+settings-chat-events = Eventos en los chats
+settings-chat-events-note = Los eventos sin marcar no se muestran en tus chats.
+settings-event-joins = Entradas y salidas
+settings-event-invitations = Invitaciones y solicitudes para unirse
+settings-event-removals = Expulsiones y bloqueos
+settings-event-profiles = Cambios de nombre y foto
+settings-event-room-details = Nombre, tema y foto de la sala
+settings-event-pins = Mensajes fijados
+settings-event-room-settings = Otros ajustes de la sala y cifrado
+settings-event-live-location = Fin de la ubicación en tiempo real
+
 settings-show-in-notifications = Mostrar en las notificaciones
 settings-keywords = Palabras clave de alerta
 settings-keywords-placeholder = p. ej., lanzamiento, caída, mi-equipo
@@ -807,6 +818,14 @@ message-unread = Mensajes no leídos
 message-timeline-start = Inicio de la conversación
 message-hide-room-changes = Ocultar cambios de la sala ({ $count })
 message-more-count = +{ $count } más
+message-people-joined = { $count ->
+        [one] { $count } persona se unió
+       *[other] { $count } personas se unieron
+    }
+message-people-left = { $count ->
+        [one] { $count } persona salió
+       *[other] { $count } personas salieron
+    }
 message-show-on-map = { $place } · Ver en el mapa
 
 message-open-link = Abrir enlace
