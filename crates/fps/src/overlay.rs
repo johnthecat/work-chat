@@ -1,5 +1,5 @@
 use gpui::{
-    Anchor, App, Entity, IntoElement, ParentElement, Pixels, RenderOnce, Styled, Window, div,
+    Anchor, AnyView, App, Entity, IntoElement, ParentElement, Pixels, RenderOnce, StyleRefinement, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use std::time::Duration;
@@ -81,6 +81,15 @@ impl RenderOnce for FpsOverlay {
                 Anchor::LeftCenter => this.left(margin).top_0().bottom_0().items_center(),
                 Anchor::RightCenter => this.right(margin).top_0().bottom_0().items_center(),
             })
-            .child(self.monitor)
+            // Cached at its size once laid out, the HUD is drawn again only
+            // when it changes (twice a second), not with every frame of the
+            // window under it. (A change takes its new size a frame later.)
+            .map(|this| match self.monitor.read(cx).laid_out_size() {
+                Some(size) => {
+                    let style = StyleRefinement::default().w(size.width).h(size.height);
+                    this.child(AnyView::from(self.monitor).cached(style))
+                }
+                None => this.child(self.monitor),
+            })
     }
 }

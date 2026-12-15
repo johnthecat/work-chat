@@ -188,6 +188,27 @@ mod tests {
         assert_eq!(cx.debug_bounds("gpui-fps-hud"), Some(hud));
     }
 
+    /// Once laid out, the HUD is cached: the window drawing again for its
+    /// content does not render the HUD again.
+    #[gpui::test]
+    fn the_hud_is_not_redrawn_with_the_window(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| Covered::default());
+        cx.run_until_parked();
+        // The first frame lays it out; from the next it is cached.
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let monitor = cx.update(|_, cx| cx.global::<Monitors>().0.values().next().cloned()).unwrap();
+        let rendered = monitor.read_with(cx, |monitor, _| monitor.frames_rendered);
+
+        for _ in 0..3 {
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        }
+
+        assert_eq!(monitor.read_with(cx, |monitor, _| monitor.frames_rendered), rendered);
+        assert!(cx.debug_bounds("gpui-fps-hud").is_some(), "still shown");
+    }
+
     #[test]
     fn dropping_an_inner_guard_keeps_tracing_on_for_the_outer_guard() {
         let outer = FrameTraceGuard::acquire();

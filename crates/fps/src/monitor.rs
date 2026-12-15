@@ -1,10 +1,10 @@
-use std::time::Duration;
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use web_time::Instant;
 
 use gpui::{
     App, Bounds, Context, DisplayId, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement, PathBuilder,
-    Pixels, Point, Render, Styled, Window, canvas, div, point, prelude::FluentBuilder as _, px, relative,
+    Pixels, Point, Render, Size, Styled, Window, canvas, div, point, prelude::FluentBuilder as _, px, relative,
 };
 
 use gpui::Task;
@@ -216,10 +216,12 @@ pub struct FpsMonitor {
     /// Renders so far, which is how the clock tells a shown HUD from a hidden
     /// one: a shown HUD is rendered at least once per tick, by the frame the
     /// tick itself asks for.
-    frames_rendered: u64,
+    pub(crate) frames_rendered: u64,
     /// Running while the HUD is shown; `None` before the first render and
     /// again once the HUD has gone unrendered for [`HIDDEN_TICKS`].
     clock: Option<Task<()>>,
+    /// The HUD's size as last laid out, which the overlay caches it at.
+    laid_out: Rc<Cell<Option<Size<Pixels>>>>,
     /// Held while the HUD is shown, so a hidden HUD does not keep GPUI
     /// recording every frame into the trace buffer.
     frame_trace: Option<FrameTraceGuard>,
@@ -268,6 +270,7 @@ impl FpsMonitor {
             axis_max: frame_budget.as_secs_f32() * 2.,
             frames_rendered: 0,
             clock: None,
+            laid_out: Rc::default(),
             frame_trace: Some(FrameTraceGuard::acquire()),
         }
     }
@@ -292,6 +295,11 @@ impl FpsMonitor {
         self.clock = None;
         self.frame_trace = None;
         self.resources = None;
+    }
+
+    /// The HUD's size as last laid out; `None` before it first is.
+    pub(crate) fn laid_out_size(&self) -> Option<Size<Pixels>> {
+        self.laid_out.get()
     }
 
     /// How many frames the chart keeps. Defaults to 120.
@@ -670,6 +678,11 @@ impl Render for FpsMonitor {
         // switches the headline.)
         div()
             .debug_selector(|| "gpui-fps-hud".to_owned())
+            .relative()
+            .child({
+                let laid_out = self.laid_out.clone();
+                canvas(move |bounds, _, _| laid_out.set(Some(bounds.size)), |_, _, _, _| {}).absolute().inset_0()
+            })
             .flex()
             .bg(style.background)
             .font_family(DEFAULT_FONT)
