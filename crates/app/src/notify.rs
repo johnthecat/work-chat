@@ -48,9 +48,7 @@ pub fn clicks(cx: &App) -> Entity<Clicks> {
     cx.global::<ClickHub>().0.clone()
 }
 
-pub fn show(notification: DesktopNotification) {
-    platform::show(notification);
-}
+pub use platform::show;
 
 /// Withdraw the delivered notifications of a room.
 pub fn clear_room(room: &OwnedRoomId) {
@@ -98,16 +96,13 @@ mod platform {
 
     use super::DesktopNotification;
 
+    /// Where the delegate sends the room of a notification clicked.
     type Sender = tokio::sync::mpsc::UnboundedSender<String>;
-
-    pub struct Ivars {
-        clicks: Sender,
-    }
 
     define_class!(
         #[unsafe(super(NSObject))]
         #[name = "WorkChatNotificationDelegate"]
-        #[ivars = Ivars]
+        #[ivars = Sender]
         struct Delegate;
 
         unsafe impl NSObjectProtocol for Delegate {}
@@ -136,7 +131,7 @@ mod platform {
             ) {
                 let room = response.notification().request().content().threadIdentifier();
                 if room.length() > 0 {
-                    let _ = self.ivars().clicks.send(room.to_string());
+                    let _ = self.ivars().send(room.to_string());
                 }
                 handler.call(());
             }
@@ -170,7 +165,7 @@ mod platform {
                 return None;
             }
             let center = UNUserNotificationCenter::currentNotificationCenter();
-            let delegate = Delegate::alloc().set_ivars(Ivars { clicks });
+            let delegate = Delegate::alloc().set_ivars(clicks);
             // SAFETY: `delegate` is freshly allocated with its ivars set, and
             // NSObject's `init` takes no arguments and returns the same object.
             let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };

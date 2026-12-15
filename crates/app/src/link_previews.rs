@@ -48,9 +48,7 @@ impl LinkPreviews {
         if let Some(state) = self.entries.get(url) {
             return state.clone();
         }
-        let Some(session) = MediaCache::global(cx).read(cx).session() else {
-            return PreviewState::None;
-        };
+        let Some(session) = MediaCache::global(cx).read(cx).session() else { return PreviewState::None };
         if self.order.len() >= MAX_ENTRIES {
             for old in self.order.drain(..MAX_ENTRIES / 2) {
                 self.entries.remove(&old);

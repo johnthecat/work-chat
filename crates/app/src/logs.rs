@@ -126,17 +126,13 @@ impl LogFile {
     fn write(&self, bytes: &[u8]) {
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let full = |size: u64| size > 0 && size + bytes.len() as u64 > MAX_SIZE;
+        if open.is_none() {
+            *open = self.open_file().ok();
+        }
         if open.as_ref().is_some_and(|(_, size)| full(*size)) {
             *open = None;
             self.rotate();
-        }
-        if open.is_none() {
             *open = self.open_file().ok();
-            if open.as_ref().is_some_and(|(_, size)| full(*size)) {
-                *open = None;
-                self.rotate();
-                *open = self.open_file().ok();
-            }
         }
         if let Some((file, size)) = open.as_mut()
             && file.write_all(bytes).is_ok()
@@ -223,80 +219,69 @@ fn pseudonym(text: &str) -> String {
     format!("{:06x}", KEY.hash_one(text) & 0xff_ffff)
 }
 
-fn regex(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("a valid pattern")
+/// A Matrix ID's sigil and a pseudonym for the rest.
+fn pseudonymous_id(found: &Captures) -> String {
+    format!("{}{}", &found[1], pseudonym(&found[0]))
 }
 
-/// `line` without personal details (see the module's doc).
-fn scrub(line: &str) -> String {
-    static URL: LazyLock<Regex> =
-        LazyLock::new(|| regex(r#"\b([a-zA-Z][a-zA-Z0-9+.\-]*)://([^/\s"'<>()\[\]]*)([^\s"'<>()\[\]]*)"#));
-    static EMAIL: LazyLock<Regex> =
-        LazyLock::new(|| regex(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}"));
+/// What `scrub` cuts, in order: a pattern and what each match becomes.
+type Rule = (&'static str, Replace);
+type Replace = fn(&Captures) -> String;
+
+const RULES: [Rule; 11] = [
+    (r#"\b([a-zA-Z][a-zA-Z0-9+.\-]*)://([^/\s"'<>()\[\]]*)([^\s"'<>()\[\]]*)"#, |found| {
+        scrub_url(&found[1], &found[2], &found[3])
+    }),
+    (r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}", |_| "<email>".into()),
     // A user, room, alias or event, with its server: `@name:acme.com`.
-    static MATRIX_ID: LazyLock<Regex> = LazyLock::new(|| {
-        regex(r#"([@!#$])[^\s:'"<>,;()\[\]{}@!#$]+:[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*(?::[0-9]{1,5})?"#)
-    });
+    (r#"([@!#$])[^\s:'"<>,;()\[\]{}@!#$]+:[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*(?::[0-9]{1,5})?"#, pseudonymous_id),
     // Rooms and events whose IDs have no server, hashes of 43 characters.
-    static OPAQUE_ID: LazyLock<Regex> = LazyLock::new(|| regex(r"([!$])[A-Za-z0-9_\-+/]{40,}"));
-    static TOKEN: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(?:syt|syr|mat|mct|mas)_[A-Za-z0-9_\-]+"));
-    static BEARER: LazyLock<Regex> = LazyLock::new(|| regex(r#"(?i)\bbearer\s+[^\s,;"']+"#));
-    static SECRET: LazyLock<Regex> = LazyLock::new(|| {
-        regex(
-            r#"(?i)\b(access_token|refresh_token|token|password|passphrase|secret|recovery_key|code)(["']?\s*[=:]\s*["']?)[^\s&,;"')]+"#,
-        )
-    });
+    (r"([!$])[A-Za-z0-9_\-+/]{40,}", pseudonymous_id),
+    (r"\b(?:syt|syr|mat|mct|mas)_[A-Za-z0-9_\-]+", |_| "<token>".into()),
+    (r#"(?i)\bbearer\s+[^\s,;"']+"#, |_| "Bearer <token>".into()),
+    (
+        r#"(?i)\b(access_token|refresh_token|token|password|passphrase|secret|recovery_key|code)(["']?\s*[=:]\s*["']?)[^\s&,;"')]+"#,
+        |found| format!("{}{}<secret>", &found[1], &found[2]),
+    ),
     // Fields of events that people wrote, as JSON in an error.
-    static WRITTEN: LazyLock<Regex> = LazyLock::new(|| {
-        regex(
-            r#""(body|formatted_body|displayname|display_name|name|topic|filename|reason|question|text|alt)"\s*:\s*"(?:[^"\\]|\\.)*""#,
-        )
-    });
+    (
+        r#""(body|formatted_body|displayname|display_name|name|topic|filename|reason|question|text|alt)"\s*:\s*"(?:[^"\\]|\\.)*""#,
+        |found| format!(r#""{}":"<…>""#, &found[1]),
+    ),
     // Anything else in quotes of more than one word: a message, a name.
     // Not the server's own error text (the SDK's `message: "…"`, JSON's
     // `"error": "…"`), which says what went wrong.
-    static PROSE: LazyLock<Regex> = LazyLock::new(|| regex(r#"(message: |"error"\s*:\s*)?"((?:[^"\\]|\\.)*)""#));
-    static IP: LazyLock<Regex> = LazyLock::new(|| regex(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b"));
-    static BLOB: LazyLock<Regex> = LazyLock::new(|| regex(r"[A-Za-z0-9+_\-]{32,}={0,2}"));
+    (r#"(message: |"error"\s*:\s*)?"((?:[^"\\]|\\.)*)""#, |found| {
+        match found.get(1).is_none() && found[2].split_whitespace().count() >= 2 {
+            true => format!("\"<{} characters>\"", found[2].chars().count()),
+            false => found[0].to_owned(),
+        }
+    }),
+    (r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b", |found| match &found[0] {
+        local @ ("127.0.0.1" | "0.0.0.0") => local.to_owned(),
+        ip => format!("ip-{}", pseudonym(ip)),
+    }),
+    // Keys, hashes and such: long, and with digits, unlike words and names
+    // in code.
+    (r"[A-Za-z0-9+_\-]{32,}={0,2}", |found| match found[0].bytes().any(|byte| byte.is_ascii_digit()) {
+        true => "<…>".to_owned(),
+        false => found[0].to_owned(),
+    }),
+];
+
+/// `line` without personal details (see the module's doc).
+fn scrub(line: &str) -> String {
+    static COMPILED: LazyLock<Vec<(Regex, Replace)>> = LazyLock::new(|| {
+        RULES.iter().map(|&(pattern, replace)| (Regex::new(pattern).expect("a valid pattern"), replace)).collect()
+    });
     static HOME: LazyLock<Option<String>> = LazyLock::new(|| {
         dirs::home_dir().and_then(|home| home.to_str().map(str::to_owned)).filter(|home| home.len() > 1)
     });
-
-    let mut line = match HOME.as_deref() {
+    let line = match HOME.as_deref() {
         Some(home) => line.replace(home, "~"),
         None => line.to_owned(),
     };
-    line = URL.replace_all(&line, |found: &Captures| scrub_url(&found[1], &found[2], &found[3])).into_owned();
-    line = EMAIL.replace_all(&line, "<email>").into_owned();
-    line =
-        MATRIX_ID.replace_all(&line, |found: &Captures| format!("{}{}", &found[1], pseudonym(&found[0]))).into_owned();
-    line =
-        OPAQUE_ID.replace_all(&line, |found: &Captures| format!("{}{}", &found[1], pseudonym(&found[0]))).into_owned();
-    line = TOKEN.replace_all(&line, "<token>").into_owned();
-    line = BEARER.replace_all(&line, "Bearer <token>").into_owned();
-    line = SECRET.replace_all(&line, "$1$2<secret>").into_owned();
-    line = WRITTEN.replace_all(&line, r#""$1":"<…>""#).into_owned();
-    line = PROSE
-        .replace_all(&line, |found: &Captures| {
-            match found.get(1).is_none() && found[2].split_whitespace().count() >= 2 {
-                true => format!("\"<{} characters>\"", found[2].chars().count()),
-                false => found[0].to_owned(),
-            }
-        })
-        .into_owned();
-    line = IP
-        .replace_all(&line, |found: &Captures| match &found[0] {
-            local @ ("127.0.0.1" | "0.0.0.0") => local.to_owned(),
-            ip => format!("ip-{}", pseudonym(ip)),
-        })
-        .into_owned();
-    // Keys, hashes and such: long, and with digits, unlike words and names
-    // in code.
-    BLOB.replace_all(&line, |found: &Captures| match found[0].bytes().any(|byte| byte.is_ascii_digit()) {
-        true => "<…>".to_owned(),
-        false => found[0].to_owned(),
-    })
-    .into_owned()
+    COMPILED.iter().fold(line, |line, (regex, replace)| regex.replace_all(&line, replace).into_owned())
 }
 
 /// A web address, keeping what says which request it was: the scheme, the

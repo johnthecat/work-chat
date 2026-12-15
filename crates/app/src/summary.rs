@@ -137,31 +137,28 @@ fn room_edit(by: &Person, edit: &RoomEdit) -> String {
     }
 }
 
+/// A message warning's label ("Not encrypted") and what it means.
+fn shield(code: ShieldCode) -> (String, String) {
+    match code {
+        ShieldCode::SentInClear => (t!("common-not-encrypted"), t!("shield-sent-in-clear-detail")),
+        ShieldCode::MismatchedSender => (t!("shield-mismatched-sender"), t!("shield-mismatched-sender-detail")),
+        ShieldCode::VerificationViolation => (t!("shield-identity-changed"), t!("shield-identity-changed-detail")),
+        ShieldCode::UnverifiedIdentity => (t!("shield-unverified-identity"), t!("shield-unverified-identity-detail")),
+        ShieldCode::UnsignedDevice => (t!("shield-unsigned-device"), t!("shield-unsigned-device-detail")),
+        ShieldCode::UnknownDevice => (t!("shield-unknown-device"), t!("shield-unknown-device-detail")),
+        ShieldCode::AuthenticityNotGuaranteed => (t!("shield-from-backup"), t!("shield-from-backup-detail")),
+    }
+}
+
 /// A message warning's label: "Not encrypted".
 pub fn shield_label(code: ShieldCode) -> String {
-    match code {
-        ShieldCode::SentInClear => t!("common-not-encrypted"),
-        ShieldCode::MismatchedSender => t!("shield-mismatched-sender"),
-        ShieldCode::VerificationViolation => t!("shield-identity-changed"),
-        ShieldCode::UnverifiedIdentity => t!("shield-unverified-identity"),
-        ShieldCode::UnsignedDevice => t!("shield-unsigned-device"),
-        ShieldCode::UnknownDevice => t!("shield-unknown-device"),
-        ShieldCode::AuthenticityNotGuaranteed => t!("shield-from-backup"),
-    }
+    shield(code).0
 }
 
 /// What a message warning means, for its tooltip: the label and more.
 pub fn shield_tip(code: ShieldCode) -> String {
-    let detail = match code {
-        ShieldCode::SentInClear => t!("shield-sent-in-clear-detail"),
-        ShieldCode::MismatchedSender => t!("shield-mismatched-sender-detail"),
-        ShieldCode::VerificationViolation => t!("shield-identity-changed-detail"),
-        ShieldCode::UnverifiedIdentity => t!("shield-unverified-identity-detail"),
-        ShieldCode::UnsignedDevice => t!("shield-unsigned-device-detail"),
-        ShieldCode::UnknownDevice => t!("shield-unknown-device-detail"),
-        ShieldCode::AuthenticityNotGuaranteed => t!("shield-from-backup-detail"),
-    };
-    t!("shield-tip", label = shield_label(code), detail = detail)
+    let (label, detail) = shield(code);
+    t!("shield-tip", label = label, detail = detail)
 }
 
 /// Why a verification stopped, beyond "cancelled": nothing more when

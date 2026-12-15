@@ -363,9 +363,7 @@ fn read_wav(bytes: &[u8]) -> Result<(Vec<f32>, u32)> {
                 rate = Some(u32::from_le_bytes([body[4], body[5], body[6], body[7]]));
             }
             b"data" => {
-                let (Some(rate), true) = (rate.filter(|r| *r > 0), format_ok) else {
-                    return Err(damaged());
-                };
+                let (Some(rate), true) = (rate.filter(|r| *r > 0), format_ok) else { return Err(damaged()) };
                 let samples =
                     body.as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair).to_sample::<f32>()).collect();
                 return Ok((samples, rate));

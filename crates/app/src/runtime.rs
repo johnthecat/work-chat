@@ -7,12 +7,13 @@
 //!   entity that started it, if that entity still exists.
 //! - [`follow`] hands each value of a core `Feed` to an entity, for as
 //!   long as the entity exists.
+//! - [`run_with_progress`] is [`run`] for work that reports how far it got.
 //! - [`run_in`] and [`follow_in`] are the same for handlers that need the
 //!   entity's window.
 //! - [`enter`] runs synchronous code inside the tokio context, for SDK calls
 //!   that start background tasks (e.g. creating a `Feed`).
 
-use std::future::Future;
+use std::{future::Future, time::Duration};
 
 use anyhow::Result;
 use gpui::{App, Context, Global, Task, Window};
@@ -58,6 +59,35 @@ pub fn run<T: 'static, R: Send + 'static>(
     cx.spawn(async move |this, cx| {
         let result = task.await.flatten();
         this.update(cx, |this, cx| then(this, result, cx)).ok();
+    })
+}
+
+/// [`run`], for work that reports how far it got: `work` gets a sender for
+/// that, and `progress` gets the latest value on the entity a few times a
+/// second until the work is done.
+pub fn run_with_progress<T: 'static, R: Send + 'static, P: Clone + Send + Sync + 'static, F>(
+    cx: &mut Context<T>,
+    start: P,
+    work: impl FnOnce(tokio::sync::watch::Sender<P>) -> F,
+    then: impl FnOnce(&mut T, Result<R>, &mut Context<T>) + 'static,
+    mut progress: impl FnMut(&mut T, P, &mut Context<T>) + 'static,
+) -> Task<()>
+where
+    F: Future<Output = Result<R>> + Send + 'static,
+{
+    let (sender, mut seen) = tokio::sync::watch::channel(start);
+    let finished = run(cx, work(sender), then);
+    let progress = cx.spawn(async move |this, cx| {
+        while seen.changed().await.is_ok() {
+            let value = seen.borrow_and_update().clone();
+            if this.update(cx, |this, cx| progress(this, value, cx)).is_err() {
+                break;
+            }
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+        }
+    });
+    cx.spawn(async move |_, _| {
+        futures_util::future::join(finished, progress).await;
     })
 }
 

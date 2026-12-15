@@ -97,11 +97,10 @@ impl MediaCache {
             )
         });
         self.session = session;
-        for (_, sizes) in self.entries.drain() {
-            for (_, entry) in sizes {
-                forget_decoded(entry.state, cx);
-            }
-        }
+        self.entries
+            .drain()
+            .flat_map(|(_, sizes)| sizes.into_values())
+            .for_each(|entry| forget_decoded(entry.state, cx));
         self.total = 0;
         cx.notify();
     }
@@ -118,9 +117,7 @@ impl MediaCache {
                 return entry.state.clone();
             }
         }
-        let Some(session) = self.session.clone() else {
-            return MediaState::Failed;
-        };
+        let Some(session) = self.session.clone() else { return MediaState::Failed };
         self.fetches += 1;
         let fetch = self.fetches;
         let replaced = self
@@ -273,10 +270,8 @@ fn gif_frames(bytes: &[u8]) -> u64 {
             // The trailer, or something no decoder reads past.
             _ => None,
         };
-        match next {
-            Some(next) => at = next,
-            None => return frames,
-        }
+        let Some(next) = next else { return frames };
+        at = next;
     }
 }
 

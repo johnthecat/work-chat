@@ -112,13 +112,12 @@ async fn run(main: &Entity<MainView>, dir: &std::path::Path, cx: &mut AsyncWindo
                 window.refresh();
             })?;
             // The info panel and the viewer open once their chat has.
-            if let Screen::Info(slug) = screen {
+            if let Screen::Info(_) | Screen::Viewer(_) = screen {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
-                main.update_in(cx, |main, window, cx| main.demo_open_info(room(slug), window, cx))?;
-            }
-            if let Screen::Viewer(_) = screen {
-                cx.background_executor().timer(Duration::from_millis(500)).await;
-                main.update_in(cx, |main, window, cx| main.demo_open_viewer(window, cx))?;
+                main.update_in(cx, |main, window, cx| match screen {
+                    Screen::Info(slug) => main.demo_open_info(room(slug), window, cx),
+                    _ => main.demo_open_viewer(window, cx),
+                })?;
             }
             cx.background_executor().timer(SETTLE).await;
             // Settings and the viewer are windows of their own.

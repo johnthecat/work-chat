@@ -46,11 +46,11 @@ fn log_changes(before: Option<serde_json::Value>, after: Option<serde_json::Valu
             continue;
         }
         // A folder's path can name people or projects.
-        if key == "download_dir" {
-            let to = if value.is_null() { "the default" } else { "another folder" };
-            tracing::info!(target: work_chat_core::activity::TARGET, "setting {key}: {to}");
-        } else {
-            tracing::info!(target: work_chat_core::activity::TARGET, "setting {key}: {value}");
-        }
+        let value = match key.as_str() {
+            "download_dir" if value.is_null() => "the default".to_owned(),
+            "download_dir" => "another folder".to_owned(),
+            _ => value.to_string(),
+        };
+        tracing::info!(target: work_chat_core::activity::TARGET, "setting {key}: {value}");
     }
 }

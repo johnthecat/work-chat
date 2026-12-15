@@ -3,7 +3,7 @@
 //! a chat: once downloaded, the file manager shows them, and what to do
 //! with one (open it, unpack it, move it) is the user's call.
 
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{collections::HashMap, path::PathBuf};
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 use work_chat_core::timeline::MediaItem;
@@ -122,13 +122,12 @@ impl Downloads {
             item.size_bytes.map_or_else(|| "unknown".to_owned(), |size| size.to_string()),
         );
         let key = item.media.uri().to_owned();
-        let (progress, mut seen) = tokio::sync::watch::channel(0u64);
         let (media, filename, folder) = (item.media.clone(), item.filename.clone(), self.folder.clone());
-        let work = async move {
+        let work = |progress: tokio::sync::watch::Sender<u64>| async move {
             session.download_into(&media, &filename, &folder, move |received| _ = progress.send_replace(received)).await
         };
-        let done_key = key.clone();
-        let finished = runtime::run(cx, work, move |this, result, cx| {
+        let (done_key, progress_key) = (key.clone(), key.clone());
+        let finished = move |this: &mut Self, result: anyhow::Result<PathBuf>, cx: &mut Context<Self>| {
             let Some(entry) = this.entries.get_mut(&done_key) else { return };
             entry.state = match result {
                 Ok(path) => FileState::Downloaded(path),
@@ -138,28 +137,14 @@ impl Downloads {
                 }
             };
             cx.notify();
-        });
-        // How far it got, a few times a second.
-        let progress_key = key.clone();
-        let progress = cx.spawn(async move |this, cx| {
-            while seen.changed().await.is_ok() {
-                let received = *seen.borrow_and_update();
-                let alive = this.update(cx, |this, cx| {
-                    if let Some(Entry { state: FileState::Downloading { received: shown }, .. }) =
-                        this.entries.get_mut(&progress_key)
-                    {
-                        *shown = received;
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-                cx.background_executor().timer(Duration::from_millis(150)).await;
+        };
+        let task = runtime::run_with_progress(cx, 0, work, finished, move |this, received, cx| {
+            if let Some(Entry { state: FileState::Downloading { received: shown }, .. }) =
+                this.entries.get_mut(&progress_key)
+            {
+                *shown = received;
+                cx.notify();
             }
-        });
-        let task = cx.spawn(async move |_, _| {
-            futures_util::future::join(finished, progress).await;
         });
         self.entries
             .insert(key, Entry { state: FileState::Downloading { received: 0 }, wanted: false, _task: Some(task) });

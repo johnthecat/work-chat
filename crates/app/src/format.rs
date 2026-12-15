@@ -25,14 +25,10 @@ fn date(then: DateTime<Local>, pattern: &str) -> String {
 /// Chat list: time today, weekday this week, else date.
 pub fn list_time(timestamp_ms: u64) -> String {
     let then = local(timestamp_ms);
-    let now = Local::now();
-    let days = (now.date_naive() - then.date_naive()).num_days();
-    if days == 0 {
-        then.format("%H:%M").to_string()
-    } else if days < 7 {
-        date(then, &t!("format-weekday"))
-    } else {
-        date(then, &t!("format-date-short"))
+    match (Local::now().date_naive() - then.date_naive()).num_days() {
+        0 => time(timestamp_ms),
+        ..7 => date(then, &t!("format-weekday")),
+        _ => date(then, &t!("format-date-short")),
     }
 }
 
@@ -50,13 +46,11 @@ pub fn day(timestamp_ms: u64) -> String {
 
 pub fn bytes(size: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
-    let mut value = size as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
+    let unit = size.checked_ilog(1024).unwrap_or(0).min(UNITS.len() as u32 - 1);
+    match unit {
+        0 => format!("{size} B"),
+        _ => format!("{:.1} {}", size as f64 / 1024f64.powi(unit as i32), UNITS[unit as usize]),
     }
-    if unit == 0 { format!("{size} B") } else { format!("{value:.1} {}", UNITS[unit]) }
 }
 
 pub fn duration(secs: u64) -> String {
@@ -106,12 +100,8 @@ pub fn initials(name: &str) -> String {
     if let Some(emoji) = LEADING_EMOJI.find(name) {
         return emoji.as_str().to_owned();
     }
-    let words = name.split_whitespace();
-    let mut out: String = words.take(2).filter_map(|w| w.chars().next()).collect();
-    if out.is_empty() {
-        out.push('?');
-    }
-    out.to_uppercase()
+    let out: String = name.split_whitespace().take(2).filter_map(|w| w.chars().next()).collect();
+    if out.is_empty() { "?".to_owned() } else { out.to_uppercase() }
 }
 
 #[cfg(test)]

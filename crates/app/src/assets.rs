@@ -105,6 +105,24 @@ impl AssetSource for AppAssets {
     }
 }
 
+/// Every Rust file of the app, and its code: for tests that check how the
+/// code is written.
+#[cfg(test)]
+pub fn rust_sources() -> Vec<(std::path::PathBuf, String)> {
+    let mut dirs = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+    let mut files = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for path in std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                files.push((path.clone(), std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    files
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,30 +134,21 @@ mod tests {
         let embedded = AppAssets.list("icons/").unwrap();
         let named = regex::Regex::new(r"\b(?:Lucide|IconName)::([A-Z][A-Za-z0-9]*)").unwrap();
         let mut missing = std::collections::BTreeSet::new();
-        let mut dirs = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
-        while let Some(dir) = dirs.pop() {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    dirs.push(path);
-                } else if path.extension().is_some_and(|ext| ext == "rs") {
-                    let code = std::fs::read_to_string(&path).unwrap();
-                    for name in named.captures_iter(&code) {
-                        // ShieldQuestionMark → shield-question-mark, Volume2 → volume-2.
-                        let mut file = String::new();
-                        for (ix, c) in name[1].char_indices() {
-                            let prev = name[1][..ix].chars().last();
-                            let starts_word = c.is_ascii_uppercase()
-                                || (c.is_ascii_digit() && prev.is_some_and(|p| !p.is_ascii_digit()));
-                            if ix > 0 && starts_word {
-                                file.push('-');
-                            }
-                            file.push(c.to_ascii_lowercase());
-                        }
-                        if !embedded.iter().any(|path| path.as_ref() == format!("icons/{file}.svg")) {
-                            missing.insert(name[1].to_owned());
-                        }
+        for (_, code) in rust_sources() {
+            for name in named.captures_iter(&code) {
+                // ShieldQuestionMark → shield-question-mark, Volume2 → volume-2.
+                let mut file = String::new();
+                for (ix, c) in name[1].char_indices() {
+                    let prev = name[1][..ix].chars().last();
+                    let starts_word =
+                        c.is_ascii_uppercase() || (c.is_ascii_digit() && prev.is_some_and(|p| !p.is_ascii_digit()));
+                    if ix > 0 && starts_word {
+                        file.push('-');
                     }
+                    file.push(c.to_ascii_lowercase());
+                }
+                if !embedded.iter().any(|path| path.as_ref() == format!("icons/{file}.svg")) {
+                    missing.insert(name[1].to_owned());
                 }
             }
         }

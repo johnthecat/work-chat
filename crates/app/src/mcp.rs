@@ -88,21 +88,24 @@ pub fn init(cx: &mut App) {
 
 /// Signed in: the tools work on `session`, and links open in `main`.
 pub fn signed_in(session: Session, main: WeakEntity<MainView>, window: AnyWindowHandle, cx: &mut App) {
+    with_authority(cx, |authority| authority.set_account(Some(session.user_id().to_string())));
     let agents = cx.global_mut::<Agents>();
-    if let Some(authority) = &agents.authority {
-        authority.set_account(Some(session.user_id().to_string()));
-    }
     agents.session.send_replace(Some(session));
     agents.main = Some((main, window));
 }
 
 pub fn signed_out(cx: &mut App) {
+    with_authority(cx, |authority| authority.set_account(None));
     let agents = cx.global_mut::<Agents>();
-    if let Some(authority) = &agents.authority {
-        authority.set_account(None);
-    }
     agents.session.send_replace(None);
     agents.main = None;
+}
+
+/// Do something with the agents let in, once the server has loaded them.
+fn with_authority(cx: &App, act: impl FnOnce(&Authority)) {
+    if let Some(authority) = &cx.global::<Agents>().authority {
+        act(authority);
+    }
 }
 
 /// Start or stop the server as the setting says.
@@ -119,17 +122,15 @@ pub fn settings_changed(cx: &mut App) {
 }
 
 fn start(cx: &mut App) {
-    let authority = match cx.global::<Agents>().authority.clone() {
-        Some(authority) => authority,
-        None => {
-            let (consent, _) = mpsc::unbounded_channel();
-            let authority = Authority::new(Box::new(Keychain), consent);
-            let agents = cx.global_mut::<Agents>();
+    let agents = cx.global_mut::<Agents>();
+    let authority = agents
+        .authority
+        .get_or_insert_with(|| {
+            let authority = Authority::new(Box::new(Keychain), mpsc::unbounded_channel().0);
             authority.set_account(agents.session.borrow().as_ref().map(|session| session.user_id().to_string()));
-            agents.authority = Some(authority.clone());
             authority
-        }
-    };
+        })
+        .clone();
     // The port agents were set up with, so they keep working; another if
     // it is taken (they then have to be set up again).
     let saved = crate::settings::get(cx).ai_agents_port;
@@ -154,15 +155,12 @@ fn start(cx: &mut App) {
 
     let (consent, requests) = mpsc::unbounded_channel();
     authority.set_consent(consent);
-    let log = match work_chat_core::agent_logs_dir() {
-        Ok(dir) => Some(Arc::new(AuditLog::new(dir))),
-        Err(error) => {
-            tracing::warn!("AI agents' requests won’t be logged: {error:#}");
-            None
-        }
-    };
-    cx.global_mut::<Agents>().log = log.clone();
-    let agents = cx.global::<Agents>();
+    let log = work_chat_core::agent_logs_dir()
+        .inspect_err(|error| tracing::warn!("AI agents' requests won’t be logged: {error:#}"))
+        .ok()
+        .map(|dir| Arc::new(AuditLog::new(dir)));
+    let agents = cx.global_mut::<Agents>();
+    agents.log = log.clone();
     let backend =
         work_chat_mcp::SessionBackend::new(agents.session.subscribe(), agents.open.clone(), authority.clone());
     let server = Arc::new(work_chat_mcp::Server::new(backend));
@@ -384,11 +382,7 @@ fn sending_label(sending: Sending) -> String {
 
 /// Whether agents may download the files in messages: a switch.
 fn files_group(allowed: bool) -> AnyElement {
-    let flip = move |cx: &mut App| {
-        if let Some(authority) = &cx.global::<Agents>().authority {
-            authority.set_files(!allowed);
-        }
-    };
+    let flip = move |cx: &mut App| with_authority(cx, |authority| authority.set_files(!allowed));
     let title = t!("agents-files-title");
     ui::group([heading_row("settings-ai-agents-files", title.clone(), t!("agents-files-description"))
         .on_click(move |_, _, cx| flip(cx))
@@ -420,11 +414,7 @@ fn sending_group(current: Sending) -> AnyElement {
         ListItem::in_group(("settings-ai-agents-send", ix))
             .title(sending_label(choice))
             .child(ui::radio(current == choice))
-            .on_click(move |_, _, cx| {
-                if let Some(authority) = &cx.global::<Agents>().authority {
-                    authority.set_sending(choice);
-                }
-            })
+            .on_click(move |_, _, cx| with_authority(cx, |authority| authority.set_sending(choice)))
     });
     ui::group(std::iter::once(heading).chain(choices)).into_any_element()
 }
@@ -439,9 +429,7 @@ fn hidden_group(authority: &Authority, session: Option<&Session>, settings: Weak
             let Ok(rooms) = main.read_with(cx, |main, cx| main.chat_rooms(cx)) else { return };
             let rooms = rooms.into_iter().filter(|room| !hidden.iter().any(|id| id == room.id.as_str())).collect();
             let hide = |rooms: &[RoomEntry], cx: &mut App| {
-                if let Some(authority) = &cx.global::<Agents>().authority {
-                    authority.hide_rooms(rooms.iter().map(|room| room.id.as_str()));
-                }
+                with_authority(cx, |authority| authority.hide_rooms(rooms.iter().map(|room| room.id.as_str())));
             };
             settings
                 .update(cx, |settings, cx| {
@@ -457,15 +445,15 @@ fn hidden_group(authority: &Authority, session: Option<&Session>, settings: Weak
     for (ix, id) in hidden.into_iter().enumerate() {
         let room = session.and_then(|session| session.client().get_room(&OwnedRoomId::try_from(id.as_str()).ok()?));
         let name = room.and_then(|room| room.cached_display_name()).map_or_else(|| id.clone(), |name| name.to_string());
-        rows.push(ListItem::new(("settings-ai-agents-hidden", ix + 1)).px_4().py_1p5().gap_4().title(name).child(
-            Button::new(("settings-ai-agents-show", ix)).ghost().small().label(t!("agents-show-room")).on_click(
-                move |_, _, cx| {
-                    if let Some(authority) = &cx.global::<Agents>().authority {
-                        authority.show_room(&id);
-                    }
-                },
+        rows.push(
+            ListItem::new(("settings-ai-agents-hidden", ix + 1)).px_4().py_1p5().gap_4().title(name).child(
+                Button::new(("settings-ai-agents-show", ix))
+                    .ghost()
+                    .small()
+                    .label(t!("agents-show-room"))
+                    .on_click(move |_, _, cx| with_authority(cx, |authority| authority.show_room(&id))),
             ),
-        ));
+        );
     }
     ui::group(rows).into_any_element()
 }
@@ -473,20 +461,19 @@ fn hidden_group(authority: &Authority, session: Option<&Session>, settings: Weak
 /// The security settings, while agents are on: whether they may download
 /// files, where they may send messages, and the rooms hidden from them.
 pub fn security(settings: WeakEntity<SettingsView>, cx: &App) -> Vec<AnyElement> {
-    let Some(authority) = cx.global::<Agents>().authority.as_ref().filter(|_| crate::settings::get(cx).ai_agents)
-    else {
+    let agents = cx.global::<Agents>();
+    let Some(authority) = agents.authority.as_ref().filter(|_| crate::settings::get(cx).ai_agents) else {
         return Vec::new();
     };
-    let agents = cx.global::<Agents>();
-    let mut blocks = Vec::new();
-    if let Some(error) = authority.save_error() {
-        blocks.push(ui::error(t!("agents-save-failed", error = error.to_string())).px_1().into_any_element());
-    }
+    let save_error = authority.save_error();
+    let warning = save_error.map(|error| ui::error(t!("agents-save-failed", error = error.to_string())).px_1());
     let permissions = authority.permissions();
-    blocks.push(files_group(permissions.files));
-    blocks.push(sending_group(permissions.sending));
-    blocks.push(hidden_group(authority, agents.session.borrow().as_ref(), settings));
-    blocks
+    let groups = [
+        files_group(permissions.files),
+        sending_group(permissions.sending),
+        hidden_group(authority, agents.session.borrow().as_ref(), settings),
+    ];
+    warning.map(|warning| warning.into_any_element()).into_iter().chain(groups).collect()
 }
 
 /// The connections, while agents are on: the server's address and the
@@ -549,13 +536,11 @@ pub fn connections(cx: &App) -> Vec<AnyElement> {
                         .on_click(move |_, _, _| crate::external::open_file(&path))
                 }))
                 .child(
-                    Button::new(("settings-ai-agent-forget", ix)).ghost().small().label(t!("agents-forget")).on_click(
-                        move |_, _, cx| {
-                            if let Some(authority) = &cx.global::<Agents>().authority {
-                                authority.forget(&id);
-                            }
-                        },
-                    ),
+                    Button::new(("settings-ai-agent-forget", ix))
+                        .ghost()
+                        .small()
+                        .label(t!("agents-forget"))
+                        .on_click(move |_, _, cx| with_authority(cx, |authority| authority.forget(&id))),
                 ),
         );
     }

@@ -196,18 +196,7 @@ mod tests {
     /// message. A string left behind would still cost every translator.
     #[test]
     fn every_message_is_used() {
-        fn sources(dir: &std::path::Path, text: &mut String) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    sources(&path, text);
-                } else if path.extension().is_some_and(|ext| ext == "rs") {
-                    text.push_str(&std::fs::read_to_string(&path).unwrap());
-                }
-            }
-        }
-        let mut code = String::new();
-        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut code);
+        let code: String = crate::assets::rust_sources().into_iter().map(|(_, code)| code).collect();
         let english = messages("en");
         let referenced: BTreeSet<&String> = english.values().flatten().collect();
         let unused: Vec<_> = english
@@ -229,27 +218,20 @@ mod tests {
     /// The system's language tags find the language they mean.
     #[test]
     fn system_languages_match() {
-        for (system, expected) in [
-            ("en-US", "en"),
-            ("en-GB", "en"),
-            ("zh-Hans-CN", "zh-CN"),
-            ("zh-CN", "zh-CN"),
-            ("hi-IN", "hi"),
-            ("es-ES", "es"),
-            ("es-419", "es"),
-            ("es-MX", "es"),
-            ("ar-SA", "ar"),
-            ("ar-EG", "ar"),
-            ("fr-FR", "fr"),
-            ("fr-CA", "fr"),
-            ("bn-BD", "bn"),
-            ("bn-IN", "bn"),
-            ("pt-BR", "pt-BR"),
-            ("pt-PT", "pt-BR"),
-            ("ru-RU", "ru"),
-            ("de-DE", "en"),
+        for (expected, systems) in [
+            ("en", &["en-US", "en-GB", "de-DE"][..]),
+            ("zh-CN", &["zh-Hans-CN", "zh-CN"]),
+            ("hi", &["hi-IN"]),
+            ("es", &["es-ES", "es-419", "es-MX"]),
+            ("ar", &["ar-SA", "ar-EG"]),
+            ("fr", &["fr-FR", "fr-CA"]),
+            ("bn", &["bn-BD", "bn-IN"]),
+            ("pt-BR", &["pt-BR", "pt-PT"]),
+            ("ru", &["ru-RU"]),
         ] {
-            assert_eq!(LANGUAGES[negotiate(&[system.parse().unwrap()])].tag, expected, "{system}");
+            for system in systems {
+                assert_eq!(LANGUAGES[negotiate(&[system.parse().unwrap()])].tag, expected, "{system}");
+            }
         }
     }
 }

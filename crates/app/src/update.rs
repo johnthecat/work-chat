@@ -81,15 +81,14 @@ pub fn init(cx: &mut App) {
         task: None,
         _schedule: cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FIRST_CHECK).await;
-            loop {
-                let checked = this.update(cx, |this: &mut Updater, cx| {
+            while this
+                .update(cx, |this: &mut Updater, cx| {
                     if crate::settings::get(cx).check_for_updates {
                         this.check(cx);
                     }
-                });
-                if checked.is_err() {
-                    break;
-                }
+                })
+                .is_ok()
+            {
                 cx.background_executor().timer(CHECK_EVERY).await;
             }
         }),
@@ -159,19 +158,11 @@ impl Updater {
         {
             return;
         }
-        let installed = match (&self.installed, release.has_download()) {
-            (_, false) => {
-                let why = t!("update-no-download");
-                self.phase = Phase::Available { release, why };
-                return;
-            }
-            (Err(why), _) => {
-                self.phase = Phase::Available { release, why: crate::summary::cannot_update(why) };
-                return;
-            }
-            (Ok(installed), true) => installed.clone(),
-        };
-        self.download(release, installed, cx);
+        match (&self.installed, release.has_download()) {
+            (_, false) => self.phase = Phase::Available { release, why: t!("update-no-download") },
+            (Err(why), _) => self.phase = Phase::Available { release, why: crate::summary::cannot_update(why) },
+            (Ok(installed), true) => self.download(release, installed.clone(), cx),
+        }
     }
 
     fn download(&mut self, release: Release, installed: Installed, cx: &mut Context<Self>) {
@@ -179,23 +170,20 @@ impl Updater {
         tracing::info!("downloading update {}", release.version);
         let total = release.size().unwrap_or(0);
         self.phase = Phase::Downloading { release: release.clone(), received: 0, total };
-        let (progress, mut seen) = tokio::sync::watch::channel((0u64, total));
-        let (to_fetch, to_stage) = (release.clone(), release.clone());
-        let work = async move {
-            let downloaded = config.download(&to_fetch, move |done, total| {
-                progress.send_replace((done, total));
-            });
+        let to_fetch = release.clone();
+        let work = |progress: tokio::sync::watch::Sender<(u64, u64)>| async move {
+            let downloaded = config.download(&to_fetch, move |done, total| _ = progress.send_replace((done, total)));
             let downloaded = downloaded.await?;
             // Unpacking and the macOS signature check block: off tokio's workers.
             tokio::task::spawn_blocking(move || installed.stage(downloaded)).await?
         };
-        let finished = runtime::run(cx, work, move |this: &mut Self, result, cx| {
+        let finished = move |this: &mut Self, result: anyhow::Result<Staged>, cx: &mut Context<Self>| {
             this.task = None;
             match result {
                 Ok(staged) => {
                     tracing::info!("update {} is ready", staged.version());
                     this.staged = Some(Arc::new(staged));
-                    this.phase = Phase::Ready { release: to_stage };
+                    this.phase = Phase::Ready { release };
                 }
                 Err(error) => {
                     tracing::warn!("the update failed: {error:#}");
@@ -203,25 +191,12 @@ impl Updater {
                 }
             }
             cx.notify();
-        });
-        // Progress, a few times a second, until the download is done.
-        let progress = cx.spawn(async move |this, cx| {
-            while seen.changed().await.is_ok() {
-                let (received, total) = *seen.borrow_and_update();
-                let alive = this.update(cx, |this, cx| {
-                    if let Phase::Downloading { received: shown, total: shown_total, .. } = &mut this.phase {
-                        (*shown, *shown_total) = (received, total);
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-                cx.background_executor().timer(Duration::from_millis(150)).await;
+        };
+        self.task = Some(runtime::run_with_progress(cx, (0, total), work, finished, |this, (received, total), cx| {
+            if let Phase::Downloading { received: shown, total: shown_total, .. } = &mut this.phase {
+                (*shown, *shown_total) = (received, total);
+                cx.notify();
             }
-        });
-        self.task = Some(cx.spawn(async move |_, _| {
-            futures_util::future::join(finished, progress).await;
         }));
     }
 

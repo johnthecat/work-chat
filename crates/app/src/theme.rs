@@ -81,32 +81,6 @@ enum Role {
     Initials(usize),
 }
 
-impl Role {
-    /// What the contrast tests call it.
-    #[cfg(test)]
-    fn name(self) -> &'static str {
-        match self {
-            Self::ListBg => "list",
-            Self::ChatBg => "chat",
-            Self::PanelBg => "panel",
-            Self::BubbleIn => "incoming bubble",
-            Self::BubbleOut => "own bubble",
-            Self::InsetOut => "own quote",
-            Self::Hover => "hover",
-            Self::Selected => "selected row",
-            Self::PillBg => "pill",
-            Self::Badge => "badge",
-            Self::Text => "text",
-            Self::TextMuted | Self::TextMutedOut => "muted text",
-            Self::Link => "link",
-            Self::Danger => "danger",
-            Self::Peer(_) => "sender name",
-            Self::Avatar(_) => "avatar",
-            Self::Initials(_) => "initials",
-        }
-    }
-}
-
 /// Which colour of a pair moves when the pair falls short of its floor.
 #[derive(Clone, Copy, Debug)]
 enum Moves {
@@ -180,7 +154,7 @@ impl Palette<Color> {
         self.pairs()
             .into_iter()
             .map(|pair| {
-                let name = format!("{} on {}", pair.text.name(), pair.background.name());
+                let name = format!("{:?} on {:?}", pair.text, pair.background);
                 (name, *palette.color(pair.text), *palette.color(pair.background), pair.floor)
             })
             .collect()
@@ -372,14 +346,6 @@ impl Look {
             },
         }
     }
-
-    #[cfg(test)]
-    fn name(self) -> &'static str {
-        match self {
-            Self::Day => "Day",
-            Self::Night => "Night",
-        }
-    }
 }
 
 /// A palette before the APCA floors.
@@ -417,63 +383,25 @@ pub fn palette() -> &'static Palette {
     &PALETTES[ACTIVE.load(Ordering::Relaxed)].1
 }
 
-pub fn rail_bg() -> Hsla {
-    palette().rail_bg
+/// The palette in use's colour for each role, by its name.
+macro_rules! palette_colors {
+    ($($role:ident),* $(,)?) => {
+        $(pub fn $role() -> Hsla {
+            palette().$role
+        })*
+    };
 }
-pub fn list_bg() -> Hsla {
-    palette().list_bg
-}
-pub fn chat_bg() -> Hsla {
-    palette().chat_bg
-}
-pub fn panel_bg() -> Hsla {
-    palette().panel_bg
-}
-pub fn divider() -> Hsla {
-    palette().divider
-}
-pub fn hover() -> Hsla {
-    palette().hover
-}
-pub fn selected() -> Hsla {
-    palette().selected
-}
-pub fn bubble_in() -> Hsla {
-    palette().bubble_in
-}
-pub fn bubble_out() -> Hsla {
-    palette().bubble_out
-}
-pub fn inset_out() -> Hsla {
-    palette().inset_out
-}
-pub fn text() -> Hsla {
-    palette().text
-}
-pub fn text_muted() -> Hsla {
-    palette().text_muted
-}
-pub fn text_muted_out() -> Hsla {
-    palette().text_muted_out
-}
+
+palette_colors!(rail_bg, list_bg, chat_bg, panel_bg, pill_bg, divider, hover, selected, badge);
+palette_colors!(bubble_in, bubble_out, inset_out);
+palette_colors!(text, text_muted, text_muted_out, link, danger);
+
 /// Primary buttons, unread counts, own reactions: the same in both themes.
 pub fn accent() -> Hsla {
     oklch::hsla(ACCENT)
 }
 pub fn on_accent() -> Hsla {
     oklch::hsla(ON_ACCENT)
-}
-pub fn link() -> Hsla {
-    palette().link
-}
-pub fn badge() -> Hsla {
-    palette().badge
-}
-pub fn danger() -> Hsla {
-    palette().danger
-}
-pub fn pill_bg() -> Hsla {
-    palette().pill_bg
 }
 
 fn pick(id: &str, count: usize) -> usize {
@@ -656,7 +584,7 @@ mod tests {
             for (what, fg, bg, min) in defined(look).text_pairs() {
                 let lc = apca::contrast(fg, bg);
                 if lc.abs() + 0.01 < min {
-                    failures.push(format!("{}: {what}: Lc {lc:.1} < {min}", look.name()));
+                    failures.push(format!("{look:?}: {what}: Lc {lc:.1} < {min}"));
                 }
             }
         }
@@ -667,24 +595,12 @@ mod tests {
     /// which follow the rem size, or a size of its own.
     #[test]
     fn text_sizes_come_from_the_scale() {
-        fn sources(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    sources(&path, files);
-                } else if path.extension().is_some_and(|ext| ext == "rs") {
-                    files.push(path);
-                }
-            }
-        }
-        let mut files = Vec::new();
-        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let files = crate::assets::rust_sources();
         assert!(files.len() > 10);
         let banned =
             ["xs", "sm", "base", "lg", "xl", "2xl", "3xl", "4xl", "5xl", "6xl"].map(|size| format!(".text_{size}()"));
         let mut found = Vec::new();
-        for file in files.iter().filter(|file| !file.ends_with("theme.rs")) {
-            let source = std::fs::read_to_string(file).unwrap();
+        for (file, source) in files.iter().filter(|(file, _)| !file.ends_with("theme.rs")) {
             for (ix, line) in source.lines().enumerate() {
                 if banned.iter().any(|size| line.contains(size.as_str())) || line.contains(".text_size(px(") {
                     found.push(format!("{}:{}: {}", file.display(), ix + 1, line.trim()));
@@ -702,17 +618,8 @@ mod tests {
             for ((what, fg0, bg0, _), (_, fg, bg, _)) in
                 raw(look).text_pairs().into_iter().zip(defined(look).text_pairs())
             {
-                assert_eq!((fg, bg), (fg0, bg0), "{}: {what} was raised to its floor", look.name());
+                assert_eq!((fg, bg), (fg0, bg0), "{look:?}: {what} was raised to its floor");
             }
-        }
-    }
-
-    /// Text on the accent reads in each of its states.
-    #[test]
-    fn text_reads_on_the_accent() {
-        for (state, accent) in [("rest", ACCENT), ("hover", ACCENT_HOVER), ("pressed", ACCENT_ACTIVE)] {
-            let lc = apca::contrast(ON_ACCENT, accent).abs();
-            assert!(lc >= floor::CONTENT, "{state}: Lc {lc:.1} < {}", floor::CONTENT);
         }
     }
 
@@ -727,11 +634,14 @@ mod tests {
         (light + 0.05) / (dark + 0.05)
     }
 
-    /// The same, by WCAG 2.x's measure: small white text on the accent
-    /// (unread counts, primary buttons) passes AA, 4.5:1, in every state.
+    /// Text on the accent reads in each of its states, by APCA and by
+    /// WCAG 2.x's measure: small white text on the accent (unread counts,
+    /// primary buttons) passes AA, 4.5:1.
     #[test]
-    fn text_on_the_accent_passes_wcag_aa() {
+    fn text_reads_on_the_accent() {
         for (state, accent) in [("rest", ACCENT), ("hover", ACCENT_HOVER), ("pressed", ACCENT_ACTIVE)] {
+            let lc = apca::contrast(ON_ACCENT, accent).abs();
+            assert!(lc >= floor::CONTENT, "{state}: Lc {lc:.1} < {}", floor::CONTENT);
             let ratio = wcag_ratio(ON_ACCENT, accent);
             assert!(ratio >= 4.5, "{state}: {ratio:.2}:1");
         }
@@ -743,7 +653,7 @@ mod tests {
         for look in Look::ALL {
             for peer in &defined(look).peers {
                 let [_, chroma, _] = peer.components;
-                assert!(chroma > 0.08, "{}: a grey name, chroma {chroma}", look.name());
+                assert!(chroma > 0.08, "{look:?}: a grey name, chroma {chroma}");
             }
         }
     }
@@ -754,7 +664,7 @@ mod tests {
     #[ignore]
     fn contrast_table() {
         for look in Look::ALL {
-            println!("{}", look.name());
+            println!("{look:?}");
             let (raw, readable) = (raw(look), defined(look));
             for ((what, fg0, bg0, min), (_, fg, bg, _)) in raw.text_pairs().into_iter().zip(readable.text_pairs()) {
                 let (before, after) = (apca::contrast(fg0, bg0), apca::contrast(fg, bg));
