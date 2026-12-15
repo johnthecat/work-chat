@@ -83,7 +83,7 @@ pub async fn start(live: bool) -> Result<Option<Session>> {
         tokens: SessionTokens { access_token: "demo-token".to_owned(), refresh_token: None },
     };
     client.restore_session(session).await.context("signing in to the demo server")?;
-    let session = Session::start(client).await?;
+    let session = Session::start(client, &store.path).await?;
     if live {
         tokio::spawn(play(state));
     }

@@ -231,6 +231,9 @@ pub struct SettingsView {
     /// shows, and whether it is being cleared.
     cache_size: Option<u64>,
     clearing_cache: bool,
+    /// The same for the kept messages and their search index.
+    message_cache_size: Option<u64>,
+    clearing_messages: bool,
     /// Dialogs over this window: chats being picked (the rooms to hide from
     /// agents), a password or passphrase asked for, a device being linked.
     chat_picker: Option<Entity<ForwardDialog>>,
@@ -291,6 +294,8 @@ impl SettingsView {
             devices: None,
             cache_size: None,
             clearing_cache: false,
+            message_cache_size: None,
+            clearing_messages: false,
             chat_picker: None,
             secret: None,
             link_device: None,
@@ -930,7 +935,17 @@ impl SettingsView {
         let used = self.cache_size.map_or_else(|| t!("common-loading"), format::bytes);
         let clear =
             Button::new("settings-cache-clear").small().label(t!("settings-cache-clear")).loading(self.clearing_cache);
+        let kept = self.message_cache_size.map_or_else(|| t!("common-loading"), format::bytes);
+        let forget = Button::new("settings-cache-messages-clear")
+            .small()
+            .label(t!("settings-cache-clear"))
+            .loading(self.clearing_messages);
         let cache = [
+            ListItem::in_group("settings-cache-messages")
+                .gap_4()
+                .title(t!("settings-cache-messages"))
+                .detail(kept)
+                .child(forget.on_click(cx.listener(|this, _, _, cx| this.clear_messages(cx)))),
             ListItem::in_group("settings-cache-media")
                 .gap_4()
                 .title(t!("settings-cache-media"))
@@ -962,8 +977,17 @@ impl SettingsView {
         })
     }
 
-    /// Ask how much room the media cache takes.
+    /// Ask how much room the media cache and the kept messages take.
     fn load_cache_size(&mut self, cx: &mut Context<Self>) {
+        let session = self.session.clone();
+        runtime::run(cx, async move { session.message_cache_size().await }, |this, size, cx| {
+            match size {
+                Ok(size) => this.message_cache_size = Some(size),
+                Err(error) => tracing::warn!("could not measure the kept messages: {error:#}"),
+            }
+            cx.notify();
+        })
+        .detach();
         let session = self.session.clone();
         runtime::run(cx, async move { session.media_cache_size().await }, |this, size, cx| {
             match size {
@@ -1002,6 +1026,29 @@ impl SettingsView {
                 Ok(()) => t!("settings-cache-cleared"),
                 Err(error) => {
                     tracing::warn!("could not clear the media cache: {error:#}");
+                    t!("settings-cache-clear-failed")
+                }
+            };
+            this.show_notice(notice, cx);
+            this.load_cache_size(cx);
+        })
+        .detach();
+    }
+
+    /// Forget the kept messages and empty the search index.
+    fn clear_messages(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.clearing_messages, true) {
+            return;
+        }
+        tracing::info!(target: work_chat_core::activity::TARGET, "clear the kept messages");
+        cx.notify();
+        let session = self.session.clone();
+        runtime::run(cx, async move { session.clear_message_cache().await }, |this, cleared, cx| {
+            this.clearing_messages = false;
+            let notice = match cleared {
+                Ok(()) => t!("settings-cache-cleared"),
+                Err(error) => {
+                    tracing::warn!("could not clear the kept messages: {error:#}");
                     t!("settings-cache-clear-failed")
                 }
             };

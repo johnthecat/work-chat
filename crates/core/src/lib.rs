@@ -20,6 +20,7 @@ pub mod links;
 pub mod live_location;
 pub mod login;
 pub mod media;
+mod message_cache;
 pub mod people;
 pub mod pins;
 pub mod preview;

@@ -1,6 +1,9 @@
 //! A signed-in account: the SDK client plus the services that keep it synced.
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::{Context as _, Result};
 use futures_util::{Stream, StreamExt as _};
@@ -182,6 +185,8 @@ struct Inner {
     /// tokens, writing opened files and wiping, so none of them interleave:
     /// nothing is saved or written after the wipe.
     ended: Ended,
+    /// The search index's folder, in the store folder.
+    search_index: PathBuf,
     /// Fills the search index with recent history; stops with the session.
     _search_backfill: AbortOnDrop,
     /// Saves refreshed tokens and handles revocation; stops with the session.
@@ -241,6 +246,11 @@ fn cross_process_config(instance_locked: bool) -> matrix_sdk::cross_process_lock
     }
 }
 
+/// Where the search index of the store at `store_path` lives.
+fn search_index_dir(store_path: &Path) -> PathBuf {
+    store_path.join("search-index")
+}
+
 pub(crate) fn client_builder(store_path: &Path, passphrase: &str) -> ClientBuilder {
     use matrix_sdk::search_index::SearchIndexStoreKind;
     use matrix_sdk_base::crypto::{CollectStrategy, DecryptionSettings, TrustRequirement};
@@ -257,7 +267,7 @@ pub(crate) fn client_builder(store_path: &Path, passphrase: &str) -> ClientBuild
         // Message search: the index is encrypted with a key derived from the
         // store passphrase, and lives in the store folder so sign-out wipes it.
         .search_index_store(SearchIndexStoreKind::EncryptedDirectory(
-            store_path.join("search-index"),
+            search_index_dir(store_path),
             passphrase.to_owned(),
         ))
         // Lets the SDK page back through history in the background, which the
@@ -294,13 +304,14 @@ impl Session {
                 tracing::warn!("could not save the sliding sync version: {error:#}");
             }
         }
-        let session = Self::start(client).await?;
+        let session = Self::start(client, &saved.store_path).await?;
         tracing::info!(elapsed = ?started.elapsed(), "restore: started sync");
         tokio::spawn(recheck_sliding_sync(session.client().downgrade(), saved, session.inner.ended.clone()));
         Ok(Some(session))
     }
 
-    pub(crate) async fn start(client: Client) -> Result<Self> {
+    /// Start the session of `client`, whose store is at `store_path`.
+    pub(crate) async fn start(client: Client, store_path: &Path) -> Result<Self> {
         let ended = Ended::default();
         let media_cache_limit = crate::settings::Settings::load().media_cache_limit;
         if let Err(error) = crate::media::set_media_cache_limit(&client, media_cache_limit).await {
@@ -346,6 +357,7 @@ impl Session {
                 verifications,
                 started_chats: Default::default(),
                 ended,
+                search_index: search_index_dir(store_path),
                 _search_backfill: search_backfill,
                 _watcher: AbortOnDrop(watcher),
                 _activity: activity,
@@ -356,6 +368,10 @@ impl Session {
 
     pub fn client(&self) -> &Client {
         &self.inner.client
+    }
+
+    pub(crate) fn search_index_dir(&self) -> &Path {
+        &self.inner.search_index
     }
 
     pub(crate) fn ended(&self) -> &Ended {

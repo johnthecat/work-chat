@@ -180,7 +180,7 @@ pub(crate) async fn finish(client: Client, store: StoreLocation, result: Result<
     // A session that failed to restore left its store behind; this one
     // replaces it in the keychain, so the old store is unreachable now.
     StoreLocation::delete_others(&store.path);
-    Session::start(client).await
+    Session::start(client, &store.path).await
 }
 
 #[cfg(test)]
