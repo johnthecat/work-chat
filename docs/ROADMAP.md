@@ -8,6 +8,11 @@ Ground rules for everything here:
 
 ## Next
 
+- [ ] **Message search on Windows:** matrix-sdk-search keeps each room's
+  index in a folder named after the room ID, and Windows doesn't allow the
+  colon every room ID has, so nothing is indexed. Fix the folder name in the
+  SDK (upstream still has it); `message_cache.rs`'s test then checks search
+  on Windows too.
 - [ ] **Screen readers:** give every control a role and a name through
   gpui's AccessKit support (gpui-component's buttons set none), keyboard
   access to a message's actions, then try it with VoiceOver and NVDA.
