@@ -32,7 +32,7 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName as Lucide;
 use work_chat_core::{
-    OwnedEventId, OwnedRoomId, OwnedUserId, Session, Vector, VectorDiff,
+    Feed, OwnedEventId, OwnedRoomId, OwnedUserId, Session, Vector, VectorDiff,
     links::Permalink,
     people::Person,
     pins::PinnedMessage,
@@ -51,6 +51,9 @@ use super::{
 };
 use crate::theme::TextScale as _;
 use crate::{format, motion, runtime, theme};
+
+/// A batch of changes to a timeline's rows.
+type Diffs = Vec<VectorDiff<TimelineEntry>>;
 
 /// A file waiting in the composer until the message is sent.
 struct Attachment {
@@ -268,15 +271,21 @@ pub fn swipe_id(target: &Target) -> String {
     }
 }
 
-/// What rendering the rows needs that depends on all of them.
+/// What rendering the rows needs that depends on all of them, worked out
+/// once each time the rows change rather than on every frame.
 #[derive(Default)]
-struct RowFacts {
+pub struct RowFacts {
     /// The kinds of room change hidden when these were worked out.
     hidden_changes: BTreeSet<ChangeKind>,
-    hidden: Rc<Vec<bool>>,
-    seen_upto: Option<usize>,
-    notice_runs: Rc<Vec<Option<message::NoticeRun>>>,
-    unread_line: bool,
+    /// Per row, whether the user hides it (Settings → Appearance).
+    pub hidden: Vec<bool>,
+    /// The row of the latest message someone else has read; our messages
+    /// up to it show as read.
+    pub seen_upto: Option<usize>,
+    /// Per row, the run of room changes it folds into.
+    pub notice_runs: Vec<Option<message::NoticeRun>>,
+    /// The unread line shows: a message (not just room changes) is under it.
+    pub unread_line: bool,
 }
 
 /// What rendering a row needs besides the row itself.
@@ -286,15 +295,7 @@ pub struct RowContext {
     pub is_direct: bool,
     /// A message just jumped to.
     pub highlight: Option<OwnedEventId>,
-    /// The row of the latest message someone else has read; our messages
-    /// up to it show as read.
-    pub seen_upto: Option<usize>,
-    /// Per row, whether the user hides it (Settings → Appearance).
-    pub hidden: Rc<Vec<bool>>,
-    /// Per row, the run of room changes it folds into.
-    pub notice_runs: Rc<Vec<Option<message::NoticeRun>>>,
-    /// The unread line shows: a message (not just room changes) is under it.
-    pub unread_line: bool,
+    pub rows: Rc<RowFacts>,
     /// Runs of room changes opened up, by the key of their first event.
     pub expanded_notices: HashSet<String>,
     pub swipe: message::SwipeState,
@@ -406,9 +407,7 @@ pub struct ChatView {
     swipe_count: usize,
     /// Runs of room changes opened up, by the key of their first event.
     expanded_notices: HashSet<String>,
-    /// Facts about the rows for rendering them, worked out once each time
-    /// the rows change rather than on every frame.
-    rows: RowFacts,
+    rows: Rc<RowFacts>,
     /// The header has a back button: the chat list doesn't fit beside it.
     back: bool,
     composer: Entity<TextareaState>,
@@ -648,7 +647,7 @@ impl ChatView {
             swipe_back: None,
             swipe_count: 0,
             expanded_notices: HashSet::new(),
-            rows: RowFacts::default(),
+            rows: Rc::default(),
             back: false,
             composer,
             composer_empty: true,
@@ -670,56 +669,33 @@ impl ChatView {
 
     /// Open the room's timeline and follow it; again after it failed to.
     fn open_timeline(&mut self, cx: &mut Context<Self>) {
-        let room_id = self.room.id.clone();
-        let open_session = self.session.clone();
-        let open = runtime::spawn(cx, async move {
-            let session = open_session;
+        let (session, room_id) = (self.session.clone(), self.room.id.clone());
+        let open = async move {
             let timeline = session.open_timeline(&room_id).await?;
             let (items, feed) = timeline.subscribe().await;
             anyhow::Ok((Arc::new(timeline), items, feed))
-        });
-        self.error = None;
-        self._timeline = Some(cx.spawn(async move |this, cx| {
-            let (timeline, items, mut feed) = match open.await.flatten() {
-                Ok(opened) => opened,
-                Err(error) => {
-                    // The reader sees a plain message and a retry; the log
-                    // keeps the details.
-                    tracing::warn!("could not open a chat: {error:#}");
-                    this.update(cx, |this, cx| {
-                        this.error = Some(t!("chat-open-failed").into());
-                        cx.notify();
-                    })
-                    .ok();
-                    return;
-                }
-            };
-            let ok = this.update(cx, |this, cx| {
-                this.scroller.update(cx, |s, cx| s.reset(items.len(), cx));
+        };
+        let opened = |this: &mut Self, opened: anyhow::Result<_>, cx: &mut Context<Self>| match opened {
+            Ok((timeline, items)) => {
+                this.scroller.update(cx, |s, cx| s.reset(Vector::len(&items), cx));
                 this.items = items;
                 this.timeline = Some(timeline);
-                this.items_changed(cx);
-                this.mark_read(cx);
-                this.try_reveal(cx);
+                this.rows_moved(cx);
+            }
+            Err(error) => {
+                // The reader sees a plain message and a retry; the log
+                // keeps the details.
+                tracing::warn!("could not open a chat: {error:#}");
+                this.error = Some(t!("chat-open-failed").into());
                 cx.notify();
-            });
-            if ok.is_err() {
-                return;
             }
-            while let Some(diffs) = feed.next().await {
-                let ok = this.update(cx, |this, cx| {
-                    for diff in diffs {
-                        this.apply(diff, cx);
-                    }
-                    this.items_changed(cx);
-                    this.mark_read(cx);
-                    this.try_reveal(cx);
-                    cx.notify();
-                });
-                if ok.is_err() {
-                    break;
-                }
+        };
+        self.error = None;
+        self._timeline = Some(Self::follow_timeline(cx, open, opened, |this, diffs, cx| {
+            for diff in diffs {
+                this.apply(diff, cx);
             }
+            this.rows_moved(cx);
         }));
         cx.notify();
     }
@@ -753,22 +729,56 @@ impl ChatView {
         diff.apply(&mut self.items);
     }
 
+    /// Open a timeline on tokio, then hand it and its rows (or the error)
+    /// to `opened`, and each batch of changes to `changed`, while the chat
+    /// is open.
+    fn follow_timeline(
+        cx: &mut Context<Self>,
+        open: impl Future<Output = anyhow::Result<(Arc<RoomTimeline>, Vector<TimelineEntry>, Feed<Diffs>)>> + Send + 'static,
+        opened: impl FnOnce(&mut Self, anyhow::Result<(Arc<RoomTimeline>, Vector<TimelineEntry>)>, &mut Context<Self>)
+        + 'static,
+        mut changed: impl FnMut(&mut Self, Diffs, &mut Context<Self>) + 'static,
+    ) -> Task<()> {
+        let open = runtime::spawn(cx, open);
+        cx.spawn(async move |this, cx| {
+            let (result, feed) = match open.await.flatten() {
+                Ok((timeline, items, feed)) => (Ok((timeline, items)), Some(feed)),
+                Err(error) => (Err(error), None),
+            };
+            let opened = this.update(cx, |this, cx| opened(this, result, cx));
+            let Some(mut feed) = feed.filter(|_| opened.is_ok()) else { return };
+            while let Some(diffs) = feed.next().await {
+                if this.update(cx, |this, cx| changed(this, diffs, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    /// The main timeline's rows came or changed.
+    fn rows_moved(&mut self, cx: &mut Context<Self>) {
+        self.items_changed(cx);
+        self.mark_read(cx);
+        self.try_reveal(cx);
+        cx.notify();
+    }
+
     /// The rows changed: work out what rendering them needs, and ask for
     /// the reply counts of threads new among them.
     fn items_changed(&mut self, cx: &mut Context<Self>) {
         let items = &self.items;
         let hidden_changes = crate::settings::get(cx).hidden_changes.clone();
         let hidden = message::hidden_rows(items, &hidden_changes);
-        self.rows = RowFacts {
+        self.rows = Rc::new(RowFacts {
             seen_upto: items.iter().rposition(|item| item.as_event().is_some_and(|event| !event.seen_by.is_empty())),
-            notice_runs: Rc::new(message::notice_runs(items, &hidden)),
-            hidden: Rc::new(hidden),
+            notice_runs: message::notice_runs(items, &hidden),
+            hidden,
             hidden_changes,
             unread_line: items
                 .iter()
                 .skip_while(|item| !matches!(item, TimelineEntry::ReadMarker))
                 .any(|item| item.as_event().is_some_and(|event| !event.is_service())),
-        };
+        });
         if items.iter().any(|item| matches!(item, TimelineEntry::TimelineStart)) {
             self.at_start = true;
         }
@@ -795,9 +805,7 @@ impl ChatView {
 
     /// Ask the server how many replies the loaded threads have, once each.
     fn request_thread_counts(&mut self, cx: &mut Context<Self>) {
-        let Some(timeline) = self.timeline.clone() else {
-            return;
-        };
+        let Some(timeline) = self.timeline.clone() else { return };
         let roots: Vec<OwnedEventId> = self
             .items
             .iter()
@@ -808,8 +816,7 @@ impl ChatView {
             .collect();
         for root in roots {
             self.thread_counts.insert(root.clone(), None);
-            let timeline = timeline.clone();
-            let id = root.clone();
+            let (timeline, id) = (timeline.clone(), root.clone());
             runtime::run(cx, async move { timeline.fetch_thread_count(&id).await }, move |this, result, cx| {
                 let count = result.unwrap_or_else(|error| {
                     tracing::debug!("could not fetch a thread's reply count: {error:#}");
@@ -914,17 +921,12 @@ impl ChatView {
     }
 
     fn maybe_paginate(&mut self, cx: &mut Context<Self>) {
-        if self.paginating || self.at_start {
-            return;
-        }
-        if self.paginate_retry_at.is_some_and(|at| std::time::Instant::now() < at) {
-            return;
-        }
+        let waiting = self.paginate_retry_at.is_some_and(|at| Instant::now() < at);
         let top = self.scroller.read(cx).logical_scroll_top().item_ix;
-        if top > PAGINATE_THRESHOLD && self.items.len() > PAGINATE_THRESHOLD {
-            return;
+        let near_top = top <= PAGINATE_THRESHOLD || self.items.len() <= PAGINATE_THRESHOLD;
+        if !self.paginating && !self.at_start && !waiting && near_top {
+            self.paginate(cx);
         }
-        self.paginate(cx);
     }
 
     /// Load one page of older messages; a jump waiting for older messages
@@ -941,20 +943,15 @@ impl ChatView {
             cx.background_executor().timer(Duration::from_millis(100)).await;
             this.update(cx, |this, cx| {
                 this.paginating = false;
-                let ok = match result {
-                    Ok(reached_start) => {
-                        this.at_start = reached_start;
-                        this.paginate_retry_at = None;
-                        true
-                    }
-                    Err(error) => {
-                        tracing::warn!("pagination failed: {error:#}");
-                        this.paginate_retry_at = Some(std::time::Instant::now() + Duration::from_secs(5));
-                        false
-                    }
-                };
+                this.paginate_retry_at = result.as_ref().err().map(|error| {
+                    tracing::warn!("pagination failed: {error:#}");
+                    Instant::now() + Duration::from_secs(5)
+                });
+                if let Ok(reached_start) = result {
+                    this.at_start = reached_start;
+                }
                 if this.pending_reveal.is_some() || this.pending_date.is_some() || this.pending_restore.is_some() {
-                    this.continue_reveal(ok, cx);
+                    this.continue_reveal(this.paginate_retry_at.is_none(), cx);
                 }
                 cx.notify();
             })
@@ -989,20 +986,14 @@ impl ChatView {
             // still gets marked read.
             if self.read_later.is_none() {
                 let wait = EVERY.saturating_sub(at.elapsed());
-                self.read_later = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(wait).await;
-                    this.update(cx, |this, cx| {
-                        this.read_later = None;
-                        this.mark_read(cx);
-                    })
-                    .ok();
+                self.read_later = Some(Self::after(cx, wait, |this, cx| {
+                    this.read_later = None;
+                    this.mark_read(cx);
                 }));
             }
             return;
         }
-        let Some(timeline) = self.timeline.clone() else {
-            return;
-        };
+        let Some(timeline) = self.timeline.clone() else { return };
         self.last_read_receipt = Some(Instant::now());
         runtime::spawn(cx, async move { timeline.mark_as_read().await }).detach();
     }
@@ -1137,15 +1128,11 @@ impl ChatView {
     fn show_row(&mut self, ix: usize, event_id: Option<OwnedEventId>, cx: &mut Context<Self>) {
         self.scroller.update(cx, |s, cx| s.scroll_to_item(ix, cx));
         self.highlight = event_id.clone();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(crate::motion::HIGHLIGHT).await;
-            this.update(cx, |this, cx| {
-                if this.highlight == event_id {
-                    this.highlight = None;
-                    cx.notify();
-                }
-            })
-            .ok();
+        Self::after(cx, motion::HIGHLIGHT, move |this, cx| {
+            if this.highlight == event_id {
+                this.highlight = None;
+                cx.notify();
+            }
         })
         .detach();
         cx.notify();
@@ -1154,9 +1141,7 @@ impl ChatView {
     fn try_reveal(&mut self, cx: &mut Context<Self>) {
         self.try_restore(cx);
         self.try_reveal_date(cx);
-        let Some((event_id, thread_root, pages)) = self.pending_reveal.clone() else {
-            return;
-        };
+        let Some((event_id, thread_root, pages)) = self.pending_reveal.clone() else { return };
         // A thread reply shows under its root.
         let row_event = thread_root.clone().unwrap_or_else(|| event_id.clone());
         if let Some(ix) = self.row_of(&row_event) {
@@ -1186,17 +1171,26 @@ impl ChatView {
         let message = message.into();
         self.error = Some(message.clone());
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(5)).await;
-            this.update(cx, |this, cx| {
-                if this.error.as_ref() == Some(&message) {
-                    this.error = None;
-                    cx.notify();
-                }
-            })
-            .ok();
+        Self::after(cx, Duration::from_secs(5), move |this, cx| {
+            if this.error.as_ref() == Some(&message) {
+                this.error = None;
+                cx.notify();
+            }
         })
         .detach();
+    }
+
+    /// Run `f` on the chat after `delay`, if it is still open; dropping
+    /// the task cancels it.
+    fn after(
+        cx: &mut Context<Self>,
+        delay: Duration,
+        f: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, f).ok();
+        })
     }
 
     // Threads -------------------------------------------------------------
@@ -1254,18 +1248,14 @@ impl ChatView {
             .map(|(ix, thread)| {
                 let root = thread.root.clone();
                 let replies = t!("chat-thread-replies", count = thread.replies);
+                let face =
+                    avatar(thread.sender_id.as_str(), &thread.sender_name, thread.sender_avatar.as_ref(), px(32.), cx);
                 ListItem::new(("thread-row", ix))
                     .items_start()
                     .px_3()
                     .py_2()
                     .rounded_lg()
-                    .leading(avatar(
-                        thread.sender_id.as_str(),
-                        &thread.sender_name,
-                        thread.sender_avatar.as_ref(),
-                        px(32.),
-                        cx,
-                    ))
+                    .leading(face)
                     .child(
                         v_flex()
                             .flex_1()
@@ -1351,11 +1341,9 @@ impl ChatView {
         if self.threads.contains_key(&root) {
             return;
         }
-        let Some(main) = self.timeline.clone() else {
-            return;
-        };
+        let Some(main) = self.timeline.clone() else { return };
         let thread_root = root.clone();
-        let open = runtime::spawn(cx, async move {
+        let open = async move {
             let thread = main.open_thread(thread_root).await?;
             let (items, feed) = thread.subscribe().await;
             // Load the whole thread; changes queue up in the feed meanwhile.
@@ -1365,68 +1353,45 @@ impl ChatView {
                 }
             }
             anyhow::Ok((Arc::new(thread), items, feed))
-        });
-        let key = root.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let (thread, items, mut feed) = match open.await.flatten() {
-                Ok(opened) => opened,
-                Err(error) => {
-                    this.update(cx, |this, cx| {
-                        tracing::warn!("could not open a thread: {error:#}");
-                        if let Some(state) = this.threads.get_mut(&key) {
-                            state.loading = false;
-                        }
-                        this.thread_changed(&key, cx);
-                    })
-                    .ok();
-                    return;
-                }
-            };
-            let ok = this.update(cx, |this, cx| {
-                if let Some(state) = this.threads.get_mut(&key) {
-                    state.timeline = Some(thread);
-                    state.items = items;
-                }
-                this.thread_changed(&key, cx);
-            });
-            if ok.is_err() {
-                return;
+        };
+        let (key, changed) = (root.clone(), root.clone());
+        let opened = move |this: &mut Self, opened: anyhow::Result<_>, cx: &mut Context<Self>| {
+            if let Err(error) = &opened {
+                tracing::warn!("could not open a thread: {error:#}");
             }
-            let mut first = true;
-            while let Some(diffs) = feed.next().await {
-                let ok = this.update(cx, |this, cx| {
-                    if let Some(state) = this.threads.get_mut(&key) {
-                        for diff in diffs {
-                            diff.apply(&mut state.items);
-                        }
-                        if first {
-                            state.loading = false;
-                        }
-                    }
-                    this.thread_changed(&key, cx);
-                });
-                first = false;
-                if ok.is_err() {
-                    break;
+            if let Some(state) = this.threads.get_mut(&key) {
+                match opened {
+                    Ok((thread, items)) => (state.timeline, state.items) = (Some(thread), items),
+                    Err(_) => state.loading = false,
                 }
             }
+            this.thread_changed(&key, cx);
+        };
+        let mut first = true;
+        let task = Self::follow_timeline(cx, open, opened, move |this, diffs, cx| {
+            let first = std::mem::take(&mut first);
+            if let Some(state) = this.threads.get_mut(&changed) {
+                for diff in diffs {
+                    diff.apply(&mut state.items);
+                }
+                if first {
+                    state.loading = false;
+                }
+            }
+            this.thread_changed(&changed, cx);
         });
         self.threads
             .insert(root.clone(), ThreadState { timeline: None, items: Vector::new(), loading: true, _task: task });
         // The pagination diffs arrive in one batch; stop showing the spinner
         // even if the thread was already complete and none arrive.
         let key = root.clone();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(3)).await;
-            this.update(cx, |this, cx| {
-                if let Some(state) = this.threads.get_mut(&key)
-                    && state.timeline.is_some()
-                {
-                    state.loading = false;
-                    this.thread_changed(&key, cx);
-                }
-            })
-            .ok();
+        Self::after(cx, Duration::from_secs(3), move |this, cx| {
+            if let Some(state) = this.threads.get_mut(&key)
+                && state.timeline.is_some()
+            {
+                state.loading = false;
+                this.thread_changed(&key, cx);
+            }
         })
         .detach();
         self.thread_changed(&root, cx);
@@ -1503,14 +1468,8 @@ impl ChatView {
 
     /// Whether the menu offers Pin or Unpin for this message, if either.
     pub fn pin_action(&self, event_id: &OwnedEventId) -> Option<MessageAction> {
-        if !self.can_pin {
-            return None;
-        }
-        Some(if self.pinned.iter().any(|p| &p.event_id == event_id) {
-            MessageAction::Unpin
-        } else {
-            MessageAction::Pin
-        })
+        let pinned = self.pinned.iter().any(|p| &p.event_id == event_id);
+        self.can_pin.then_some(if pinned { MessageAction::Unpin } else { MessageAction::Pin })
     }
 
     /// The pinned message on top of the chat; clicking it jumps there and
@@ -1706,9 +1665,7 @@ impl ChatView {
     }
 
     fn show_find_match(&mut self, cx: &mut Context<Self>) {
-        let Some(hit) = self.find.as_ref().and_then(|find| find.hits.get(find.current?)).cloned() else {
-            return;
-        };
+        let Some(hit) = self.find.as_ref().and_then(|find| find.hits.get(find.current?)).cloned() else { return };
         self.reveal(hit.event_id, hit.thread_root, cx);
     }
 
@@ -2015,9 +1972,7 @@ impl ChatView {
     /// A trackpad scroll over a message (`nested`: one inside a thread).
     /// Returns whether the swipe took it, so the timeline must not scroll.
     pub fn swipe_scroll(&mut self, target: &Target, nested: bool, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
-        let ScrollDelta::Pixels(delta) = event.delta else {
-            return false;
-        };
+        let ScrollDelta::Pixels(delta) = event.delta else { return false };
         let id = swipe_id(target);
         match event.touch_phase {
             TouchPhase::Started => {
@@ -2057,12 +2012,8 @@ impl ChatView {
     /// message eases back, and replies if it was pulled far enough.
     fn swipe_release(&mut self, phase: TouchPhase, window: &mut Window, cx: &mut Context<Self>) {
         self.swipe_nested = false;
-        let Some(mut swipe) = self.swipe.take() else {
-            return;
-        };
-        let Some((pull, reply)) = swipe.gesture.release(phase) else {
-            return;
-        };
+        let Some(mut swipe) = self.swipe.take() else { return };
+        let Some((pull, reply)) = swipe.gesture.release(phase) else { return };
         self.swipe_count += 1;
         self.swipe_back = Some((swipe_id(&swipe.target), swipe_shown(pull), self.swipe_count));
         if reply {
@@ -2102,11 +2053,8 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let event = &target.event;
-        match action {
-            MessageAction::Reply | MessageAction::ReplyInThread => {
-                let Some(event_id) = event.event_id.clone() else {
-                    return;
-                };
+        match (action, event.event_id.clone()) {
+            (MessageAction::Reply | MessageAction::ReplyInThread, Some(event_id)) => {
                 let text = preview_text(event);
                 let name = super::name::short(&event.sender_name);
                 self.leave_edit(window, cx);
@@ -2122,80 +2070,57 @@ impl ChatView {
                 };
                 self.focus_composer(window, cx);
             }
-            MessageAction::Edit => {
+            (MessageAction::Edit, _) => {
                 let text = event.text().unwrap_or_default().to_owned();
-                let draft = self.draft(cx);
-                self.compose = Compose::Edit {
-                    thread: target.thread.clone(),
-                    item: event.item_id.clone(),
-                    text: text.clone(),
-                    draft,
-                };
+                let (thread, item, draft) = (target.thread.clone(), event.item_id.clone(), self.draft(cx));
+                self.compose = Compose::Edit { thread, item, text: text.clone(), draft };
                 self.composer.update(cx, |state, cx| state.set_value(text, window, cx));
                 self.focus_composer(window, cx);
             }
-            MessageAction::Copy => {
+            (MessageAction::Copy, _) => {
                 if let Some(text) = event.text() {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
                 }
             }
-            MessageAction::Forward => {
-                if let Some(event_id) = event.event_id.clone() {
-                    cx.emit(ChatEvent::Forward { event_id, thread: target.thread.clone() });
-                }
+            (MessageAction::Forward, Some(event_id)) => {
+                cx.emit(ChatEvent::Forward { event_id, thread: target.thread.clone() })
             }
-            MessageAction::CopyLink => {
-                if let Some(event_id) = &event.event_id {
-                    let link = format!("https://matrix.to/#/{}/{event_id}", self.room.id);
-                    cx.write_to_clipboard(ClipboardItem::new_string(link));
-                }
+            (MessageAction::CopyLink, Some(event_id)) => {
+                let link = format!("https://matrix.to/#/{}/{event_id}", self.room.id);
+                cx.write_to_clipboard(ClipboardItem::new_string(link));
             }
-            MessageAction::Delete => self.confirm_delete(target, window, cx),
-            MessageAction::EndPoll => self.confirm_end_poll(target, window, cx),
-            MessageAction::Report => {
-                if let Some(event_id) = target.event.event_id.clone() {
-                    cx.emit(ChatEvent::Report(event_id));
-                }
+            (MessageAction::Delete, _) => self.confirm_delete(target, window, cx),
+            (MessageAction::EndPoll, _) => self.confirm_end_poll(target, window, cx),
+            (MessageAction::Report, Some(event_id)) => cx.emit(ChatEvent::Report(event_id)),
+            (MessageAction::Pin | MessageAction::Unpin, Some(event_id)) => {
+                let (session, room_id) = (self.session.clone(), self.room.id.clone());
+                let pin = action == MessageAction::Pin;
+                let set = async move { session.set_message_pinned(&room_id, &event_id, pin).await };
+                self.report_failure(set, window, cx);
             }
-            MessageAction::Pin | MessageAction::Unpin => {
-                let Some(event_id) = event.event_id.clone() else { return };
-                let session = self.session.clone();
-                let room_id = self.room.id.clone();
-                let pin = matches!(action, MessageAction::Pin);
-                self.report_failure(
-                    async move { session.set_message_pinned(&room_id, &event_id, pin).await },
-                    window,
-                    cx,
-                );
-            }
-            MessageAction::History => {
-                let Some(event_id) = event.event_id.clone() else { return };
-                self.show_edit_history(event_id, cx);
-            }
-            MessageAction::CopyMedia | MessageAction::SaveMedia => {
+            (MessageAction::History, Some(event_id)) => self.show_edit_history(event_id, cx),
+            (MessageAction::CopyMedia | MessageAction::SaveMedia, _) => {
                 let (EventBody::Image(item) | EventBody::Video(item)) = &event.body else { return };
-                let video = matches!(event.body, EventBody::Video(_));
                 match action {
-                    MessageAction::CopyMedia => self.copy_media(item.clone(), video, window, cx),
+                    MessageAction::CopyMedia => {
+                        self.copy_media(item.clone(), matches!(event.body, EventBody::Video(_)), window, cx)
+                    }
                     _ => self.save_media(item.clone(), window, cx),
                 }
             }
-            MessageAction::Retry | MessageAction::Discard => {
-                let Some(timeline) = self.timeline_for(target.thread.as_ref()) else {
-                    return;
-                };
+            (MessageAction::Retry | MessageAction::Discard, _) => {
+                let Some(timeline) = self.timeline_for(target.thread.as_ref()) else { return };
                 let item = target.event.item_id.clone();
-                self.report_failure(
-                    async move {
-                        match action {
-                            MessageAction::Retry => timeline.retry_send(&item).await,
-                            _ => timeline.discard_unsent(&item).await,
-                        }
-                    },
-                    window,
-                    cx,
-                );
+                let send = async move {
+                    match action {
+                        MessageAction::Retry => timeline.retry_send(&item).await,
+                        _ => timeline.discard_unsent(&item).await,
+                    }
+                };
+                self.report_failure(send, window, cx);
             }
+            // The rest act on a message the server has.
+            _ => return,
         }
         cx.notify();
     }
@@ -2268,9 +2193,7 @@ impl ChatView {
     }
 
     pub fn toggle_reaction(&mut self, target: Target, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(timeline) = self.timeline_for(target.thread.as_ref()) else {
-            return;
-        };
+        let Some(timeline) = self.timeline_for(target.thread.as_ref()) else { return };
         let item = target.event.item_id.clone();
         let key = key.to_owned();
         self.report_failure(async move { timeline.toggle_reaction(&item, &key).await }, window, cx);
@@ -2280,7 +2203,9 @@ impl ChatView {
         let view = cx.entity().downgrade();
         let (title, text) = (t!("chat-delete-confirm-title"), t!("chat-delete-confirm-description"));
         super::confirm(window, cx, view, title, text, t!("common-delete"), true, move |this, window, cx| {
-            this.delete(target.clone(), window, cx)
+            let Some(timeline) = this.timeline_for(target.thread.as_ref()) else { return };
+            let item = target.event.item_id.clone();
+            this.report_failure(async move { timeline.redact(&item).await }, window, cx);
         });
     }
 
@@ -2292,14 +2217,6 @@ impl ChatView {
             let Some(poll) = target.event.event_id.clone() else { return };
             this.report_failure(async move { timeline.end_poll(&poll).await }, window, cx);
         });
-    }
-
-    fn delete(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(timeline) = self.timeline_for(target.thread.as_ref()) else {
-            return;
-        };
-        let item = target.event.item_id.clone();
-        self.report_failure(async move { timeline.redact(&item).await }, window, cx);
     }
 
     /// Start recording a voice message, asking for the microphone first if
@@ -2430,48 +2347,36 @@ impl ChatView {
             .icon(Icon::new(Lucide::Send).size(px(18.)))
             .label(t!("common-send"))
             .on_click(cx.listener(|this, _, window, cx| this.send_recording(window, cx)));
+        let bar = h_flex().min_h(px(super::layout::HEADER_HEIGHT)).px_4().gap_3().child(discard);
         let Some(recorder) = &recording.recorder else {
             // Recorded: listen before sending.
             let seconds = recording.taken.as_ref().map_or(0.0, |(s, rate)| s.len() as f64 / rate);
             let (playing, position) =
                 recording.preview.as_ref().map_or((false, 0.0), |p| (p.is_playing(), p.position()));
             let played = crate::playback::played(position, seconds);
+            let (icon, tip) =
+                if playing { (Lucide::Pause, t!("chat-voice-pause")) } else { (Lucide::Play, t!("chat-voice-listen")) };
             return Some(
-                h_flex()
-                    .min_h(px(super::layout::HEADER_HEIGHT))
-                    .px_4()
-                    .gap_3()
-                    .child(discard)
-                    .child(
-                        bar_button(
-                            "preview-recording",
-                            if playing { Lucide::Pause } else { Lucide::Play },
-                            20.,
-                            if playing { t!("chat-voice-pause") } else { t!("chat-voice-listen") },
-                        )
+                bar.child(
+                    bar_button("preview-recording", icon, 20., tip)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
-                    )
-                    .child(ui::progress(played as f32, theme::link()).flex_1())
-                    .child(
-                        div()
-                            .w(px(48.))
-                            .text_body()
-                            .child(format::duration(if playing { position } else { seconds }.round() as u64)),
-                    )
-                    .child(send)
-                    .into_any_element(),
+                )
+                .child(ui::progress(played as f32, theme::link()).flex_1())
+                .child(
+                    div()
+                        .w(px(48.))
+                        .text_body()
+                        .child(format::duration(if playing { position } else { seconds }.round() as u64)),
+                )
+                .child(send)
+                .into_any_element(),
             );
         };
         let seconds = recorder.seconds();
         let level = (recorder.level() * 4.0).clamp(0.0, 1.0);
         let at_limit = seconds >= crate::audio::MAX_SECONDS as f64 - 0.5;
         Some(
-            h_flex()
-                .min_h(px(super::layout::HEADER_HEIGHT))
-                .px_4()
-                .gap_3()
-                .child(discard)
-                .child(motion::pulse("recording-dot", div().size(px(10.)).rounded_full().bg(theme::danger())))
+            bar.child(motion::pulse("recording-dot", div().size(px(10.)).rounded_full().bg(theme::danger())))
                 .child(div().w(px(48.)).text_body().child(format::duration(seconds as u64)))
                 .child(ui::progress(level, theme::link()).flex_1())
                 .when(at_limit, |this| this.child(ui::muted(t!("chat-voice-limit"))))
@@ -2484,7 +2389,6 @@ impl ChatView {
         )
     }
 
-    /// Run `future` and show a notification if it fails.
     /// Copy a picture or video, decrypted into the private folder first.
     fn copy_media(&mut self, item: MediaItem, video: bool, window: &mut Window, cx: &mut Context<Self>) {
         tracing::info!(target: work_chat_core::activity::TARGET, "copy a {}", if video { "video" } else { "picture" });
@@ -2494,14 +2398,7 @@ impl ChatView {
             let path = decrypted.await.flatten();
             cx.update(|window, cx| {
                 let copied = path.and_then(|path| crate::clipboard::copy_media_file(&path, video, cx));
-                let notification = match copied {
-                    Ok(()) => Notification::info(t!("message-media-copied")),
-                    Err(error) => {
-                        tracing::warn!("could not copy a picture or video: {error:#}");
-                        Notification::error(format!("{error:#}"))
-                    }
-                };
-                window.push_notification(notification, cx);
+                window.push_notification(outcome(copied, t!("message-media-copied"), "copy a picture or video"), cx);
             })
             .ok();
         })
@@ -2519,18 +2416,13 @@ impl ChatView {
             tracing::info!(target: work_chat_core::activity::TARGET, "save a picture or video");
             let save = async move { session.save_media(&item.media, &path).await };
             let Ok(saved) = cx.update(|_, cx| runtime::spawn(cx, save)) else { return };
-            let notification = match saved.await.flatten() {
-                Ok(()) => Notification::info(t!("message-media-saved")),
-                Err(error) => {
-                    tracing::warn!("could not save a picture or video: {error:#}");
-                    Notification::error(format!("{error:#}"))
-                }
-            };
+            let notification = outcome(saved.await.flatten(), t!("message-media-saved"), "save a picture or video");
             cx.update(|window, cx| window.push_notification(notification, cx)).ok();
         })
         .detach();
     }
 
+    /// Run `future` and show a notification if it fails.
     fn report_failure(
         &mut self,
         future: impl Future<Output = anyhow::Result<()>> + Send + 'static,
@@ -2594,11 +2486,9 @@ impl ChatView {
             return;
         }
         let typing = !value.trim().is_empty();
-        let due = match (typing, self.typing_sent) {
-            (true, Some(at)) => at.elapsed() > Duration::from_secs(3),
-            (true, None) => true,
-            (false, Some(_)) => true,
-            (false, None) => false,
+        let due = match self.typing_sent {
+            Some(at) => !typing || at.elapsed() > Duration::from_secs(3),
+            None => typing,
         };
         if !due {
             return;
@@ -2793,11 +2683,10 @@ impl ChatView {
         let mut seen: Vec<OwnedUserId> = Vec::new();
         if let Some((items, at, _)) = live {
             // The latest reader first.
-            for later in items.iter().rev().take(items.len() - at).filter_map(TimelineEntry::as_event) {
-                for user in &later.seen_by {
-                    if *user != event.sender && !seen.contains(user) {
-                        seen.push(user.clone());
-                    }
+            let later = items.iter().rev().take(items.len() - at).filter_map(TimelineEntry::as_event);
+            for user in later.flat_map(|later| &later.seen_by) {
+                if *user != event.sender && !seen.contains(user) {
+                    seen.push(user.clone());
                 }
             }
         }
@@ -2841,9 +2730,7 @@ impl ChatView {
     /// whether there was a list to pick from.
     fn pick_mention(&mut self, ix: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(query) = self.mention_query.clone() else { return false };
-        let Some(person) = self.mention_choices().get(ix.unwrap_or(self.mention_ix)).cloned() else {
-            return false;
-        };
+        let Some(person) = self.mention_choices().get(ix.unwrap_or(self.mention_ix)).cloned() else { return false };
         let name = super::name::short(person.display_name());
         let (text, cursor) = {
             let state = self.composer.read(cx);
@@ -2884,6 +2771,7 @@ impl ChatView {
         // under it reacts.
         Some(v_flex().id("mention-list").p_1().map(theme::card).occlude().children(choices.iter().enumerate().map(
             |(ix, person)| {
+                let face = avatar(person.user_id.as_str(), person.display_name(), person.avatar.as_ref(), px(28.), cx);
                 // The name and the address on one line, as a compact pick.
                 ListItem::new(("mention", ix))
                     .gap_2()
@@ -2891,13 +2779,7 @@ impl ChatView {
                     .py_1()
                     .rounded_lg()
                     .selected(ix == self.mention_ix)
-                    .leading(avatar(
-                        person.user_id.as_str(),
-                        person.display_name(),
-                        person.avatar.as_ref(),
-                        px(28.),
-                        cx,
-                    ))
+                    .leading(face)
                     .child(div().truncate().child(super::name::label(person.display_name(), theme::text_muted())))
                     .child(ui::muted(person.user_id.to_string()).truncate())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -2958,9 +2840,7 @@ impl ChatView {
             if text.is_empty() {
                 return;
             }
-            let Some(timeline) = self.timeline_for(thread.as_ref()) else {
-                return;
-            };
+            let Some(timeline) = self.timeline_for(thread.as_ref()) else { return };
             let item = item.clone();
             self.leave_edit(window, cx);
             self.report_failure(async move { timeline.edit(&item, &text).await }, window, cx);
@@ -3056,10 +2936,7 @@ impl ChatView {
     /// Images and files on the clipboard become attachments; text pastes
     /// into the composer as usual.
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find_focused(window, cx) {
-            return;
-        }
-        if matches!(self.compose, Compose::Edit { .. }) {
+        if self.find_focused(window, cx) || matches!(self.compose, Compose::Edit { .. }) {
             return;
         }
         let Some(item) = cx.read_from_clipboard() else { return };
@@ -3188,6 +3065,99 @@ impl ChatView {
                 },
             ))
         })
+    }
+
+    /// The row to write in: the attach menu, the text, then the button
+    /// that sends (or saves an edit), or records a voice message.
+    fn composer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let editing = matches!(self.compose, Compose::Edit { .. });
+        let sends = editing || !self.attachments.is_empty() || !self.composer.read(cx).value().trim().is_empty();
+        let (id, icon, tip) = match (editing, sends) {
+            (true, _) => ("send", Lucide::Check, t!("common-save")),
+            (false, true) => ("send", Lucide::Send, t!("common-send")),
+            (false, false) => ("record-voice", Lucide::Mic, t!("chat-record-voice-tip")),
+        };
+        h_flex()
+            .min_h(px(super::layout::HEADER_HEIGHT))
+            .pl_2()
+            // The 32 px button at the end sits as far from the right edge as
+            // from the top and bottom.
+            .pr_3()
+            .py_2()
+            .gap_1()
+            .when(!editing, |this| this.child(self.attach_menu(cx)))
+            // Plain text on the panel, no field frame.
+            .child(
+                div()
+                    .flex_1()
+                    .key_context("Composer")
+                    .child(Textarea::new(&self.composer).appearance(false).token(mention_chip)),
+            )
+            .child(
+                ui::icon_button(id, icon, tip)
+                    .flex_none()
+                    .icon(Icon::new(icon).size(px(22.)).when(sends, |icon| icon.text_color(theme::link())))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if sends {
+                            this.send(window, cx);
+                            this.focus_composer(window, cx);
+                        } else {
+                            this.start_recording(window, cx);
+                        }
+                    })),
+            )
+    }
+
+    /// What can go with a message: files, a poll, where the user is for a
+    /// while.
+    fn attach_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let view = cx.entity().downgrade();
+        let button = bar_button("attach", Lucide::Paperclip, 22., t!("chat-attach-prompt"));
+        super::float::dropdown("attach-menu", button, true, move |menu, _, _| {
+            let files = view.clone();
+            let live = |label: String, minutes: u64| {
+                let duration = Duration::from_secs(minutes * 60);
+                PopupMenuItem::new(t!("chat-live-menu", duration = label.as_str()))
+                    .icon(Icon::new(Lucide::MapPin))
+                    .on_click(message::in_chat(&view, move |this, window, cx| {
+                        this.confirm_live_share(duration, &label, window, cx)
+                    }))
+            };
+            menu.item(PopupMenuItem::new(t!("chat-attach-file")).icon(Icon::new(Lucide::Paperclip)).on_click(
+                move |_, _, cx| {
+                    files.update(cx, |this, cx| this.pick_files(cx)).ok();
+                },
+            ))
+            .item(
+                PopupMenuItem::new(t!("chat-attach-poll"))
+                    .icon(Icon::new(Lucide::ChartBar))
+                    .on_click(message::in_chat(&view, Self::open_poll_dialog)),
+            )
+            .separator()
+            .item(live(t!("chat-live-15m"), 15))
+            .item(live(t!("chat-live-1h"), 60))
+            .item(live(t!("chat-live-8h"), 8 * 60))
+        })
+    }
+
+    /// In place of the composer once the room was replaced: the way to the
+    /// new one.
+    fn successor_bar(&self, cx: &mut Context<Self>) -> Option<ListItem> {
+        let (link, reason) = self.session.successor(&self.room.id)?;
+        Some(
+            ListItem::new("room-replaced")
+                .wrap()
+                .px_4()
+                .py_3()
+                .title(t!("chat-replaced"))
+                .when_some(reason, |row, reason| row.detail(reason))
+                .child(
+                    Button::new("open-successor")
+                        .primary()
+                        .label(t!("chat-open-successor"))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::OpenLink(link.clone())))),
+                ),
+        )
     }
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3342,18 +3312,23 @@ impl Drop for Recording {
     }
 }
 
+/// `done` as news, or the error, which is logged as failing to do `what`.
+fn outcome(result: anyhow::Result<()>, done: String, what: &str) -> Notification {
+    match result {
+        Ok(()) => Notification::info(done),
+        Err(error) => {
+            tracing::warn!("could not {what}: {error:#}");
+            Notification::error(format!("{error:#}"))
+        }
+    }
+}
+
 /// "last seen 5 minutes ago", roughly.
 fn last_seen(secs: u64) -> String {
     match secs {
         0..60 => t!("chat-last-seen-now"),
-        60..3600 => {
-            let minutes = secs / 60;
-            t!("chat-last-seen-minutes", minutes = minutes)
-        }
-        3600..86_400 => {
-            let hours = secs / 3600;
-            t!("chat-last-seen-hours", hours = hours)
-        }
+        60..3600 => t!("chat-last-seen-minutes", minutes = { secs / 60 }),
+        3600..86_400 => t!("chat-last-seen-hours", hours = { secs / 3600 }),
         _ => match secs / 86_400 {
             1 => t!("chat-last-seen-yesterday"),
             days if days < 7 => t!("chat-last-seen-days", days = days),
@@ -3388,10 +3363,7 @@ impl Render for ChatView {
                 .collect(),
             is_direct: self.room.is_direct,
             highlight: self.highlight.clone(),
-            seen_upto: self.rows.seen_upto,
-            hidden: self.rows.hidden.clone(),
-            notice_runs: self.rows.notice_runs.clone(),
-            unread_line: self.rows.unread_line,
+            rows: self.rows.clone(),
             expanded_notices: self.expanded_notices.clone(),
             swipe: message::SwipeState {
                 dragging: self.swipe.as_ref().and_then(|swipe| {
@@ -3429,11 +3401,9 @@ impl Render for ChatView {
         };
 
         let banner = self.compose_banner(cx);
-        let successor = self.session.successor(&self.room.id);
+        let successor = self.successor_bar(cx);
         let replaced = successor.is_some();
         let strip = self.attachment_strip(cx);
-        let editing = matches!(self.compose, Compose::Edit { .. });
-        let has_content = !self.attachments.is_empty() || !self.composer.read(cx).value().trim().is_empty();
         let history = self.edit_history_dialog(cx);
         // The dialogs sit outside the part with the composer's key handlers,
         // so Escape, arrows or paste in a dialog never act on the composer.
@@ -3490,118 +3460,9 @@ impl Render for ChatView {
                     .children(self.identity_banner(cx))
                     .children(banner.map(|banner| motion::rise_in("compose-banner", div().child(banner))))
                     .children(strip.map(|strip| motion::rise_in("attachment-strip", div().child(strip))))
-                    .when_some(successor, |this, (link, reason)| {
-                        this.child(
-                            ListItem::new("room-replaced")
-                                .wrap()
-                                .px_4()
-                                .py_3()
-                                .title(t!("chat-replaced"))
-                                .when_some(reason, |row, reason| row.detail(reason))
-                                .child(
-                                    Button::new("open-successor").primary().label(t!("chat-open-successor")).on_click(
-                                        cx.listener(move |_, _, _, cx| cx.emit(ChatEvent::OpenLink(link.clone()))),
-                                    ),
-                                ),
-                        )
-                    })
+                    .children(successor)
                     .children(self.recording_bar(cx))
-                    .when(!replaced && self.recording.is_none(), |this| {
-                        this.child(
-                            h_flex()
-                                .min_h(px(super::layout::HEADER_HEIGHT))
-                                .pl_2()
-                                // The 32 px button at the end sits as far from
-                                // the right edge as from the top and bottom.
-                                .pr_3()
-                                .py_2()
-                                .gap_1()
-                                .when(!editing, |this| {
-                                    let view = cx.entity().downgrade();
-                                    let button = bar_button("attach", Lucide::Paperclip, 22., t!("chat-attach-prompt"));
-                                    this.child(super::float::dropdown(
-                                        "attach-menu",
-                                        button,
-                                        true,
-                                        move |menu, _, _| {
-                                            let (files, poll) = (view.clone(), view.clone());
-                                            let live = |label: String, minutes: u64| {
-                                                let view = view.clone();
-                                                PopupMenuItem::new(t!("chat-live-menu", duration = label.as_str()))
-                                                    .icon(Icon::new(Lucide::MapPin))
-                                                    .on_click(move |_, window, cx| {
-                                                        let (view, label) = (view.clone(), label.clone());
-                                                        super::float::in_parent(window, cx, move |window, cx| {
-                                                            view.update(cx, |this, cx| {
-                                                                this.confirm_live_share(
-                                                                    Duration::from_secs(minutes * 60),
-                                                                    &label,
-                                                                    window,
-                                                                    cx,
-                                                                )
-                                                            })
-                                                            .ok();
-                                                        });
-                                                    })
-                                            };
-                                            menu.item(
-                                                PopupMenuItem::new(t!("chat-attach-file"))
-                                                    .icon(Icon::new(Lucide::Paperclip))
-                                                    .on_click(move |_, _, cx| {
-                                                        files.update(cx, |this, cx| this.pick_files(cx)).ok();
-                                                    }),
-                                            )
-                                            .item(
-                                                PopupMenuItem::new(t!("chat-attach-poll"))
-                                                    .icon(Icon::new(Lucide::ChartBar))
-                                                    .on_click(move |_, window, cx| {
-                                                        let poll = poll.clone();
-                                                        super::float::in_parent(window, cx, move |window, cx| {
-                                                            poll.update(cx, |this, cx| {
-                                                                this.open_poll_dialog(window, cx)
-                                                            })
-                                                            .ok();
-                                                        });
-                                                    }),
-                                            )
-                                            .separator()
-                                            .item(live(t!("chat-live-15m"), 15))
-                                            .item(live(t!("chat-live-1h"), 60))
-                                            .item(live(t!("chat-live-8h"), 8 * 60))
-                                        },
-                                    ))
-                                })
-                                // Plain text on the panel, no field frame.
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .key_context("Composer")
-                                        .child(Textarea::new(&self.composer).appearance(false).token(mention_chip)),
-                                )
-                                .when(editing || has_content, |this| {
-                                    let icon = if editing { Lucide::Check } else { Lucide::Send };
-                                    let tip = if editing { t!("common-save") } else { t!("common-send") };
-                                    this.child(
-                                        ui::icon_button("send", icon, tip)
-                                            .flex_none()
-                                            .icon(Icon::new(icon).size(px(22.)).text_color(theme::link()))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.send(window, cx);
-                                                this.focus_composer(window, cx);
-                                            })),
-                                    )
-                                })
-                                .when(!editing && !has_content, |this| {
-                                    this.child(
-                                        bar_button("record-voice", Lucide::Mic, 22., t!("chat-record-voice-tip"))
-                                            .flex_none()
-                                            .on_click(
-                                                cx.listener(|this, _, window, cx| this.start_recording(window, cx)),
-                                            ),
-                                    )
-                                }),
-                        )
-                    })
+                    .when(!replaced && self.recording.is_none(), |this| this.child(self.composer_bar(cx)))
                     // Over the timeline, just above the composer; last, so
                     // it paints over the composer's parts too.
                     .children(self.mention_list(cx).map(|list| {
