@@ -62,6 +62,8 @@ objc2-core-foundation = "=0.3.2"
 objc2-core-video = "=0.3.2"
 objc2-core-media = { version = "=0.3.2", features = ["CMTime"] }
 objc2-av-foundation = { version = "=0.3.2", features = ["objc2-core-media", "objc2-core-video"] }
+# The main queue, for the video player's resource loader (video.rs).
+dispatch2 = { version = "=0.3.1", default-features = false, features = ["alloc", "block2", "objc2"] }
 # Desktop notifications and the Dock badge.
 objc2-user-notifications = "=0.3.2"
 objc2-app-kit = "=0.3.2"

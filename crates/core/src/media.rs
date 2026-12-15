@@ -4,6 +4,7 @@
 use std::{
     hash::Hash,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 use anyhow::{Context as _, Result};
@@ -184,11 +185,56 @@ impl Session {
         self.decrypt_media_into(open_dir()?.join(folder_name(media.uri())), media).await
     }
 
-    /// The same, in a folder of the built-in video player's own, which it
-    /// deletes when it is done with the file: a copy on the clipboard, or
-    /// one opened in another app, is never in it.
-    pub async fn decrypt_media_for_player(&self, media: &Media) -> Result<PathBuf> {
-        self.decrypt_media_into(open_dir()?.join("player").join(folder_name(media.uri())), media).await
+    /// Download a video for the built-in player, decrypting it into a
+    /// folder of the player's own as it arrives, for playing while it
+    /// does; the player deletes the folder when it is done with it. A copy
+    /// on the clipboard, or one opened in another app, is never in it.
+    ///
+    /// Only a video the player can play is written past its first bytes.
+    /// An encrypted file's hash covers all of it, so what plays before the
+    /// end is not yet checked: a failed check ends the stream with an error
+    /// and deletes the file. Dropping the stream stops the download.
+    pub async fn stream_media_for_player(&self, media: &Media) -> Result<MediaStream> {
+        let dir = open_dir()?.join("player").join(folder_name(media.uri()));
+        create_private_dir(&dir)?;
+        let mut response = self.download(media, MediaSize::Original).await?;
+        let state = Arc::new(Mutex::new(StreamState { total: response.content_length(), ..StreamState::default() }));
+        let (path, file) = {
+            // Under the session's end lock: once signed out (and the
+            // private folder wiped), nothing decrypted lands again.
+            let ended = crate::session::lock_ended(self.ended());
+            anyhow::ensure!(!*ended, "signed out");
+            create_private_temp(&dir.join("media")).context("writing the video for the player")?
+        };
+        let (chunks, received) = tokio::sync::mpsc::channel(16);
+        let download = tokio::spawn(async move {
+            let last = loop {
+                match next_chunk(&mut response).await {
+                    Ok(Some(data)) => {
+                        if chunks.send(Chunk::Data(data)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Ok(None) => break Chunk::End,
+                    Err(error) => break Chunk::Failed(format!("{error:#}")),
+                }
+            };
+            chunks.send(last).await.ok();
+        });
+        tokio::task::spawn_blocking({
+            let (state, path, source) = (state.clone(), path.clone(), media.source.clone());
+            move || {
+                let written =
+                    write_stream(Received { chunks: received, data: Default::default() }, file, &source, &state);
+                if written.is_err() {
+                    std::fs::remove_file(&path).ok();
+                }
+                let mut state = lock(&state);
+                state.total = written.is_ok().then_some(state.written).or(state.total);
+                state.end = Some(written.map_err(|error| format!("{error:#}")));
+            }
+        });
+        Ok(MediaStream { path, state, download: download.abort_handle() })
     }
 
     async fn decrypt_media_into(&self, dir: PathBuf, media: &Media) -> Result<PathBuf> {
@@ -313,6 +359,121 @@ async fn next_chunk(response: &mut reqwest::Response) -> Result<Option<matrix_sd
         .context("downloading media")
 }
 
+/// A video decrypting into the player's private folder as it downloads
+/// ([`Session::stream_media_for_player`]). Dropping it stops the download.
+pub struct MediaStream {
+    path: PathBuf,
+    state: Arc<Mutex<StreamState>>,
+    download: tokio::task::AbortHandle,
+}
+
+/// How far a [`MediaStream`] got.
+#[derive(Clone, Debug, Default)]
+pub struct StreamState {
+    /// Decrypted bytes in the file, from its start.
+    pub written: u64,
+    /// The whole video's size: as the server said, or once it is all there.
+    pub total: Option<u64>,
+    /// Its type identifier (UTI), once its first bytes show a video the
+    /// player plays.
+    pub video_type: Option<&'static str>,
+    /// Set when it ends: all there and checked, or why not.
+    pub end: Option<Result<(), String>>,
+}
+
+impl MediaStream {
+    /// The decrypted file, growing from its start.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn state(&self) -> StreamState {
+        lock(&self.state).clone()
+    }
+}
+
+impl Drop for MediaStream {
+    fn drop(&mut self) {
+        self.download.abort();
+    }
+}
+
+fn lock(state: &Mutex<StreamState>) -> std::sync::MutexGuard<'_, StreamState> {
+    state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What the download hands the decrypting thread.
+enum Chunk {
+    Data(matrix_sdk::bytes::Bytes),
+    End,
+    Failed(String),
+}
+
+/// The download as a blocking reader, for the SDK's decryptor: it waits
+/// for each chunk, and fails, never ends, if the download stopped short.
+struct Received {
+    chunks: tokio::sync::mpsc::Receiver<Chunk>,
+    data: matrix_sdk::bytes::Bytes,
+}
+
+impl std::io::Read for Received {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        while self.data.is_empty() {
+            match self.chunks.blocking_recv() {
+                Some(Chunk::Data(data)) => self.data = data,
+                Some(Chunk::End) => return Ok(0),
+                Some(Chunk::Failed(error)) => return Err(std::io::Error::other(error)),
+                None => return Err(std::io::Error::other("the download stopped")),
+            }
+        }
+        let n = out.len().min(self.data.len());
+        out[..n].copy_from_slice(&self.data.split_to(n));
+        Ok(n)
+    }
+}
+
+/// Decrypt `from` into `to` as it comes, counting what is written in
+/// `state`; refused at its first bytes unless they show a video the player
+/// plays. Encrypted media fails at its end if its hash doesn't match.
+fn write_stream(
+    mut from: impl std::io::Read,
+    mut to: std::fs::File,
+    source: &MediaSource,
+    state: &Mutex<StreamState>,
+) -> Result<()> {
+    use std::io::{Read as _, Write as _};
+    let mut reader: Box<dyn std::io::Read + '_> = match source {
+        MediaSource::Encrypted(file) => {
+            Box::new(matrix_sdk_base::crypto::AttachmentDecryptor::new(&mut from, file.as_ref().clone().into())?)
+        }
+        MediaSource::Plain(_) => Box::new(&mut from),
+    };
+    // Kept back until they show a video the player plays.
+    let mut head = Vec::with_capacity(MediaKind::HEAD);
+    let mut sniffed = false;
+    let mut buffer = vec![0; 64 << 10];
+    loop {
+        let read = reader.read(&mut buffer).context("decrypting the video")?;
+        let mut chunk = &buffer[..read];
+        if !sniffed {
+            head.extend_from_slice(chunk);
+            if head.len() < MediaKind::HEAD && read > 0 {
+                continue;
+            }
+            let kind = MediaKind::sniff(&head[..head.len().min(MediaKind::HEAD)]).and_then(MediaKind::video_type);
+            lock(state).video_type = Some(kind.context("not a video the player can play")?);
+            sniffed = true;
+            chunk = &head;
+        }
+        // Written before it is counted: the player never reads past the file.
+        to.write_all(chunk)?;
+        lock(state).written += chunk.len() as u64;
+        if read == 0 {
+            return Ok(());
+        }
+    }
+}
+
 /// What a decrypted picture or video holds, read from its first bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MediaKind {
@@ -415,6 +576,19 @@ impl MediaKind {
             Self::MpegTs => "media.ts",
             Self::Ogg => "media.ogv",
         }
+    }
+
+    /// The type identifier (UTI) AVFoundation knows a video by, for the
+    /// kinds it plays.
+    fn video_type(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Mp4 => "public.mpeg-4",
+            Self::QuickTime => "com.apple.quicktime-movie",
+            Self::ThreeGp => "public.3gpp",
+            Self::Mpeg => "public.mpeg",
+            Self::MpegTs => "public.mpeg-2-transport-stream",
+            _ => return None,
+        })
     }
 }
 
@@ -839,6 +1013,74 @@ mod tests {
         std::fs::write(&other, &changed).unwrap();
         assert!(!super::encrypts_to(&other, &file).unwrap());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `plain`, encrypted as an upload is, and its source.
+    fn encrypted(plain: &[u8]) -> (Vec<u8>, matrix_sdk::ruma::events::room::MediaSource) {
+        use std::io::Read as _;
+        let mut source = std::io::Cursor::new(plain.to_vec());
+        let mut encryptor = matrix_sdk_base::crypto::AttachmentEncryptor::new(&mut source);
+        let mut encrypted = Vec::new();
+        encryptor.read_to_end(&mut encrypted).unwrap();
+        let info = encryptor.finish();
+        let file = matrix_sdk::ruma::events::room::EncryptedFile::new(
+            matrix_sdk::ruma::owned_mxc_uri!("mxc://acme.test/video"),
+            info.encryption_info,
+            info.hashes,
+        );
+        (encrypted, matrix_sdk::ruma::events::room::MediaSource::Encrypted(Box::new(file)))
+    }
+
+    /// Stream `bytes` in uneven chunks, then `last` (none: the download
+    /// stopped short): how it ended, the file written, and the state.
+    fn streamed(
+        bytes: &[u8],
+        last: Option<super::Chunk>,
+        source: &matrix_sdk::ruma::events::room::MediaSource,
+    ) -> (anyhow::Result<()>, Vec<u8>, super::StreamState) {
+        use super::{Chunk, Received, StreamState, lock, write_stream};
+        let pieces: Vec<_> = bytes.chunks(9_973).map(|piece| Chunk::Data(piece.to_vec().into())).collect();
+        let (send, chunks) = tokio::sync::mpsc::channel(pieces.len() + 1);
+        for chunk in pieces.into_iter().chain(last) {
+            assert!(send.try_send(chunk).is_ok());
+        }
+        drop(send);
+        let path = std::env::temp_dir().join(format!("work-chat-stream-{}-{}", std::process::id(), bytes.len()));
+        let state = std::sync::Mutex::new(StreamState::default());
+        let file = std::fs::File::create(&path).unwrap();
+        let ended = write_stream(Received { chunks, data: Default::default() }, file, source, &state);
+        let written = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        (ended, written, lock(&state).clone())
+    }
+
+    #[test]
+    fn a_video_streams_decrypted_and_checked() {
+        use super::Chunk;
+        let mut video = b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom".to_vec();
+        video.extend((0..200_000u32).map(|i| (i % 251) as u8));
+        let (bytes, source) = encrypted(&video);
+
+        let (ended, written, state) = streamed(&bytes, Some(Chunk::End), &source);
+        assert!(ended.is_ok());
+        assert_eq!(written, video);
+        assert_eq!((state.written, state.video_type), (video.len() as u64, Some("public.mpeg-4")));
+
+        // A byte changed on the server: it plays up to the end, then fails.
+        let mut tampered = bytes.clone();
+        tampered[100_000] ^= 1;
+        assert!(streamed(&tampered, Some(Chunk::End), &source).0.is_err());
+        // The download failing or stopping short is never taken for the end.
+        assert!(streamed(&bytes[..50_000], Some(Chunk::Failed("lost".into())), &source).0.is_err());
+        assert!(streamed(&bytes[..50_000], None, &source).0.is_err());
+
+        // Not a video: refused before anything is written.
+        let mut picture = b"\x89PNG\r\n\x1a\n".to_vec();
+        picture.resize(100_000, 7);
+        let (bytes, source) = encrypted(&picture);
+        let (ended, written, state) = streamed(&bytes, Some(Chunk::End), &source);
+        assert!(ended.is_err());
+        assert!(written.is_empty() && state.written == 0);
     }
 
     #[test]

@@ -29,6 +29,8 @@ use crate::{
     media::{MediaCache, MediaState},
     runtime, theme,
 };
+#[cfg(target_os = "macos")]
+use work_chat_core::media::MediaStream;
 
 /// One photo or video the viewer can show.
 #[derive(Clone)]
@@ -197,7 +199,7 @@ impl MediaViewer {
         let session = self.session.clone();
         let media = item.media.clone();
         #[cfg(target_os = "macos")]
-        let decrypt = async move { session.decrypt_media_for_player(&media).await };
+        let decrypt = async move { session.stream_media_for_player(&media).await };
         #[cfg(not(target_os = "macos"))]
         let decrypt = async move { session.decrypt_media_to_private_file(&media).await };
         self._load = Some(runtime::run(cx, decrypt, move |this, result, cx| {
@@ -218,11 +220,11 @@ impl MediaViewer {
     }
 
     #[cfg(target_os = "macos")]
-    fn video_ready(&mut self, path: anyhow::Result<PathBuf>, _: MediaItem, _: &mut Context<Self>) {
-        if let Ok(path) = &path {
-            self.played_file = Some(path.clone());
+    fn video_ready(&mut self, stream: anyhow::Result<MediaStream>, _: MediaItem, _: &mut Context<Self>) {
+        if let Ok(stream) = &stream {
+            self.played_file = Some(stream.path().to_owned());
         }
-        self.video = match path.and_then(|path| VideoPlayer::open(&path)) {
+        self.video = match stream.and_then(VideoPlayer::stream) {
             Ok(player) => {
                 player.play();
                 Video::Playing(player)
@@ -491,15 +493,22 @@ impl MediaViewer {
                     return self.video_view(current, window, cx);
                 }
                 let frame = player.frame();
-                if player.is_playing() || frame.is_none() || self.scrubbing {
+                if player.is_playing() || player.is_loading() || frame.is_none() || self.scrubbing {
                     window.request_animation_frame();
                 }
                 if self.natural.is_none() {
                     let pixels = player.frame_size().or_else(|| current.item.width.zip(current.item.height));
                     self.natural = pixels.map(|(w, h)| logical_size(w, h, window));
                 }
+                let buffering = player.is_buffering();
                 match frame {
-                    Some(frame) => self.place(gpui::surface(frame).object_fit(ObjectFit::Fill)),
+                    Some(frame) => div()
+                        .absolute()
+                        .inset_0()
+                        .child(self.place(gpui::surface(frame).object_fit(ObjectFit::Fill)))
+                        // Waiting for the video to download further.
+                        .when(buffering, |this| this.child(ui::cover().child(spinner_disc())))
+                        .into_any_element(),
                     None => self.poster(current, window, cx),
                 }
             }
@@ -541,7 +550,6 @@ impl MediaViewer {
             pixels.map(|(w, h)| logical_size(w, h, window))
         });
         let placed = natural.and_then(|natural| self.placement(natural));
-        let spinner = div().p_3().rounded_full().bg(theme::black().opacity(0.45)).child(Spinner::new());
         div()
             .absolute()
             .inset_0()
@@ -555,7 +563,7 @@ impl MediaViewer {
                     .w(size.width)
                     .h(size.height)
             }))
-            .child(ui::cover().child(spinner))
+            .child(ui::cover().child(spinner_disc()))
             .into_any_element()
     }
 
@@ -566,6 +574,7 @@ impl MediaViewer {
         let position = player.position();
         let duration = player.duration();
         let fraction = duration.map_or(0., |d| (position / d).clamp(0., 1.)) as f32;
+        let loaded = player.loaded() as f32;
         let clock = |seconds: f64| format::duration(seconds.max(0.) as u64);
         let time = match duration {
             Some(d) => format!("{} / {}", clock(position), clock(d)),
@@ -581,7 +590,7 @@ impl MediaViewer {
                 .gap_3()
                 .child(night_button("viewer-play", play, cx, |this, cx| this.toggle_play(cx)))
                 .child(
-                    seek.child(ui::progress(fraction, theme::accent()).w_full().bg(theme::white().opacity(0.25)))
+                    seek.child(seek_track(fraction, loaded))
                         .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().inset_0())
                         .on_mouse_down(
                             MouseButton::Left,
@@ -692,6 +701,26 @@ pub fn window_options(parent: &Window, cx: &App) -> WindowOptions {
 /// caption.
 fn band() -> gpui::Div {
     div().flex_none().px_6().pt_3().pb_4().bg(theme::black().opacity(BAND_OPACITY))
+}
+
+/// A spinner on a dark disc, to show on any picture.
+fn spinner_disc() -> gpui::Div {
+    div().p_3().rounded_full().bg(theme::black().opacity(0.45)).child(Spinner::new())
+}
+
+/// The seek bar's track: what has played, over what has downloaded (the
+/// part a seek can reach), over the rest.
+#[cfg(target_os = "macos")]
+fn seek_track(played: f32, loaded: f32) -> gpui::Div {
+    let part = |fraction: f32| div().absolute().top_0().left_0().h_full().rounded_full().w(gpui::relative(fraction));
+    div()
+        .h(px(4.))
+        .w_full()
+        .relative()
+        .rounded_full()
+        .bg(theme::white().opacity(0.25))
+        .child(part(loaded.clamp(0., 1.)).bg(theme::white().opacity(0.25)))
+        .child(part(played.clamp(0., 1.)).bg(theme::accent()))
 }
 
 /// The viewer is dark in both looks: it takes the night palette's colours.

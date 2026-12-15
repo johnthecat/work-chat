@@ -34,6 +34,12 @@ A stolen backup, a synced home folder, a laptop sold without wiping it.
   These files go to a private folder in the cache directory and are named
   for what they hold. They are deleted at start, sign-out and quit; on macOS
   a played video goes as soon as the viewer leaves it.
+
+  A video plays while it downloads. Nothing past its first bytes is written
+  unless they show a video the player can play. An encrypted file's hash
+  covers all of it, so what plays before the end is not yet checked against
+  the sender's upload. If the check fails at the end, playback stops, the
+  file is deleted and the viewer says it can't play the video.
 - A file you download (**any** file other than a picture or video) is saved
   in your downloads folder, decrypted, because that is what you asked for.
   It is yours from then on.
