@@ -1,0 +1,323 @@
+//! The chat's scrolling list of messages: a virtual list that follows its
+//! newest row, with a scrollbar and the platform's bounce at its ends.
+//!
+//! It began as gpui-component 0.13's `MessageScroller` (Apache-2.0), cut to
+//! what the chat uses, and differs in one way: a trackpad fling that has run
+//! into an end stops there, as in macOS's own scroll views. gpui-base's
+//! bounce keeps scrolling with the rest of such a fling, so older messages
+//! that load above the top meanwhile would carry it on through them.
+
+use std::{
+    cell::Cell,
+    ops::Range,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use gpui::{
+    AnyElement, App, Context, DispatchPhase, ElementId, Entity, FollowMode, HitboxBehavior, InteractiveElement as _,
+    IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _, RenderOnce, Role, ScrollEvent,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, TouchPhase, Window, canvas, div, list,
+    prelude::FluentBuilder as _, px,
+};
+use gpui_component::{StyledExt as _, scroll::ScrollableElement as _};
+
+/// How much of the list is drawn past the view, so short scrolls find their
+/// rows laid out.
+const OVERDRAW: gpui::Pixels = px(400.);
+
+/// The height a row that hasn't been laid out yet counts as: about a short
+/// message's.
+const ROW_ESTIMATE: gpui::Pixels = px(56.);
+
+/// A pause without packets that ends a scroll stream: momentum comes once
+/// a frame. gpui-base's bounce waits as long.
+const STREAM_GAP: Duration = Duration::from_millis(250);
+
+/// The list's scrolling state; the rows themselves stay with the caller,
+/// who renders them by index.
+pub struct ScrollerState {
+    list: ListState,
+    fling: Rc<Cell<Fling>>,
+}
+
+impl ScrollerState {
+    /// A list of `item_count` rows that follows its newest one.
+    pub fn new(item_count: usize, cx: &mut Context<Self>) -> Self {
+        let list = ListState::new(item_count, ListAlignment::Top, OVERDRAW);
+        list.set_follow_mode(FollowMode::Tail);
+        let state = cx.weak_entity();
+        // Notified after the list lets go of its state, which it holds
+        // while it calls this.
+        list.set_scroll_handler(move |_, _, cx| {
+            let state = state.clone();
+            cx.defer(move |cx| {
+                state.update(cx, |_, cx| cx.notify()).ok();
+            });
+        });
+        Self { list, fling: Rc::default() }
+    }
+
+    /// Whether the reader has scrolled away from the newest rows.
+    pub fn is_scrolled_up(&self) -> bool {
+        self.list.max_offset_for_scrollbar().y > px(0.)
+            && !self.list.is_following_tail()
+            && !self.list.is_scrolled_to_end().unwrap_or(false)
+    }
+
+    /// The row at the top of the view, and how far into it the list is
+    /// scrolled. Right after [`Self::scroll_to_end`] its row is the row count
+    /// until the list next lays out.
+    pub fn logical_scroll_top(&self) -> ListOffset {
+        self.list.logical_scroll_top()
+    }
+
+    /// Start over with `item_count` rows, following the newest.
+    pub fn reset(&mut self, item_count: usize, cx: &mut Context<Self>) {
+        self.list.reset(item_count);
+        self.list.set_follow_mode(FollowMode::Tail);
+        cx.notify();
+    }
+
+    /// Replace the rows in `old_range` with `count` new ones; a range past
+    /// the end changes nothing. The row at the top of the view stays put.
+    pub fn splice(&mut self, old_range: Range<usize>, count: usize, cx: &mut Context<Self>) {
+        if !self.valid(&old_range) {
+            return;
+        }
+        let neighbor = old_range.start.checked_sub(1);
+        let touches_start = old_range.start == 0;
+        let added = count > old_range.len() && !self.list.is_following_tail();
+        self.list.splice(old_range, count);
+        // New rows are laid out only in the next frame; until then they'd
+        // count as nothing, and a scroll in between (or a jump back to
+        // where the reader was, under rows that just came in) would cross
+        // them all at once. They count at an estimate instead; rows laid
+        // out before keep their height. At the followed end new rows show
+        // at once, so there it needs none.
+        if added {
+            let _ = self.list.clone().with_uniform_item_height(ROW_ESTIMATE);
+        }
+        // The first and the last rows carry the list's padding, so a row
+        // that became or stopped being one of them changed height.
+        if let Some(last) = self.list.item_count().checked_sub(1) {
+            self.list.remeasure_items(last..last + 1);
+            if let Some(neighbor) = neighbor.filter(|neighbor| *neighbor != last) {
+                self.list.remeasure_items(neighbor..neighbor + 1);
+            }
+        }
+        if touches_start {
+            for index in [0, count] {
+                if index < self.list.item_count() {
+                    self.list.remeasure_items(index..index + 1);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Measure the rows in `range` again, keeping the reader's row in place.
+    pub fn remeasure_items(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        if self.valid(&range) {
+            self.list.remeasure_items(range);
+            cx.notify();
+        }
+    }
+
+    /// Put the top of row `index` at the top of the view, if it exists.
+    pub fn scroll_to_item(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.scroll_to_offset(ListOffset { item_ix: index, offset_in_item: px(0.) }, cx);
+    }
+
+    /// Scroll back to a position [`Self::logical_scroll_top`] gave, to the
+    /// pixel, if its row exists.
+    pub fn scroll_to_offset(&mut self, offset: ListOffset, cx: &mut Context<Self>) {
+        if offset.item_ix < self.list.item_count() {
+            self.list.scroll_to(offset);
+            cx.notify();
+        }
+    }
+
+    /// Go to the newest row and follow it again.
+    pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.list.scroll_to_end();
+        cx.notify();
+    }
+
+    fn valid(&self, range: &Range<usize>) -> bool {
+        range.start <= range.end && range.end <= self.list.item_count()
+    }
+}
+
+/// Where a trackpad scroll stream is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Fling {
+    /// The fingers lifted: what follows is momentum.
+    lifted: bool,
+    /// The momentum ran into an end; the rest of it is dropped.
+    spent: bool,
+    /// When the last packet came: a pause starts a new stream.
+    last: Option<Instant>,
+}
+
+impl Fling {
+    /// The next packet of the stream, `dy` toward the top when positive, at
+    /// `edge` when the list can't move that way. Returns the new state, and
+    /// whether the packet goes on to the list: the packet that reaches the
+    /// end does, to bounce it, the momentum after it doesn't. A wheel has no
+    /// fingers to lift, so it always goes on.
+    fn packet(self, phase: TouchPhase, dy: f32, edge: bool, now: Instant) -> (Self, bool) {
+        let going = self.last.is_some_and(|at| now.saturating_duration_since(at) < STREAM_GAP);
+        let stream = Self { last: Some(now), ..if going { self } else { Self::default() } };
+        match phase {
+            TouchPhase::Started => (Self { last: Some(now), ..Self::default() }, true),
+            TouchPhase::Ended | TouchPhase::Cancelled => (Self { lifted: true, spent: false, ..stream }, true),
+            TouchPhase::Moved if !stream.lifted || dy == 0. => (stream, true),
+            TouchPhase::Moved if stream.spent => (stream, false),
+            TouchPhase::Moved => (Self { spent: edge, ..stream }, true),
+        }
+    }
+}
+
+/// Stops momentum that ran into an end. Its listener must come before the
+/// bounce's, which takes every packet: it is painted before the list.
+fn fling_stop(list: ListState, fling: Rc<Cell<Fling>>) -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            let (list, fling) = (list.clone(), fling.clone());
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
+                    return;
+                }
+                let dy = event.delta.pixel_delta(window.line_height()).y.as_f32();
+                let offset = list.scroll_px_offset_for_scrollbar().y;
+                let edge = if dy > 0. { offset >= px(0.) } else { offset <= -list.max_offset_for_scrollbar().y };
+                let (state, passes) = fling.get().packet(event.touch_phase, dy, edge, Instant::now());
+                fling.set(state);
+                if !passes {
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Renders the row at an index.
+type RenderRow = Box<dyn FnMut(usize, &mut Window, &mut App) -> AnyElement>;
+
+/// The list, its scrollbar and its bounce; each row from `renderer`.
+#[derive(IntoElement)]
+pub struct Scroller {
+    id: ElementId,
+    state: Entity<ScrollerState>,
+    renderer: RenderRow,
+    style: StyleRefinement,
+}
+
+impl Scroller {
+    pub fn new<E: IntoElement>(
+        id: impl Into<ElementId>,
+        state: Entity<ScrollerState>,
+        mut renderer: impl FnMut(usize, &mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            state,
+            renderer: Box::new(move |index, window, cx| renderer(index, window, cx).into_any_element()),
+            style: StyleRefinement::default(),
+        }
+    }
+}
+
+impl Styled for Scroller {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for Scroller {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (list_state, fling) = {
+            let state = self.state.read(cx);
+            (state.list.clone(), state.fling.clone())
+        };
+        let mut renderer = self.renderer;
+        // The padding at the ends goes on the first and the last rows: a
+        // list measures how far it scrolls by its rows alone.
+        let item_count = list_state.item_count();
+        let rows = list(list_state.clone(), move |index, window, cx| {
+            div()
+                .w_full()
+                .min_w_0()
+                .when(index == 0, |this| this.pt_2())
+                .when(index + 1 == item_count, |this| this.pb_2())
+                .child(renderer(index, window, cx))
+                .into_any_element()
+        })
+        .size_full()
+        .min_h_0();
+
+        let viewport = div()
+            .id((self.id.clone(), "viewport"))
+            .role(Role::Log)
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .child(fling_stop(list_state.clone(), fling))
+            .child(
+                // The bounce scrolls the list itself, past the list's own
+                // scroll handler; tell the state, as that handler would.
+                gpui_base::ScrollBounce::new((self.id.clone(), "bounce"), &list_state, rows).on_scroll({
+                    let state = self.state.downgrade();
+                    move |_, cx| {
+                        state.update(cx, |_, cx| cx.notify()).ok();
+                    }
+                }),
+            )
+            .vertical_scrollbar(&list_state);
+
+        div().id(self.id).relative().size_full().min_h_0().overflow_hidden().child(viewport).refine_style(&self.style)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fling's momentum stops at the end it ran into; the next gesture,
+    /// a pause, and a wheel, scroll as usual.
+    #[test]
+    fn a_fling_stops_at_the_end_it_ran_into() {
+        let start = Instant::now();
+        let at = |frame: u64| start + Duration::from_millis(8 * frame);
+        let fling = Fling::default();
+        let (fling, passes) = fling.packet(TouchPhase::Started, 0., false, at(0));
+        assert!(passes);
+        let (fling, passes) = fling.packet(TouchPhase::Moved, 30., false, at(1));
+        assert!(passes && !fling.lifted);
+        // At the top with the fingers down: the drag stretches the edge.
+        let (fling, passes) = fling.packet(TouchPhase::Moved, 30., true, at(2));
+        assert!(passes && !fling.spent);
+        let (fling, passes) = fling.packet(TouchPhase::Ended, 0., false, at(3));
+        assert!(passes && fling.lifted);
+        // Momentum scrolls until it reaches the top; that packet bounces it.
+        let (fling, passes) = fling.packet(TouchPhase::Moved, 40., false, at(4));
+        assert!(passes && !fling.spent);
+        let (fling, passes) = fling.packet(TouchPhase::Moved, 35., true, at(5));
+        assert!(passes && fling.spent);
+        // The rest is dropped, even once older rows make room above.
+        let (spent, passes) = fling.packet(TouchPhase::Moved, 30., false, at(6));
+        assert!(!passes);
+        // A new gesture scrolls again, and so does anything after a pause.
+        assert!(spent.packet(TouchPhase::Started, 0., false, at(7)).1);
+        assert!(spent.packet(TouchPhase::Moved, 5., false, at(7) + STREAM_GAP).1);
+
+        // A wheel never lifts: at the top or not, it goes on.
+        let (wheel, passes) = Fling::default().packet(TouchPhase::Moved, 20., true, at(0));
+        assert!(passes && !wheel.lifted && !wheel.spent);
+    }
+}

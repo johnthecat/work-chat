@@ -36,6 +36,7 @@ mod resizable;
 mod room_menu;
 mod room_preview;
 mod room_settings;
+mod scroller;
 pub(crate) mod settings;
 mod space_home;
 mod swipe;

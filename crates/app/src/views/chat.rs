@@ -13,8 +13,8 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, ClickEvent, ClipboardEntry, ClipboardItem, Context,
     DispatchPhase, ElementId, Entity, EventEmitter, ExternalPaths, FontWeight, Image, ImageSource,
     InteractiveElement as _, IntoElement, ListOffset, MouseButton, ObjectFit, ParentElement as _, PathPromptOptions,
-    Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled as _, StyledImage as _, Task, TouchPhase, Window, canvas, div, img, prelude::FluentBuilder as _, px,
+    Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledImage as _, Task, TouchPhase, Window, canvas, div, img, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
@@ -25,7 +25,6 @@ use gpui_component::{
         InputState, MoveDown, MoveUp, Paste, Textarea, TextareaState,
     },
     menu::PopupMenuItem,
-    message_scroller::{MessageScroller, MessageScrollerState},
     notification::Notification,
     spinner::Spinner,
     v_flex,
@@ -41,6 +40,7 @@ use work_chat_core::{
     timeline::{ChangeKind, EventBody, EventEntry, ItemId, MediaItem, Mention, RoomTimeline, TimelineEntry, Upload},
 };
 
+use super::scroller::{Scroller, ScrollerState};
 use super::swipe::{Moved, Swipe, Toward};
 use super::{
     avatar::avatar,
@@ -389,7 +389,7 @@ pub struct ChatView {
     threads: HashMap<OwnedEventId, ThreadState>,
     /// Reply counts from the server, by thread root; `None` while asking.
     thread_counts: HashMap<OwnedEventId, Option<u32>>,
-    scroller: Entity<MessageScrollerState>,
+    scroller: Entity<ScrollerState>,
     /// The date floating over the messages while they scroll.
     sticky_date: StickyDate,
     /// Where the window was when the header was pressed: on macOS the
@@ -476,14 +476,64 @@ const THREAD_PAGES: usize = 10;
 /// Where a chat was scrolled to when it was left.
 #[derive(Clone, Debug)]
 pub struct ScrollSpot {
+    place: Place,
+    /// The newest message then: a newer one means the chat opens at its end.
+    newest: Option<OwnedEventId>,
+}
+
+/// Where the reader is in the chat, held by a message rather than a row
+/// number, so it survives rows coming and going.
+#[derive(Clone, Debug, PartialEq)]
+struct Place {
     /// The message at the top of the view, or the first one under it.
     anchor: OwnedEventId,
     /// Rows over the anchor in the top of the view (a date, the unread line).
     rows_above: usize,
     /// How far the top row is scrolled out of view.
     offset: Pixels,
-    /// The newest message then: a newer one means the chat opens at its end.
-    newest: Option<OwnedEventId>,
+}
+
+/// A timeline row, as far as keeping the reader's place goes.
+#[derive(Clone, Copy, PartialEq)]
+enum Row<'a> {
+    /// A message, with its ID once the server has it.
+    Message(Option<&'a OwnedEventId>),
+    /// A date, the unread line or the start of the chat.
+    Other,
+}
+
+impl<'a> Row<'a> {
+    fn of(item: &'a TimelineEntry) -> Self {
+        match item.as_event() {
+            Some(event) => Self::Message(event.event_id.as_ref()),
+            None => Self::Other,
+        }
+    }
+}
+
+impl Place {
+    /// The place with `top` at the top of the view.
+    fn at<'a>(rows: impl Iterator<Item = Row<'a>>, top: ListOffset) -> Option<Self> {
+        let (rows_above, anchor) = rows.skip(top.item_ix).enumerate().find_map(|(above, row)| match row {
+            Row::Message(Some(id)) => Some((above, id.clone())),
+            _ => None,
+        })?;
+        Some(Self { anchor, rows_above, offset: top.offset_in_item })
+    }
+
+    /// Where the list shows this place again, once its message is among
+    /// `rows`. When the rows over the message changed (a date went), the
+    /// message goes to the top.
+    fn offset_in<'a>(&self, rows: impl Iterator<Item = Row<'a>> + Clone) -> Option<ListOffset> {
+        let ix = rows.clone().position(|row| row == Row::Message(Some(&self.anchor)))?;
+        let same_rows = ix
+            .checked_sub(self.rows_above)
+            .filter(|&top| rows.skip(top).take(self.rows_above).all(|row| row == Row::Other));
+        Some(match same_rows {
+            Some(top) => ListOffset { item_ix: top, offset_in_item: self.offset },
+            None => ListOffset { item_ix: ix, offset_in_item: px(0.) },
+        })
+    }
 }
 
 impl ChatView {
@@ -509,7 +559,7 @@ impl ChatView {
             }
         })
         .detach();
-        let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
+        let scroller = cx.new(|cx| ScrollerState::new(0, cx));
         // Re-render on scroll, to notice when the top is reached.
         cx.observe(&scroller, |this, _, cx| {
             this.scrolled(cx);
@@ -692,8 +742,16 @@ impl ChatView {
         };
         self.error = None;
         self._timeline = Some(Self::follow_timeline(cx, open, opened, |this, diffs, cx| {
+            // The list keeps the row at the top of the view in place, but
+            // older messages go in after the first row (the SDK keeps its
+            // first date there): scrolled to the very top, they would push
+            // the message being read down out of view. Keep the message.
+            let place = this.place(cx);
             for diff in diffs {
                 this.apply(diff, cx);
+            }
+            if let Some(place) = place {
+                this.go_to(&place, cx);
             }
             this.rows_moved(cx);
         }));
@@ -1003,18 +1061,23 @@ impl ChatView {
     /// Where the chat is scrolled to, or nothing when it shows its end.
     pub fn scroll_spot(&self, cx: &App) -> Option<ScrollSpot> {
         self.timeline.as_ref()?;
+        Some(ScrollSpot { place: self.place(cx)?, newest: self.newest_message() })
+    }
+
+    /// Where the reader is, or nothing when the chat shows its end.
+    fn place(&self, cx: &App) -> Option<Place> {
         let scroller = self.scroller.read(cx);
         if !scroller.is_scrolled_up() {
             return None;
         }
-        let top = scroller.logical_scroll_top();
-        let (rows_above, anchor) = self
-            .items
-            .iter()
-            .skip(top.item_ix)
-            .enumerate()
-            .find_map(|(rows, item)| Some((rows, item.as_event()?.event_id.clone()?)))?;
-        Some(ScrollSpot { anchor, rows_above, offset: top.offset_in_item, newest: self.newest_message() })
+        Place::at(self.items.iter().map(Row::of), scroller.logical_scroll_top())
+    }
+
+    /// Show `place` again, if its message is loaded; returns whether it is.
+    fn go_to(&mut self, place: &Place, cx: &mut Context<Self>) -> bool {
+        let Some(offset) = place.offset_in(self.items.iter().map(Row::of)) else { return false };
+        self.scroller.update(cx, |s, cx| s.scroll_to_offset(offset, cx));
+        true
     }
 
     /// Scroll back to `spot` once its part is loaded, unless a message came
@@ -1038,18 +1101,8 @@ impl ChatView {
             self.pending_restore = None;
             return;
         }
-        if let Some(ix) = self.row_of(&spot.anchor) {
+        if self.go_to(&spot.place, cx) {
             self.pending_restore = None;
-            // The rows over the anchor (a date, the unread line) may have
-            // changed since; then the anchor goes to the top.
-            let top = ix.saturating_sub(spot.rows_above);
-            let same_rows = self.items.iter().skip(top).take(ix - top).all(|item| item.as_event().is_none());
-            let offset = if same_rows {
-                ListOffset { item_ix: top, offset_in_item: spot.offset }
-            } else {
-                ListOffset { item_ix: ix, offset_in_item: px(0.) }
-            };
-            self.scroller.update(cx, |s, cx| s.scroll_to_offset(offset, cx));
             return;
         }
         if self.paginating {
@@ -3374,14 +3427,11 @@ impl Render for ChatView {
             },
         });
         let view = cx.entity().downgrade();
-        let timeline = MessageScroller::new("timeline", self.scroller.clone(), move |ix, _, cx| {
+        // Rows space and inset themselves: room changes in a row sit closer,
+        // and the unread line runs from edge to edge.
+        let timeline = Scroller::new("timeline", self.scroller.clone(), move |ix, _, cx| {
             message::render_row(&context, ix, view.clone(), cx)
         })
-        // Our own button: the library's lets a click through to a link under it.
-        .jump_button(false)
-        // Rows space and inset themselves: room changes in a row sit
-        // closer, and the unread line runs from edge to edge.
-        .with_row_style(StyleRefinement::default().pb(px(0.)).px(px(0.)))
         .size_full();
 
         let body = if let Some(error) = &self.error.clone().filter(|_| self.timeline.is_none()) {
@@ -3562,6 +3612,35 @@ mod tests {
         assert_eq!(swipe_shown(30.), 30.);
         assert_eq!(swipe_shown(SWIPE_REPLY), SWIPE_REPLY);
         assert_eq!(swipe_shown(400.), SWIPE_REPLY);
+    }
+
+    /// Older messages go in after the first date; the message read at the
+    /// very top stays where it was.
+    #[test]
+    fn the_message_read_keeps_its_place_as_older_ones_load() {
+        let ids: Vec<OwnedEventId> = (0..6).map(|n| format!("$e{n}:x").try_into().unwrap()).collect();
+        let message = |n: usize| Row::Message(Some(&ids[n]));
+        let top = ListOffset { item_ix: 0, offset_in_item: px(5.) };
+        // A date, then e3, e4: the date is at the top, 5px of it out of view.
+        let before = [Row::Other, message(3), message(4)];
+        let place = Place::at(before.into_iter(), top).unwrap();
+        assert_eq!(place, Place { anchor: ids[3].clone(), rows_above: 1, offset: px(5.) });
+
+        // Older messages from another day: a date over e3 again, so e3 stays to the pixel.
+        let other_day = [Row::Other, message(0), message(1), Row::Other, message(3), message(4)];
+        let at = place.offset_in(other_day.into_iter()).unwrap();
+        assert_eq!((at.item_ix, at.offset_in_item), (3, px(5.)));
+
+        // From the same day: the date over e3 moved up to e0, so e3 goes to the top.
+        let same_day = [Row::Other, message(0), message(1), message(2), message(3), message(4)];
+        let at = place.offset_in(same_day.into_iter()).unwrap();
+        assert_eq!((at.item_ix, at.offset_in_item), (4, px(0.)));
+
+        // Not loaded: nothing to go to.
+        assert!(place.offset_in([Row::Other, message(4)].into_iter()).is_none());
+        // A local echo (no ID yet) is no anchor.
+        let echo = Place::at([Row::Message(None), message(5)].into_iter(), ListOffset::default()).unwrap();
+        assert_eq!((echo.anchor, echo.rows_above), (ids[5].clone(), 1));
     }
 
     #[test]
