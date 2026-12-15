@@ -17,7 +17,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled, StyledImage as _, Task, Window, WindowBackgroundAppearance, WindowBounds,
     WindowOptions, canvas, div, img, point, prelude::FluentBuilder as _, px, size,
 };
-use gpui_component::{Icon, StyledExt as _, h_flex, spinner::Spinner, v_flex};
+use gpui_component::{Icon, h_flex, spinner::Spinner, v_flex};
 use gpui_kit_assets::IconName as Lucide;
 use work_chat_core::{Session, media::MediaSize, timeline::MediaItem};
 
@@ -482,8 +482,6 @@ impl MediaViewer {
         self.place(img(image).object_fit(ObjectFit::Fill))
     }
 
-    // Only the macOS player draws with the window.
-    #[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
     fn video_view(&mut self, current: &GalleryItem, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match &mut self.video {
             #[cfg(target_os = "macos")]
@@ -586,7 +584,9 @@ impl MediaViewer {
         let seek = div().id("viewer-seek").flex_1().h(px(20.)).relative().flex().items_center().cursor_pointer();
         Some(
             band()
-                .h_flex()
+                .flex()
+                .flex_row()
+                .items_center()
                 .gap_3()
                 .child(night_button("viewer-play", play, cx, |this, cx| this.toggle_play(cx)))
                 .child(
