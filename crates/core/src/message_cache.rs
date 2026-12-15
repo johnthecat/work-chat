@@ -85,6 +85,19 @@ mod tests {
         room.search("+deployment", 10, None).await.unwrap().events.len()
     }
 
+    /// The messages are indexed in the background after the sync, sooner on
+    /// some machines than others (CI's Windows runners are slow at it).
+    async fn indexed(room: &Room) -> usize {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let found = found(room).await;
+            if found > 0 || tokio::time::Instant::now() >= deadline {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     #[tokio::test]
     async fn clearing_the_kept_messages_empties_them_and_their_index() {
         let dir = std::env::temp_dir().join(format!("work-chat-messages-test-{}", std::process::id()));
@@ -111,9 +124,8 @@ mod tests {
             timeline = timeline.add_timeline_event(f.text_msg(&body).event_id(id(n)));
         }
         server.sync_room(&client, timeline).await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
         let room = client.get_room(room_id).unwrap();
-        assert_eq!(found(&room).await, 10);
+        assert_eq!(indexed(&room).await, 10);
         let full = message_cache_size(&client, &index).await.unwrap();
         assert!(full >= 200 * body.len() as u64, "{full} bytes kept");
 
