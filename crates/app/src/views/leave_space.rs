@@ -124,6 +124,19 @@ impl Render for LeaveSpaceDialog {
         });
         let picked = others.iter().filter(|room| self.picked.contains(&room.id)).count();
         let all = picked == others.len();
+        let close = cx.listener(|_, _, _, cx| cx.emit(LeaveSpaceEvent::Close));
+        let leave = Button::new("leave-space-confirm").danger().label(t!("leave-confirm", count = picked));
+        let leave = leave.loading(self.busy).disabled(self.loading);
+        let label = if all { t!("leave-keep-all") } else { t!("leave-pick-all") };
+        let toggle_all =
+            Button::new("leave-toggle-all").ghost().label(label).on_click(cx.listener(move |this, _, _, cx| {
+                if all {
+                    this.picked.clear();
+                } else {
+                    this.picked = this.rooms.iter().map(|room| room.id.clone()).collect();
+                }
+                cx.notify();
+            }));
         Modal::new("leave-space", modal::emit(cx, || LeaveSpaceEvent::Close))
             .title(t!("common-leave-title", name = self.name.as_str()))
             .width(px(460.))
@@ -131,22 +144,8 @@ impl Render for LeaveSpaceDialog {
             .when(space_last_admin, |this| this.child(ui::error(t!("leave-space-last-admin"))))
             .when(self.loading, |this| this.child(ui::spinner_row()))
             .when(!self.loading && !others.is_empty(), |this| {
-                this.child(
-                    h_flex().child(ui::muted(t!("leave-also-rooms")).flex_1()).child(
-                        Button::new("leave-toggle-all")
-                            .ghost()
-                            .label(if all { t!("leave-keep-all") } else { t!("leave-pick-all") })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if all {
-                                    this.picked.clear();
-                                } else {
-                                    this.picked = this.rooms.iter().map(|room| room.id.clone()).collect();
-                                }
-                                cx.notify();
-                            })),
-                    ),
-                )
-                .list(v_flex().children(rows))
+                this.child(h_flex().child(ui::muted(t!("leave-also-rooms")).flex_1()).child(toggle_all))
+                    .list(v_flex().children(rows))
             })
             .when(!self.loading && others.is_empty() && self.error.is_none(), |this| {
                 this.child(ui::muted(t!("leave-no-rooms")))
@@ -154,18 +153,8 @@ impl Render for LeaveSpaceDialog {
             .error(self.error.clone())
             .footer(
                 ui::buttons()
-                    .child(
-                        ui::cancel_button("leave-space-cancel")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(LeaveSpaceEvent::Close))),
-                    )
-                    .child(
-                        Button::new("leave-space-confirm")
-                            .danger()
-                            .label(t!("leave-confirm", count = picked))
-                            .loading(self.busy)
-                            .disabled(self.loading)
-                            .on_click(cx.listener(|this, _, _, cx| this.leave(cx))),
-                    ),
+                    .child(ui::cancel_button("leave-space-cancel").on_click(close))
+                    .child(leave.on_click(cx.listener(|this, _, _, cx| this.leave(cx)))),
             )
     }
 }

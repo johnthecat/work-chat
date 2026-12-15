@@ -137,6 +137,7 @@ impl Render for EditDialog {
                 first.update(cx, |input, cx| input.focus(window, cx));
             }
         }
+        let save = Button::new("edit-save").primary().label(self.save_label.clone()).loading(self.busy);
         Modal::new("edit-dialog", modal::emit(cx, || EditEvent::Close))
             .title(self.title.clone())
             .children(self.description.clone().map(ui::muted))
@@ -161,13 +162,7 @@ impl Render for EditDialog {
                     .child(
                         ui::cancel_button("edit-cancel").on_click(cx.listener(|_, _, _, cx| cx.emit(EditEvent::Close))),
                     )
-                    .child(
-                        Button::new("edit-save")
-                            .primary()
-                            .label(self.save_label.clone())
-                            .loading(self.busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    ),
+                    .child(save.on_click(cx.listener(|this, _, _, cx| this.save(cx)))),
             )
     }
 }

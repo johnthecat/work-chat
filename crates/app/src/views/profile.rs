@@ -1,8 +1,9 @@
 //! Right-hand panel with a user's or a room's profile.
 
 use gpui::{
-    Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _, px, uniform_list,
+    Context, Div, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
+    uniform_list,
 };
 use gpui_component::{
     Icon,
@@ -29,6 +30,7 @@ pub enum ProfileTarget {
     Room(OwnedRoomId),
 }
 
+#[derive(Clone)]
 pub enum ProfileEvent {
     Close,
     Open(ProfileTarget),
@@ -96,120 +98,96 @@ enum Moderation {
     Unignore,
 }
 
+impl Moderation {
+    /// Its button's id, label and icon.
+    fn button(self) -> (&'static str, String, Lucide) {
+        match self {
+            Moderation::Remove => ("remove-from-chat", t!("profile-remove-from-chat"), Lucide::UserMinus),
+            Moderation::Ban => ("ban-user", t!("common-ban"), Lucide::Ban),
+            Moderation::Ignore => ("ignore-user", t!("common-ignore"), Lucide::EyeOff),
+            Moderation::Unignore => ("stop-ignoring", t!("profile-stop-ignoring"), Lucide::Eye),
+        }
+    }
+
+    /// What its confirmation says, about `name`: title, description, button.
+    fn confirmation(self, name: &str) -> (String, String, String) {
+        match self {
+            Moderation::Remove => {
+                (t!("profile-remove-title", name = name), t!("profile-remove-description"), t!("profile-remove-ok"))
+            }
+            Moderation::Ban => (t!("profile-ban-title", name = name), t!("profile-ban-description"), t!("common-ban")),
+            Moderation::Ignore => {
+                (t!("profile-ignore-title", name = name), t!("profile-ignore-description"), t!("common-ignore"))
+            }
+            Moderation::Unignore => (
+                t!("profile-unignore-title", name = name),
+                t!("profile-unignore-description"),
+                t!("profile-unignore-ok"),
+            ),
+        }
+    }
+}
+
 impl ProfilePanel {
-    /// Remove, ban (with the power to), and ignore.
+    /// Report, then remove, ban (with the power to), and ignore.
     fn moderation(&self, user: &UserDetails, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mut actions = Vec::new();
         // Nobody is removed from, or banned in, a one-to-one chat.
         let direct = self.direct_chat.is_some();
+        let mut actions = Vec::new();
         if user.can_remove && !direct {
-            actions.push(("remove-from-chat", t!("profile-remove-from-chat"), Lucide::UserMinus, Moderation::Remove));
+            actions.push(Moderation::Remove);
         }
         if user.can_ban && !direct {
-            actions.push(("ban-user", t!("common-ban"), Lucide::Ban, Moderation::Ban));
+            actions.push(Moderation::Ban);
         }
-        actions.push(if user.is_ignored {
-            ("stop-ignoring", t!("profile-stop-ignoring"), Lucide::Eye, Moderation::Unignore)
-        } else {
-            ("ignore-user", t!("common-ignore"), Lucide::EyeOff, Moderation::Ignore)
-        });
-        let name = user.display_name().to_owned();
-        let report_id = user.id.clone();
-        v_flex()
-            .gap_1()
-            .pt_2()
-            .child(
-                Button::new("report-user")
-                    .ghost()
-                    .icon(Lucide::ShieldAlert)
-                    .label(t!("common-report"))
-                    .text_color(theme::danger())
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(ProfileEvent::Report(report_id.clone())))),
+        actions.push(if user.is_ignored { Moderation::Unignore } else { Moderation::Ignore });
+        let report = ProfileEvent::Report(user.id.clone());
+        let report = ask("report-user", Lucide::ShieldAlert, t!("common-report"), report, cx).ghost();
+        v_flex().gap_1().pt_2().child(report.text_color(theme::danger())).children(actions.into_iter().map(|action| {
+            let (name, user_id) = (user.display_name().to_owned(), user.id.clone());
+            let (id, label, icon) = action.button();
+            let danger = action != Moderation::Unignore;
+            Button::new(id).ghost().icon(icon).label(label).when(danger, |b| b.text_color(theme::danger())).on_click(
+                cx.listener(move |_, _, window, cx| {
+                    let (title, description, ok) = action.confirmation(&name);
+                    let (panel, user_id) = (cx.entity().downgrade(), user_id.clone());
+                    super::confirm(window, cx, panel, title, description, ok, danger, move |panel, _, cx| {
+                        panel.moderate(action, user_id.clone(), cx)
+                    });
+                }),
             )
-            .children(actions.into_iter().map(|(id, label, icon, action)| {
-                let name = name.clone();
-                let user_id = user.id.clone();
-                Button::new(id)
-                    .ghost()
-                    .icon(icon)
-                    .label(label)
-                    .when(action != Moderation::Unignore, |b| b.text_color(theme::danger()))
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        let (title, description, ok) = match action {
-                            Moderation::Remove => (
-                                t!("profile-remove-title", name = name.as_str()),
-                                t!("profile-remove-description"),
-                                t!("profile-remove-ok"),
-                            ),
-                            Moderation::Ban => (
-                                t!("profile-ban-title", name = name.as_str()),
-                                t!("profile-ban-description"),
-                                t!("common-ban"),
-                            ),
-                            Moderation::Ignore => (
-                                t!("profile-ignore-title", name = name.as_str()),
-                                t!("profile-ignore-description"),
-                                t!("common-ignore"),
-                            ),
-                            Moderation::Unignore => (
-                                t!("profile-unignore-title", name = name.as_str()),
-                                t!("profile-unignore-description"),
-                                t!("profile-unignore-ok"),
-                            ),
-                        };
-                        let panel = cx.entity().downgrade();
-                        let user_id = user_id.clone();
-                        let danger = action != Moderation::Unignore;
-                        super::confirm(window, cx, panel, title, description, ok, danger, move |panel, _, cx| {
-                            panel.moderate(action, user_id.clone(), cx)
-                        });
-                    }))
-            }))
+        }))
     }
 
     /// Pick another role for them, with a confirmation.
     fn role_menu(&self, user: &UserDetails, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         use gpui_component::menu::PopupMenuItem;
         let panel = cx.entity().downgrade();
-        let current = user.power_level.unwrap_or(0);
-        let roles = user.roles.clone();
-        let own = user.own_power_level;
-        let name = user.display_name().to_owned();
-        let user_id = user.id.clone();
+        let (current, own) = (user.power_level.unwrap_or(0), user.own_power_level);
+        let (roles, name, user_id) = (user.roles.clone(), user.display_name().to_owned(), user.id.clone());
         let button = Button::new("change-role").ghost().icon(Lucide::Shield).label(t!("profile-change-role"));
         super::float::dropdown("change-role-menu", button, false, move |menu, _, _| {
-            roles.iter().fold(menu, |menu, level| {
-                let level = *level;
+            roles.iter().fold(menu, |menu, &level| {
                 let (panel, name, user_id) = (panel.clone(), name.clone(), user_id.clone());
-                menu.item(
-                    PopupMenuItem::new(role(level)).checked(level == current).disabled(level == current).on_click(
-                        move |_, window, cx| {
-                            let (panel, user_id, name) = (panel.clone(), user_id.clone(), name.clone());
-                            super::float::in_parent(window, cx, move |window, cx| {
-                                let lasting = own == Some(level);
-                                let description = if lasting {
-                                    t!("profile-role-lasting")
-                                } else if level < current {
-                                    t!("profile-role-lower")
-                                } else {
-                                    t!("profile-role-higher")
-                                };
-                                let title = t!("profile-role-title", name = name.as_str(), role = role_key(level));
-                                let danger = lasting || level < current;
-                                super::confirm(
-                                    window,
-                                    cx,
-                                    panel,
-                                    title,
-                                    description,
-                                    t!("profile-change-role-ok"),
-                                    danger,
-                                    move |panel, _, cx| panel.set_role(user_id.clone(), level, cx),
-                                );
-                            });
-                        },
-                    ),
-                )
+                let item = PopupMenuItem::new(role(level)).checked(level == current).disabled(level == current);
+                menu.item(item.on_click(move |_, window, cx| {
+                    let (panel, user_id, name) = (panel.clone(), user_id.clone(), name.clone());
+                    super::float::in_parent(window, cx, move |window, cx| {
+                        let lasting = own == Some(level);
+                        let description = if lasting {
+                            t!("profile-role-lasting")
+                        } else if level < current {
+                            t!("profile-role-lower")
+                        } else {
+                            t!("profile-role-higher")
+                        };
+                        let title = t!("profile-role-title", name = name.as_str(), role = role_key(level));
+                        let ok = t!("profile-change-role-ok");
+                        super::confirm(window, cx, panel, title, description, ok, lasting || level < current, {
+                            move |panel, _, cx| panel.set_role(user_id.clone(), level, cx)
+                        });
+                    });
+                }))
             })
         })
     }
@@ -217,30 +195,16 @@ impl ProfilePanel {
     fn set_role(&mut self, user_id: OwnedUserId, level: i64, cx: &mut Context<Self>) {
         let ProfileTarget::User { room_id: Some(room_id), .. } = &self.target else { return };
         let (session, room_id, target) = (self.session.clone(), room_id.clone(), user_id.clone());
-        runtime::run(
-            cx,
-            async move { session.set_power_level(&room_id, &target, level).await },
-            move |this, result, cx| {
-                match result {
-                    Ok(()) => {
-                        if let Loaded::User(user) = &mut this.loaded {
-                            user.power_level = Some(level);
-                            if this_own_level_reached(user, level) {
-                                user.roles.clear();
-                                user.can_remove = false;
-                                user.can_ban = false;
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(user = %user_id, "changing the role failed: {error:#}");
-                        this.error = Some(format!("{error:#}").into());
-                    }
-                }
-                cx.notify();
-            },
-        )
-        .detach();
+        let change = async move { session.set_power_level(&room_id, &target, level).await };
+        self.change_user("changing the role", user_id, change, cx, move |user| {
+            user.power_level = Some(level);
+            // After making someone as powerful as oneself, nothing more can
+            // be done to them.
+            if user.own_power_level.is_some_and(|own| level >= own) {
+                user.roles.clear();
+                (user.can_remove, user.can_ban) = (false, false);
+            }
+        });
     }
 
     fn moderate(&mut self, action: Moderation, user_id: OwnedUserId, cx: &mut Context<Self>) {
@@ -250,45 +214,57 @@ impl ProfilePanel {
             ProfileTarget::Room(_) => None,
         };
         let target = user_id.clone();
-        runtime::run(
-            cx,
-            async move {
-                match (action, room_id) {
-                    (Moderation::Remove, Some(room)) => session.remove_from_room(&room, &target, None).await,
-                    (Moderation::Ban, Some(room)) => session.ban(&room, &target, None).await,
-                    (Moderation::Ignore, _) => session.set_ignored(&target, true).await,
-                    (Moderation::Unignore, _) => session.set_ignored(&target, false).await,
-                    _ => Ok(()),
-                }
-            },
-            move |this, result, cx| {
-                match result {
-                    Ok(()) => {
-                        if let Loaded::User(user) = &mut this.loaded {
-                            match action {
-                                Moderation::Remove => user.can_remove = false,
-                                Moderation::Ban => {
-                                    user.can_remove = false;
-                                    user.can_ban = false;
-                                }
-                                Moderation::Ignore => user.is_ignored = true,
-                                Moderation::Unignore => user.is_ignored = false,
-                            }
-                        }
+        let change = async move {
+            match (action, room_id) {
+                (Moderation::Remove, Some(room)) => session.remove_from_room(&room, &target, None).await,
+                (Moderation::Ban, Some(room)) => session.ban(&room, &target, None).await,
+                (Moderation::Ignore, _) => session.set_ignored(&target, true).await,
+                (Moderation::Unignore, _) => session.set_ignored(&target, false).await,
+                _ => Ok(()),
+            }
+        };
+        self.change_user("moderation", user_id, change, cx, move |user| match action {
+            Moderation::Remove => user.can_remove = false,
+            Moderation::Ban => (user.can_remove, user.can_ban) = (false, false),
+            Moderation::Ignore => user.is_ignored = true,
+            Moderation::Unignore => user.is_ignored = false,
+        });
+    }
+
+    /// Make `change` to the person shown; once it is made, `apply` it to
+    /// what the panel shows. `what` names it in the log when it fails.
+    fn change_user(
+        &mut self,
+        what: &'static str,
+        user_id: OwnedUserId,
+        change: impl Future<Output = anyhow::Result<()>> + Send + 'static,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut UserDetails) + 'static,
+    ) {
+        runtime::run(cx, change, move |this, result, cx| {
+            match result {
+                Ok(()) => {
+                    if let Loaded::User(user) = &mut this.loaded {
+                        apply(user);
                     }
-                    Err(error) => {
-                        tracing::warn!(user = %user_id, "moderation failed: {error:#}");
-                        this.error = Some(format!("{error:#}").into());
-                    }
                 }
-                cx.notify();
-            },
-        )
+                Err(error) => {
+                    tracing::warn!(user = %user_id, "{what} failed: {error:#}");
+                    this.error = Some(format!("{error:#}").into());
+                }
+            }
+            cx.notify();
+        })
         .detach();
     }
-}
 
-impl ProfilePanel {
+    pub fn set_fills(&mut self, fills: bool, cx: &mut Context<Self>) {
+        if self.fills != fills {
+            self.fills = fills;
+            cx.notify();
+        }
+    }
+
     pub fn new(session: Session, target: ProfileTarget, cx: &mut Context<Self>) -> Self {
         let own_user = session.user_id();
         let session_for_actions = session.clone();
@@ -356,20 +332,16 @@ impl ProfilePanel {
         };
         let shown = members.len().min(MEMBERS_SHOWN);
         let hidden = members.len() - shown;
+        let show_all = Button::new("show-all-members").ghost().label(t!("profile-show-all", count = hidden));
+        let show_all = show_all.on_click(cx.listener(|this, _, _, cx| {
+            this.show_all_members = true;
+            cx.notify();
+        }));
         v_flex()
             .gap_1()
             .child(ui::section_title(crate::format::members(members.len() as u64)).pt_2())
             .children(members.iter().take(shown).enumerate().map(|(ix, person)| member_row(person, room_id, ix, cx)))
-            .when(hidden > 0, |this| {
-                this.child(
-                    Button::new("show-all-members").ghost().label(t!("profile-show-all", count = hidden)).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.show_all_members = true;
-                            cx.notify();
-                        }),
-                    ),
-                )
-            })
+            .when(hidden > 0, |this| this.child(show_all))
     }
 
     /// Every member of the room, filling the panel; only the rows on
@@ -405,12 +377,6 @@ fn member_row(person: &Person, room_id: &OwnedRoomId, ix: usize, cx: &mut Contex
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(ProfileEvent::Open(target.clone()))))
 }
 
-/// After making someone as powerful as oneself, nothing more can be done
-/// to them.
-fn this_own_level_reached(user: &UserDetails, level: i64) -> bool {
-    user.own_power_level.is_some_and(|own| level >= own)
-}
-
 fn role(power_level: i64) -> String {
     t!("profile-role", role = role_key(power_level))
 }
@@ -425,12 +391,91 @@ fn role_key(power_level: i64) -> &'static str {
 }
 
 impl ProfilePanel {
-    pub fn set_fills(&mut self, fills: bool, cx: &mut Context<Self>) {
-        if self.fills != fills {
-            self.fills = fills;
-            cx.notify();
-        }
+    fn user_details(&self, user: &UserDetails, cx: &mut Context<Self>) -> Div {
+        let direct = self.direct_chat.is_some();
+        let name = user.display_name().to_owned();
+        let identity = match user.is_verified {
+            Some(true) => t!("common-verified"),
+            Some(false) => t!("common-not-verified"),
+            None => t!("profile-identity-unknown"),
+        };
+        let (message, verify) = (ProfileEvent::Message(user.id.clone()), ProfileEvent::Verify(user.id.clone()));
+        v_flex()
+            .gap_4()
+            .p_4()
+            .child(
+                // A panel, not a page: the name at heading size.
+                ui::hero(
+                    avatar(user.id.as_str(), &name, user.avatar.as_ref(), px(110.), cx),
+                    div().text_heading().child(super::name::short(&name)),
+                )
+                .py_4()
+                .children(super::name::status(&name).map(|status| ui::muted(status.to_owned()).text_body())),
+            )
+            .child(ui::field(t!("profile-matrix-id"), user.id.to_string()))
+            // Roles mean nothing between two people.
+            .when_some(user.power_level.filter(|_| !direct), |this, level| {
+                this.child(ui::field(
+                    t!("profile-role-in-chat"),
+                    t!("profile-role-with-level", role = role(level), level = level),
+                ))
+            })
+            .when(!user.roles.is_empty() && !direct, |this| this.child(self.role_menu(user, cx)))
+            .child(ui::field(t!("profile-identity"), identity))
+            .children(
+                self.direct_chat.as_ref().map(|room| ui::field(t!("profile-chat"), encryption(room.is_encrypted))),
+            )
+            // Already in the chat with them.
+            .when(user.id != self.own_user && !direct, |this| {
+                this.child(
+                    ask("message-user", Lucide::MessageSquare, t!("profile-send-message"), message, cx).primary(),
+                )
+            })
+            .when(user.is_verified == Some(false), |this| {
+                this.child(ask("verify-user", Lucide::ShieldCheck, t!("common-verify"), verify, cx).outline())
+            })
+            .when(user.id != self.own_user, |this| this.child(self.moderation(user, cx)))
+            .children(self.error.clone().map(ui::error))
     }
+
+    fn room_details(&self, room: &RoomDetails, cx: &mut Context<Self>) -> Div {
+        let (id, name, topic) = (room.id.clone(), room.name.clone(), room.topic.clone().unwrap_or_default());
+        let actions = [
+            (true, "invite-people", Lucide::Mail, t!("profile-invite-people")),
+            (room.can_change_photo, "room-photo", Lucide::Camera, t!("profile-change-photo")),
+            (room.can_edit, "edit-room", Lucide::Pencil, t!("profile-edit-room")),
+            (true, "room-settings", Lucide::Settings, t!("common-room-settings")),
+        ];
+        let events = [
+            ProfileEvent::Invite { room_id: id.clone(), room_name: name.clone() },
+            ProfileEvent::ChangePhoto(id.clone()),
+            ProfileEvent::EditRoom { room_id: id.clone(), name, topic },
+            ProfileEvent::RoomSettings(id),
+        ];
+        let actions = actions.into_iter().zip(events).filter(|((shown, ..), _)| *shown && !room.is_direct);
+        v_flex()
+            .gap_4()
+            .p_4()
+            .child(
+                ui::hero(
+                    avatar(room.id.as_str(), &room.name, room.avatar.as_ref(), px(110.), cx),
+                    div().text_heading().child(room.name.clone()),
+                )
+                .py_4()
+                .child(ui::muted(crate::format::members(room.member_count))),
+            )
+            .children(room.topic.clone().map(|topic| ui::field(t!("common-description"), topic)))
+            .children(room.alias.clone().map(|alias| ui::field(t!("common-address"), alias)))
+            .child(ui::field(t!("common-encryption"), encryption(room.is_encrypted)))
+            .child(ui::field(t!("profile-room-id"), room.id.to_string()))
+            .children(actions.map(|((_, id, icon, label), event)| ask(id, icon, label, event, cx).outline()))
+            .child(self.members_section(&room.id, cx))
+    }
+}
+
+/// A button that asks the panel's owner for `event`.
+fn ask(id: &'static str, icon: Lucide, label: String, event: ProfileEvent, cx: &mut Context<ProfilePanel>) -> Button {
+    Button::new(id).icon(Icon::new(icon)).label(label).on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
 }
 
 impl Render for ProfilePanel {
@@ -447,181 +492,31 @@ impl Render for ProfilePanel {
             _ => t!("profile-title-chat"),
         };
         // Filling the window, it goes back to the chat, from the left.
-        let header = ui::header_bar().px_4().gap_3().map(|this| {
-            let title = div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title);
-            let back = if all_members.is_some() {
-                Some(super::layout::back_button("profile-members-back").on_click(cx.listener(|this, _, _, cx| {
-                    this.show_all_members = false;
-                    cx.notify();
-                })))
-            } else if self.fills {
-                Some(
-                    super::layout::back_button("profile-back")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ProfileEvent::Close))),
-                )
-            } else {
-                None
-            };
-            if let Some(back) = back {
-                this.pl_2().gap_1().child(back).child(title)
-            } else {
-                let close = cx.listener(|_, _, _, cx| cx.emit(ProfileEvent::Close));
-                this.child(title).child(ui::close_button("profile-close").on_click(close))
-            }
-        });
+        let title = div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title);
+        let close = cx.listener(|_, _, _, cx| cx.emit(ProfileEvent::Close));
+        let header = ui::header_bar().px_4().gap_3();
+        let header = if all_members.is_some() {
+            let back = cx.listener(|this, _, _, cx| {
+                this.show_all_members = false;
+                cx.notify();
+            });
+            header.pl_2().gap_1().child(super::layout::back_button("profile-members-back").on_click(back)).child(title)
+        } else if self.fills {
+            header.pl_2().gap_1().child(super::layout::back_button("profile-back").on_click(close)).child(title)
+        } else {
+            header.child(title).child(ui::close_button("profile-close").on_click(close))
+        };
 
         // The room's details are built only when they show.
         let body = if let Some(room_id) = all_members {
             self.all_members(&room_id, cx).into_any_element()
         } else {
-            let direct = self.direct_chat.is_some();
-            let chat_encryption = self.direct_chat.as_ref().map(|room| encryption(room.is_encrypted));
             let content = match &self.loaded {
-                Loaded::Loading => ui::spinner_row().py_8().into_any_element(),
-                Loaded::Failed(error) => ui::error(error.clone()).p_4().into_any_element(),
-                Loaded::User(user) => {
-                    let name = user.display_name().to_owned();
-                    v_flex()
-                        .gap_4()
-                        .p_4()
-                        .child(
-                            // A panel, not a page: the name at heading size.
-                            ui::hero(
-                                avatar(user.id.as_str(), &name, user.avatar.as_ref(), px(110.), cx),
-                                div().text_heading().child(super::name::short(&name)),
-                            )
-                            .py_4()
-                            .children(
-                                super::name::status(&name).map(|status| ui::muted(status.to_owned()).text_body()),
-                            ),
-                        )
-                        .child(ui::field(t!("profile-matrix-id"), user.id.to_string()))
-                        // Roles mean nothing between two people.
-                        .when_some(user.power_level.filter(|_| !direct), |this, level| {
-                            this.child(ui::field(
-                                t!("profile-role-in-chat"),
-                                t!("profile-role-with-level", role = role(level), level = level),
-                            ))
-                        })
-                        .when(!user.roles.is_empty() && !direct, |this| this.child(self.role_menu(user, cx)))
-                        .child(ui::field(
-                            t!("profile-identity"),
-                            match user.is_verified {
-                                Some(true) => t!("common-verified"),
-                                Some(false) => t!("common-not-verified"),
-                                None => t!("profile-identity-unknown"),
-                            },
-                        ))
-                        .when_some(chat_encryption, |this, encryption| {
-                            this.child(ui::field(t!("profile-chat"), encryption))
-                        })
-                        // Already in the chat with them.
-                        .when(user.id != self.own_user && !direct, |this| {
-                            let user_id = user.id.clone();
-                            this.child(
-                                Button::new("message-user")
-                                    .primary()
-                                    .icon(Lucide::MessageSquare)
-                                    .label(t!("profile-send-message"))
-                                    .on_click(
-                                        cx.listener(move |_, _, _, cx| cx.emit(ProfileEvent::Message(user_id.clone()))),
-                                    ),
-                            )
-                        })
-                        .when(user.is_verified == Some(false), |this| {
-                            let user_id = user.id.clone();
-                            this.child(
-                                Button::new("verify-user")
-                                    .outline()
-                                    .icon(Lucide::ShieldCheck)
-                                    .label(t!("common-verify"))
-                                    .on_click(
-                                        cx.listener(move |_, _, _, cx| cx.emit(ProfileEvent::Verify(user_id.clone()))),
-                                    ),
-                            )
-                        })
-                        .when(user.id != self.own_user, |this| this.child(self.moderation(user, cx)))
-                        .when_some(self.error.clone(), |this, error| this.child(ui::error(error)))
-                        .into_any_element()
-                }
-                Loaded::Room(room) => v_flex()
-                    .gap_4()
-                    .p_4()
-                    .child(
-                        ui::hero(
-                            avatar(room.id.as_str(), &room.name, room.avatar.as_ref(), px(110.), cx),
-                            div().text_heading().child(room.name.clone()),
-                        )
-                        .py_4()
-                        .child(ui::muted(crate::format::members(room.member_count))),
-                    )
-                    .when_some(room.topic.clone(), |this, topic| this.child(ui::field(t!("common-description"), topic)))
-                    .when_some(room.alias.clone(), |this, alias| this.child(ui::field(t!("common-address"), alias)))
-                    .child(ui::field(t!("common-encryption"), encryption(room.is_encrypted)))
-                    .child(ui::field(t!("profile-room-id"), room.id.to_string()))
-                    .when(!room.is_direct, |this| {
-                        let room_id = room.id.clone();
-                        let room_name = room.name.clone();
-                        this.child(
-                            Button::new("invite-people")
-                                .outline()
-                                .icon(Icon::new(Lucide::Mail))
-                                .label(t!("profile-invite-people"))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(ProfileEvent::Invite {
-                                        room_id: room_id.clone(),
-                                        room_name: room_name.clone(),
-                                    })
-                                })),
-                        )
-                    })
-                    .when(room.can_change_photo && !room.is_direct, |this| {
-                        let photo_room = room.id.clone();
-                        this.child(
-                            Button::new("room-photo")
-                                .outline()
-                                .icon(Icon::new(Lucide::Camera))
-                                .label(t!("profile-change-photo"))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(ProfileEvent::ChangePhoto(photo_room.clone()))
-                                })),
-                        )
-                    })
-                    .when(room.can_edit && !room.is_direct, |this| {
-                        let (room_id, name, topic) =
-                            (room.id.clone(), room.name.clone(), room.topic.clone().unwrap_or_default());
-                        this.child(
-                            Button::new("edit-room")
-                                .outline()
-                                .icon(Icon::new(Lucide::Pencil))
-                                .label(t!("profile-edit-room"))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(ProfileEvent::EditRoom {
-                                        room_id: room_id.clone(),
-                                        name: name.clone(),
-                                        topic: topic.clone(),
-                                    })
-                                })),
-                        )
-                    })
-                    .when(!room.is_direct, |this| {
-                        let room_id = room.id.clone();
-                        this.child(
-                            Button::new("room-settings")
-                                .outline()
-                                .icon(Icon::new(Lucide::Settings))
-                                .label(t!("common-room-settings"))
-                                .on_click(
-                                    cx.listener(move |_, _, _, cx| {
-                                        cx.emit(ProfileEvent::RoomSettings(room_id.clone()))
-                                    }),
-                                ),
-                        )
-                    })
-                    .child(self.members_section(&room.id, cx))
-                    .into_any_element(),
+                Loaded::Loading => ui::spinner_row().py_8(),
+                Loaded::Failed(error) => ui::error(error.clone()).p_4(),
+                Loaded::User(user) => self.user_details(user, cx),
+                Loaded::Room(room) => self.room_details(room, cx),
             };
-
             // Filling the window, the content keeps to a readable width.
             div()
                 .id("profile-scroll")

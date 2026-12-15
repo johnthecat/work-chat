@@ -24,6 +24,7 @@ use super::{
     chat_list::{ChatList, Standing},
     ui::{self, ListItem},
 };
+use crate::format::room_name;
 use crate::theme::TextScale as _;
 use crate::{runtime, theme};
 
@@ -89,38 +90,29 @@ impl SpaceHome {
         if !self.joining.insert(child.id.clone()) {
             return;
         }
-        let session = self.session.clone();
-        let target = OwnedRoomOrAliasId::from(child.id.clone());
-        let via = child.via.clone();
+        let (session, via, room_id) = (self.session.clone(), child.via.clone(), child.id.clone());
         let knock = child.access == Access::Knock;
-        let room_id = child.id.clone();
-        runtime::run(
-            cx,
-            async move {
-                if knock {
-                    // Not in yet: the chat list will show the request.
-                    session.knock(&room_id, via).await.map(|()| None)
-                } else {
-                    session.join_by_link(&target, via).await.map(Some)
+        let join = async move {
+            if knock {
+                // Not in yet: the chat list will show the request.
+                session.knock(&room_id, via).await.map(|()| None)
+            } else {
+                session.join_by_link(&OwnedRoomOrAliasId::from(room_id), via).await.map(Some)
+            }
+        };
+        runtime::run(cx, join, move |this, result, cx| {
+            this.joining.remove(&child.id);
+            match result {
+                Ok(Some(room_id)) => cx.emit(SpaceHomeEvent::Open(room_id)),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(room = %child.id, "could not join: {error:#}");
+                    let name = room_name(child.name.as_deref());
+                    cx.emit(SpaceHomeEvent::Failed(t!("space-join-failed", name = name, error = format!("{error:#}"))));
                 }
-            },
-            move |this, result, cx| {
-                this.joining.remove(&child.id);
-                match result {
-                    Ok(Some(room_id)) => cx.emit(SpaceHomeEvent::Open(room_id)),
-                    Ok(None) => {}
-                    Err(error) => {
-                        tracing::warn!(room = %child.id, "could not join: {error:#}");
-                        cx.emit(SpaceHomeEvent::Failed(t!(
-                            "space-join-failed",
-                            name = crate::format::room_name(child.name.as_deref()),
-                            error = format!("{error:#}")
-                        )));
-                    }
-                }
-                cx.notify();
-            },
-        )
+            }
+            cx.notify();
+        })
         .detach();
         cx.notify();
     }
@@ -153,20 +145,15 @@ impl SpaceHome {
                 .into_any_element(),
             Membership::Joining => ui::waiting(t!("common-joining")).into_any_element(),
             Membership::Knocked => ui::icon_line(Lucide::Clock, t!("space-request-sent")).into_any_element(),
-            Membership::None if child.access == Access::Knock => {
+            Membership::None if child.access != Access::InviteOnly => {
+                let knock = child.access == Access::Knock;
+                let (part, label) =
+                    if knock { ("knock", t!("common-ask-to-join")) } else { ("join", t!("common-join")) };
                 let child = child.clone();
-                Button::new(("knock", hash(&id)))
+                Button::new((part, hash(&id)))
+                    .when(!knock, |b| b.primary())
                     .when(!large, |b| b.small())
-                    .label(t!("common-ask-to-join"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.join(child.clone(), cx)))
-                    .into_any_element()
-            }
-            Membership::None if child.access == Access::Open => {
-                let child = child.clone();
-                Button::new(("join", hash(&id)))
-                    .primary()
-                    .when(!large, |b| b.small())
-                    .label(t!("common-join"))
+                    .label(label)
                     .on_click(cx.listener(move |this, _, _, cx| this.join(child.clone(), cx)))
                     .into_any_element()
             }
@@ -178,7 +165,7 @@ impl SpaceHome {
     fn header(&self, data: &SpaceDirectory, joined: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let space = &data.space;
         let rooms = data.children.iter().filter(|c| !c.is_space).count();
-        let name = crate::format::room_name(space.name.as_deref());
+        let name = room_name(space.name.as_deref());
         ui::hero(avatar(space.id.as_str(), &name, space.avatar.as_ref(), px(96.), cx), name.clone())
             .children(space.alias.clone().map(ui::muted))
             .child(ui::muted(t!("space-summary", members = space.members, rooms = rooms, joined = joined)))
@@ -218,52 +205,33 @@ impl SpaceHome {
     /// Put a room into the space, or take it out.
     fn change_rooms(&mut self, room_id: OwnedRoomId, add: bool, cx: &mut Context<Self>) {
         let (session, space) = (self.session.clone(), self.space.clone());
-        runtime::run(
-            cx,
-            async move {
-                if add {
-                    session.add_to_space(&space, &room_id).await
-                } else {
-                    session.remove_from_space(&space, &room_id).await
-                }
-            },
-            move |this, result, cx| match result {
-                Ok(()) => {
-                    let space = this.space.clone();
-                    this.chat_list.update(cx, |list, cx| list.load_directory(space, cx));
-                }
-                Err(error) => cx.emit(SpaceHomeEvent::Failed(format!("{error:#}"))),
-            },
-        )
+        let change = async move {
+            if add {
+                session.add_to_space(&space, &room_id).await
+            } else {
+                session.remove_from_space(&space, &room_id).await
+            }
+        };
+        runtime::run(cx, change, move |this, result, cx| match result {
+            Ok(()) => {
+                let space = this.space.clone();
+                this.chat_list.update(cx, |list, cx| list.load_directory(space, cx));
+            }
+            Err(error) => cx.emit(SpaceHomeEvent::Failed(format!("{error:#}"))),
+        })
         .detach();
     }
 
     /// The room picked in the chat list, large, with its Join button.
     fn focus_card(&self, child: &SpaceChild, cx: &mut Context<Self>) -> impl IntoElement {
         let membership = self.membership(&child.id, cx);
-        v_flex()
-            .w_full()
-            .gap_3()
-            .p_4()
-            .rounded_xl()
-            .bg(theme::panel_bg())
-            .border_1()
-            .border_color(theme::divider())
+        let card = v_flex().w_full().gap_3().p_4().rounded_xl().bg(theme::panel_bg()).border_1();
+        let name = div().text_title().font_weight(FontWeight::SEMIBOLD).child(room_name(child.name.as_deref()));
+        card.border_color(theme::divider())
             .child(
                 ListItem::new(("space-focus", hash(&child.id)))
-                    .leading(avatar(
-                        child.id.as_str(),
-                        &crate::format::room_name(child.name.as_deref()),
-                        child.avatar.as_ref(),
-                        px(56.),
-                        cx,
-                    ))
-                    .title(
-                        div()
-                            .text_title()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(crate::format::room_name(child.name.as_deref())),
-                    )
+                    .leading(photo(child, 56., cx))
+                    .title(name)
                     .detail(about(child))
                     .child(self.action(child, membership, true, cx)),
             )
@@ -279,20 +247,9 @@ impl SpaceHome {
     ) -> AnyElement {
         let indent = px(16. * child.depth.saturating_sub(1) as f32);
         if child.is_space {
-            return h_flex()
-                .pl(indent)
-                .pt_4()
-                .pb_1()
-                .gap_2()
-                .child(avatar(
-                    child.id.as_str(),
-                    &crate::format::room_name(child.name.as_deref()),
-                    child.avatar.as_ref(),
-                    px(24.),
-                    cx,
-                ))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(crate::format::room_name(child.name.as_deref())))
-                .into_any_element();
+            let name = div().font_weight(FontWeight::SEMIBOLD).child(room_name(child.name.as_deref()));
+            let row = h_flex().pl(indent).pt_4().pb_1().gap_2();
+            return row.child(photo(child, 24., cx)).child(name).into_any_element();
         }
         let focused = self.focus.as_ref() == Some(&child.id);
         let open_id = child.id.clone();
@@ -302,35 +259,30 @@ impl SpaceHome {
             .py_1p5()
             .rounded_lg()
             .selected(focused)
-            .leading(avatar(
-                child.id.as_str(),
-                &crate::format::room_name(child.name.as_deref()),
-                child.avatar.as_ref(),
-                px(40.),
-                cx,
-            ))
-            .title(div().font_weight(FontWeight::MEDIUM).child(crate::format::room_name(child.name.as_deref())))
+            .leading(photo(child, 40., cx))
+            .title(div().font_weight(FontWeight::MEDIUM).child(room_name(child.name.as_deref())))
             .detail(match &child.topic {
                 Some(topic) => crate::format::one_line(topic),
                 None => about(child),
             })
             .child(self.action(child, membership, false, cx))
             .when(can_manage && child.parent.as_ref() == Some(&self.space), |this| {
-                let (room_id, name) = (child.id.clone(), crate::format::room_name(child.name.as_deref()));
+                let (room_id, name) = (child.id.clone(), room_name(child.name.as_deref()));
                 let home = cx.entity().downgrade();
                 this.child(
                     ui::icon_button(("space-remove", hash(&child.id)), Lucide::X, t!("space-take-out-tip"))
                         .small()
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
-                            let room_id = room_id.clone();
+                            let (title, room_id) = (t!("space-take-out-title", name = name.as_str()), room_id.clone());
+                            let (description, ok) = (t!("space-take-out-description"), t!("space-take-out-ok"));
                             super::confirm(
                                 window,
                                 cx,
                                 home.clone(),
-                                t!("space-take-out-title", name = name.as_str()),
-                                t!("space-take-out-description"),
-                                t!("space-take-out-ok"),
+                                title,
+                                description,
+                                ok,
                                 false,
                                 move |home, _, cx| home.change_rooms(room_id.clone(), false, cx),
                             );
@@ -404,31 +356,28 @@ impl Render for SpaceHome {
             .collect();
         let empty = data.children.is_empty();
 
+        let page = v_flex().w_full().max_w(px(720.)).mx_auto().px_6().py_8().gap_6();
         div()
             .id("space-home")
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(720.))
-                    .mx_auto()
-                    .px_6()
-                    .py_8()
-                    .gap_6()
-                    .child(header)
-                    .children(focus_card)
-                    .child(
-                        v_flex()
-                            .gap_0p5()
-                            .child(ui::section_title(t!("space-rooms")))
-                            .when(empty, |this| this.child(ui::muted(t!("space-no-rooms")).py_2()))
-                            .children(rows),
-                    ),
+                page.child(header).children(focus_card).child(
+                    v_flex()
+                        .gap_0p5()
+                        .child(ui::section_title(t!("space-rooms")))
+                        .when(empty, |this| this.child(ui::muted(t!("space-no-rooms")).py_2()))
+                        .children(rows),
+                ),
             )
             .into_any_element()
     }
+}
+
+/// The room's photo, `size` across.
+fn photo(child: &SpaceChild, size: f32, cx: &mut gpui::App) -> AnyElement {
+    avatar(child.id.as_str(), &room_name(child.name.as_deref()), child.avatar.as_ref(), px(size), cx).into_any_element()
 }
 
 fn about(child: &SpaceChild) -> String {

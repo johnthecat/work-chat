@@ -45,12 +45,8 @@ pub fn field(label: impl IntoElement, value: impl IntoElement) -> Div {
 
 /// A small icon before a muted line: "🔒 Invite only".
 pub fn icon_line(icon: Lucide, content: impl IntoElement) -> Div {
-    h_flex()
-        .gap_1()
-        .text_small()
-        .text_color(theme::text_muted())
-        .child(Icon::new(icon).flex_none().size(px(14.)))
-        .child(content)
+    let icon = Icon::new(icon).flex_none().size(px(14.));
+    h_flex().gap_1().text_small().text_color(theme::text_muted()).child(icon).child(content)
 }
 
 /// Text that does something when pressed, in the link colour.
@@ -61,10 +57,6 @@ pub fn link(content: impl IntoElement) -> Div {
 /// Who or what a page is about, at its top: the picture over the name,
 /// centred. Further lines (an address, a topic) go after as children.
 pub fn hero(picture: impl IntoElement, name: impl IntoElement) -> Div {
-    v_flex()
-        .items_center()
-        .gap_2()
-        .text_center()
-        .child(picture)
-        .child(div().text_display().font_weight(FontWeight::SEMIBOLD).child(name))
+    let name = div().text_display().font_weight(FontWeight::SEMIBOLD).child(name);
+    v_flex().items_center().gap_2().text_center().child(picture).child(name)
 }

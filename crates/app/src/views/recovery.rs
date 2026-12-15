@@ -81,22 +81,22 @@ impl RecoveryDialog {
             }
             RecoveryMode::Reset => {
                 self.stage = Stage::Working(t!("recovery-resetting"));
-                self._task =
-                    Some(runtime::run(cx, async move { session.reset_identity().await }, move |this, result, cx| {
-                        match result {
-                            Ok(reset) => match reset.approval() {
-                                ResetApproval::None => this.finish(reset, None, cx),
-                                ResetApproval::Password => this.stage = Stage::Password(reset),
-                                ResetApproval::Browser(url) => {
-                                    crate::external::open_web(url.as_str());
-                                    this.finish(reset.clone(), None, cx);
-                                    this.stage = Stage::Browser(reset);
-                                }
-                            },
-                            Err(error) => this.failed(error, cx),
-                        }
-                        cx.notify();
-                    }));
+                let reset = async move { session.reset_identity().await };
+                self._task = Some(runtime::run(cx, reset, move |this, result, cx| {
+                    match result {
+                        Ok(reset) => match reset.approval() {
+                            ResetApproval::None => this.finish(reset, None, cx),
+                            ResetApproval::Password => this.stage = Stage::Password(reset),
+                            ResetApproval::Browser(url) => {
+                                crate::external::open_web(url.as_str());
+                                this.finish(reset.clone(), None, cx);
+                                this.stage = Stage::Browser(reset);
+                            }
+                        },
+                        Err(error) => this.failed(error, cx),
+                    }
+                    cx.notify();
+                }));
             }
         }
         cx.notify();
@@ -202,7 +202,8 @@ impl RecoveryDialog {
 
     fn buttons(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let row = ui::buttons();
-        let cancel = ui::cancel_button("recovery-cancel").on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+        let close = |button: Button| button.on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+        let cancel = close(ui::cancel_button("recovery-cancel"));
         match &self.stage {
             Stage::Intro => row.child(cancel).child(
                 match self.mode {
@@ -219,19 +220,11 @@ impl RecoveryDialog {
                     .on_click(cx.listener(|this, _, _, cx| this.finish_reset(cx))),
             ),
             Stage::Browser(_) => row.child(cancel),
-            Stage::Key(_) => row
-                .child(
-                    Button::new("recovery-copy")
-                        .outline()
-                        .label(t!("recovery-copy"))
-                        .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
-                )
-                .child(
-                    Button::new("recovery-done")
-                        .primary()
-                        .label(t!("recovery-saved"))
-                        .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-                ),
+            Stage::Key(_) => {
+                let copy = Button::new("recovery-copy").outline().label(t!("recovery-copy"));
+                row.child(copy.on_click(cx.listener(|this, _, _, cx| this.copy(cx))))
+                    .child(close(Button::new("recovery-done").primary().label(t!("recovery-saved"))))
+            }
         }
         .into_any_element()
     }

@@ -62,13 +62,8 @@ impl RoomSettingsDialog {
         self._task = Some(runtime::run_in(window, cx, load, |this, result, window, cx| {
             match result {
                 Ok(settings) => {
-                    let localpart = settings
-                        .alias
-                        .as_deref()
-                        .and_then(|alias| alias.strip_prefix('#'))
-                        .and_then(|alias| alias.split(':').next())
-                        .unwrap_or_default()
-                        .to_owned();
+                    let localpart = settings.alias.as_deref().and_then(|a| a.strip_prefix('#')?.split(':').next());
+                    let localpart = localpart.unwrap_or_default().to_owned();
                     this.alias.update(cx, |input, cx| input.set_value(localpart, window, cx));
                     this.settings = Some(settings);
                 }
@@ -138,12 +133,8 @@ impl RoomSettingsDialog {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let clickable = enabled && !selected && !self.busy;
-        ListItem::new(id)
-            .px_2()
-            .py_1p5()
-            .rounded_md()
-            .wrap()
-            .when(!enabled && !selected, |this| this.opacity(0.5))
+        let item = ListItem::new(id).px_2().py_1p5().rounded_md().wrap();
+        item.when(!enabled && !selected, |this| this.opacity(0.5))
             .leading(ui::radio(selected))
             .title(label)
             .detail(detail)
@@ -152,132 +143,80 @@ impl RoomSettingsDialog {
             })
     }
 
-    /// A section's title, apart from the options above it.
-    fn section(title: String) -> impl IntoElement {
-        ui::section_title(title).pt_2()
-    }
-
     fn body(&self, settings: &RoomSettings, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let space_ids: Vec<OwnedRoomId> = settings.spaces.iter().map(|(id, _)| id.clone()).collect();
         let space_names = settings.spaces.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>().join(", ");
-        let access_ok = settings.can_change_access;
-        let history_ok = settings.can_change_history;
+        let space_detail = if space_names.is_empty() {
+            t!("room-access-space-detail")
+        } else {
+            t!("room-access-space-detail-named", spaces = space_names.as_str())
+        };
         let in_space = matches!(&settings.access, Access::SpaceMembers(_));
+        let mut access = vec![
+            ("access-invite", t!("room-access-invite"), t!("room-access-invite-detail"), Access::Invite),
+            ("access-knock", t!("room-access-knock"), t!("room-access-knock-detail"), Access::Knock),
+            ("access-space", t!("room-access-space"), space_detail, Access::SpaceMembers(space_ids.clone())),
+            ("access-public", t!("room-access-public"), t!("room-access-public-detail"), Access::Public),
+        ];
+        // Its spaces' members, offered when it is in a space, or is so.
+        if space_ids.is_empty() && !in_space {
+            access.remove(2);
+        }
+        let access: Vec<_> = access
+            .into_iter()
+            .map(|(id, label, detail, access)| {
+                // Space members, whichever spaces they are now.
+                let selected = settings.access == access || (in_space && matches!(access, Access::SpaceMembers(_)));
+                // Without a space, there are no members to let in.
+                let enabled = settings.can_change_access && access != Access::SpaceMembers(Vec::new());
+                self.option(id, label, detail, selected, enabled, Change::Access(access), cx)
+            })
+            .collect();
+        let history = [
+            ("history-invited", t!("room-history-invited"), t!("room-history-invited-detail"), History::SinceInvited),
+            ("history-joined", t!("room-history-joined"), t!("room-history-joined-detail"), History::SinceJoined),
+            ("history-shared", t!("room-history-shared"), t!("room-history-shared-detail"), History::AllForMembers),
+            ("history-anyone", t!("room-history-anyone"), t!("room-history-anyone-detail"), History::Anyone),
+        ];
+        let history: Vec<_> = history
+            .into_iter()
+            .map(|(id, label, detail, history)| {
+                let (selected, enabled) = (settings.history == history, settings.can_change_history);
+                self.option(id, label, detail, selected, enabled, Change::History(history), cx)
+            })
+            .collect();
+        let (icon, color, state) = match settings.encrypted {
+            true => (Lucide::Lock, theme::link(), t!("room-encryption-on")),
+            false => (Lucide::ShieldAlert, theme::danger(), t!("room-encryption-off")),
+        };
+        let encrypt = Button::new("encrypt").outline().label(t!("room-encryption-turn-on")).disabled(self.busy);
+        let encrypt = encrypt.on_click(cx.listener(|this, _, window, cx| this.request(Change::Encrypt, window, cx)));
+        let save_alias = Button::new("save-alias").outline().label(t!("common-save")).disabled(self.busy);
+        let save_alias = save_alias.on_click(cx.listener(|this, _, window, cx| {
+            let localpart = this.alias.read(cx).value().to_string();
+            this.request(Change::Alias(localpart), window, cx)
+        }));
+        let other = match &settings.access {
+            Access::Other(rule) => Some(ui::caption(t!("room-access-other", rule = rule.clone()))),
+            _ => None,
+        };
         v_flex()
             .gap_1()
-            .child(Self::section(t!("room-who-can-join")))
-            .child(self.option(
-                "access-invite",
-                t!("room-access-invite"),
-                t!("room-access-invite-detail"),
-                settings.access == Access::Invite,
-                access_ok,
-                Change::Access(Access::Invite),
-                cx,
-            ))
-            .child(self.option(
-                "access-knock",
-                t!("room-access-knock"),
-                t!("room-access-knock-detail"),
-                settings.access == Access::Knock,
-                access_ok,
-                Change::Access(Access::Knock),
-                cx,
-            ))
-            .when(!space_ids.is_empty() || in_space, |this| {
-                this.child(self.option(
-                    "access-space",
-                    t!("room-access-space"),
-                    if space_names.is_empty() {
-                        t!("room-access-space-detail")
-                    } else {
-                        t!("room-access-space-detail-named", spaces = space_names.as_str())
-                    },
-                    in_space,
-                    access_ok && !space_ids.is_empty(),
-                    Change::Access(Access::SpaceMembers(space_ids.clone())),
-                    cx,
-                ))
-            })
-            .child(self.option(
-                "access-public",
-                t!("room-access-public"),
-                t!("room-access-public-detail"),
-                settings.access == Access::Public,
-                access_ok,
-                Change::Access(Access::Public),
-                cx,
-            ))
-            .when_some(
-                match &settings.access {
-                    Access::Other(rule) => Some(rule.clone()),
-                    _ => None,
-                },
-                |this, rule| this.child(ui::caption(t!("room-access-other", rule = rule))),
-            )
-            .child(Self::section(t!("room-who-can-read")))
-            .child(self.option(
-                "history-invited",
-                t!("room-history-invited"),
-                t!("room-history-invited-detail"),
-                settings.history == History::SinceInvited,
-                history_ok,
-                Change::History(History::SinceInvited),
-                cx,
-            ))
-            .child(self.option(
-                "history-joined",
-                t!("room-history-joined"),
-                t!("room-history-joined-detail"),
-                settings.history == History::SinceJoined,
-                history_ok,
-                Change::History(History::SinceJoined),
-                cx,
-            ))
-            .child(self.option(
-                "history-shared",
-                t!("room-history-shared"),
-                t!("room-history-shared-detail"),
-                settings.history == History::AllForMembers,
-                history_ok,
-                Change::History(History::AllForMembers),
-                cx,
-            ))
-            .child(self.option(
-                "history-anyone",
-                t!("room-history-anyone"),
-                t!("room-history-anyone-detail"),
-                settings.history == History::Anyone,
-                history_ok,
-                Change::History(History::Anyone),
-                cx,
-            ))
-            .child(Self::section(t!("common-encryption")))
+            .child(ui::section_title(t!("room-who-can-join")).pt_2())
+            .children(access)
+            .children(other)
+            .child(ui::section_title(t!("room-who-can-read")).pt_2())
+            .children(history)
+            .child(ui::section_title(t!("common-encryption")).pt_2())
             .child(
                 ListItem::new("encryption")
                     .px_2()
                     .wrap()
-                    .leading(
-                        Icon::new(if settings.encrypted { Lucide::Lock } else { Lucide::ShieldAlert })
-                            .size(px(18.))
-                            .text_color(if settings.encrypted { theme::link() } else { theme::danger() }),
-                    )
-                    .title(div().text_small().child(if settings.encrypted {
-                        t!("room-encryption-on")
-                    } else {
-                        t!("room-encryption-off")
-                    }))
-                    .when(settings.can_encrypt, |this| {
-                        this.child(
-                            Button::new("encrypt")
-                                .outline()
-                                .label(t!("room-encryption-turn-on"))
-                                .disabled(self.busy)
-                                .on_click(cx.listener(|this, _, window, cx| this.request(Change::Encrypt, window, cx))),
-                        )
-                    }),
+                    .leading(Icon::new(icon).size(px(18.)).text_color(color))
+                    .title(div().text_small().child(state))
+                    .when(settings.can_encrypt, |this| this.child(encrypt)),
             )
-            .child(Self::section(t!("common-address")))
+            .child(ui::section_title(t!("common-address")).pt_2())
             .child(
                 h_flex()
                     .gap_2()
@@ -287,16 +226,7 @@ impl RoomSettingsDialog {
                         div().flex_1().child(Input::new(&self.alias).disabled(!settings.can_change_alias || self.busy)),
                     )
                     .child(div().text_color(theme::text_muted()).child(format!(":{}", settings.server_name)))
-                    .when(settings.can_change_alias, |this| {
-                        this.child(
-                            Button::new("save-alias").outline().label(t!("common-save")).disabled(self.busy).on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    let localpart = this.alias.read(cx).value().to_string();
-                                    this.request(Change::Alias(localpart), window, cx)
-                                }),
-                            ),
-                        )
-                    }),
+                    .when(settings.can_change_alias, |this| this.child(save_alias)),
             )
             .child(ui::caption(t!("room-address-hint")).px_2())
     }
@@ -309,6 +239,7 @@ impl Render for RoomSettingsDialog {
             None if self.error.is_none() => ui::spinner_row().into_any_element(),
             None => div().into_any_element(),
         };
+        let done = Button::new("close-room-settings").primary().label(t!("room-settings-done"));
         Modal::new("room-settings", modal::emit(cx, || RoomSettingsClosed))
             .title(t!("common-room-settings"))
             .when(self.busy, |this| this.header_child(Spinner::new()))
@@ -318,13 +249,6 @@ impl Render for RoomSettingsDialog {
             .child(body)
             .error(self.error.clone())
             // Below the scrolling settings, always in reach.
-            .footer(
-                ui::buttons().child(
-                    Button::new("close-room-settings")
-                        .primary()
-                        .label(t!("room-settings-done"))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(RoomSettingsClosed))),
-                ),
-            )
+            .footer(ui::buttons().child(done.on_click(cx.listener(|_, _, _, cx| cx.emit(RoomSettingsClosed)))))
     }
 }

@@ -142,23 +142,18 @@ impl DevicesList {
             Some(false) => (Lucide::ShieldAlert, theme::danger(), t!("common-not-verified")),
             None => (Lucide::ShieldAlert, theme::text_muted(), t!("devices-unknown")),
         };
-        let mut details = vec![device.id.to_string()];
-        if let Some(seen) = device.last_seen {
-            details.push(t!("devices-last-active", time = format::list_time(seen)));
-        }
-        if let Some(ip) = &device.last_seen_ip {
-            details.push(ip.clone());
-        }
+        let seen = device.last_seen.map(|seen| t!("devices-last-active", time = format::list_time(seen)));
+        let details: Vec<_> =
+            [Some(device.id.to_string()), seen, device.last_seen_ip.clone()].into_iter().flatten().collect();
         let target = device.clone();
+        let this_device = div().text_caption().text_color(theme::link()).child(t!("devices-this-device"));
         ListItem::in_group(("device", ix))
             .leading(Icon::new(Lucide::Monitor).size(px(22.)).text_color(theme::text_muted()))
             .title(
                 h_flex()
                     .gap_2()
                     .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
-                    .when(device.is_current, |this| {
-                        this.child(div().text_caption().text_color(theme::link()).child(t!("devices-this-device")))
-                    }),
+                    .when(device.is_current, |this| this.child(this_device)),
             )
             .detail(
                 v_flex()
@@ -184,6 +179,15 @@ impl DevicesList {
             Pending::Browser { device, .. } => (t!("devices-sign-out-browser", name = device.label()), false),
             Pending::AccountPage => (t!("devices-sign-out-account-page"), false),
         };
+        let cancel = cx.listener(|this, _, _, cx| {
+            this.pending = None;
+            cx.notify();
+        });
+        let label = if with_password { t!("common-sign-out") } else { t!("common-continue") };
+        let go = Button::new("devices-step-continue").primary().small().label(label).loading(self.busy);
+        let buttons = ui::buttons()
+            .child(ui::cancel_button("devices-step-cancel").small().on_click(cancel))
+            .child(go.on_click(cx.listener(|this, _, _, cx| this.confirm(cx))));
         Some(
             v_flex()
                 .gap_2()
@@ -192,23 +196,7 @@ impl DevicesList {
                 .bg(theme::hover())
                 .child(div().text_body().child(text))
                 .when(with_password, |this| this.child(Input::new(&self.password)))
-                .child(
-                    ui::buttons()
-                        .child(ui::cancel_button("devices-step-cancel").small().on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.pending = None;
-                                cx.notify();
-                            },
-                        )))
-                        .child(
-                            Button::new("devices-step-continue")
-                                .primary()
-                                .small()
-                                .label(if with_password { t!("common-sign-out") } else { t!("common-continue") })
-                                .loading(self.busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
-                        ),
-                ),
+                .child(buttons),
         )
     }
 }

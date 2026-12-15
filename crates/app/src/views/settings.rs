@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, Window, WindowOptions, div, prelude::FluentBuilder as _, px,
     relative, size,
 };
@@ -87,51 +87,25 @@ impl Section {
     ];
 
     fn title(self) -> String {
-        match self {
-            Section::Account => t!("settings-account"),
-            Section::General => t!("settings-general"),
-            Section::Appearance => t!("settings-appearance"),
-            Section::Language => t!("settings-language"),
-            Section::Notifications => t!("settings-notifications"),
-            Section::Privacy => t!("settings-privacy"),
-            Section::Devices => t!("settings-devices"),
-            Section::Agents => t!("settings-agents"),
-            Section::Storage => t!("settings-storage"),
-            Section::Updates => t!("settings-updates"),
-            Section::Advanced => t!("settings-advanced"),
-        }
+        self.look().0
     }
 
-    fn icon(self) -> Lucide {
+    /// Its title, icon, and the colour of the icon's tile (as OKLCH, the
+    /// same in every theme).
+    fn look(self) -> (String, Lucide, (f32, f32, f32)) {
         match self {
-            Section::Account => Lucide::CircleUser,
-            Section::General => Lucide::Settings,
-            Section::Appearance => Lucide::Palette,
-            Section::Language => Lucide::Languages,
-            Section::Notifications => Lucide::Bell,
-            Section::Privacy => Lucide::Lock,
-            Section::Devices => Lucide::Monitor,
-            Section::Agents => Lucide::Bot,
-            Section::Storage => Lucide::HardDrive,
-            Section::Updates => Lucide::RefreshCw,
-            Section::Advanced => Lucide::Wrench,
+            Section::Account => (t!("settings-account"), Lucide::CircleUser, (0.60, 0.17, 255.)),
+            Section::General => (t!("settings-general"), Lucide::Settings, (0.58, 0.04, 250.)),
+            Section::Appearance => (t!("settings-appearance"), Lucide::Palette, (0.60, 0.20, 300.)),
+            Section::Language => (t!("settings-language"), Lucide::Languages, (0.62, 0.15, 200.)),
+            Section::Notifications => (t!("settings-notifications"), Lucide::Bell, (0.63, 0.21, 25.)),
+            Section::Privacy => (t!("settings-privacy"), Lucide::Lock, (0.60, 0.17, 255.)),
+            Section::Devices => (t!("settings-devices"), Lucide::Monitor, (0.58, 0.02, 260.)),
+            Section::Agents => (t!("settings-agents"), Lucide::Bot, (0.70, 0.16, 55.)),
+            Section::Storage => (t!("settings-storage"), Lucide::HardDrive, (0.58, 0.15, 275.)),
+            Section::Updates => (t!("settings-updates"), Lucide::RefreshCw, (0.64, 0.16, 150.)),
+            Section::Advanced => (t!("settings-advanced"), Lucide::Wrench, (0.55, 0.03, 280.)),
         }
-    }
-
-    /// The colour of the section's icon tile, the same in every theme.
-    fn tint(self) -> Hsla {
-        hsla(match self {
-            Section::Account | Section::Privacy => oklch(0.60, 0.17, 255.),
-            Section::General => oklch(0.58, 0.04, 250.),
-            Section::Appearance => oklch(0.60, 0.20, 300.),
-            Section::Language => oklch(0.62, 0.15, 200.),
-            Section::Notifications => oklch(0.63, 0.21, 25.),
-            Section::Devices => oklch(0.58, 0.02, 260.),
-            Section::Agents => oklch(0.70, 0.16, 55.),
-            Section::Storage => oklch(0.58, 0.15, 275.),
-            Section::Updates => oklch(0.64, 0.16, 150.),
-            Section::Advanced => oklch(0.55, 0.03, 280.),
-        })
     }
 }
 
@@ -158,6 +132,29 @@ enum Secret {
     Password,
     ExportKeys(PathBuf),
     ImportKeys(PathBuf),
+}
+
+impl Secret {
+    /// Use it with `values`, the dialog's fields; what was done, for a notice.
+    async fn apply(self, session: Session, values: Vec<String>) -> anyhow::Result<String> {
+        match self {
+            Secret::Password => {
+                anyhow::ensure!(values[1] == values[2], t!("settings-passwords-differ"));
+                session.change_password(&values[0], &values[1]).await?;
+                Ok(t!("settings-password-changed"))
+            }
+            Secret::ExportKeys(path) => {
+                anyhow::ensure!(values[0] == values[1], t!("settings-passphrases-differ"));
+                let name = path.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
+                session.export_room_keys(path, &values[0]).await?;
+                Ok(t!("settings-keys-exported", file = name))
+            }
+            Secret::ImportKeys(path) => {
+                let (new, total) = session.import_room_keys(path, &values[0]).await?;
+                Ok(t!("settings-keys-imported", new = new, total = total))
+            }
+        }
+    }
 }
 
 /// The notification choices, in the order they are offered.
@@ -262,20 +259,15 @@ impl SettingsView {
         let status = cx.new(|cx| InputState::new(window, cx).placeholder(t!("settings-status-placeholder")));
         let keywords = cx.new(|cx| InputState::new(window, cx).placeholder(t!("settings-keywords-placeholder")));
         // Each is saved on Enter, or on leaving the field.
-        for field in [&name, &status] {
-            cx.subscribe(field, |this, _, event: &InputEvent, cx| {
+        let save_profile: fn(&mut Self, &mut Context<Self>) = Self::save_profile;
+        for (field, save) in [(&name, save_profile), (&status, save_profile), (&keywords, Self::save_keywords)] {
+            cx.subscribe(field, move |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    this.save_profile(cx);
+                    save(this, cx);
                 }
             })
             .detach();
         }
-        cx.subscribe(&keywords, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                this.save_keywords(cx);
-            }
-        })
-        .detach();
         let loading = session.clone();
         runtime::run(cx, async move { anyhow::Ok(loading.alert_keywords().await) }, |this, result, cx| {
             let keywords = result.unwrap_or_default().join(", ");
@@ -350,20 +342,14 @@ impl SettingsView {
             return;
         }
         let session = self.session.clone();
-        self._save = Some(runtime::run(
-            cx,
-            async move { session.set_display_name(&name, &status).await },
-            |this, result, cx| {
-                match result {
-                    Ok(()) => {
-                        this.profile_error = None;
-                        cx.emit(SettingsEvent::ProfileChanged);
-                    }
-                    Err(error) => this.profile_error = Some(format!("{error:#}").into()),
-                }
-                cx.notify();
-            },
-        ));
+        let save = async move { session.set_display_name(&name, &status).await };
+        self._save = Some(runtime::run(cx, save, |this, result, cx| {
+            this.profile_error = result.as_ref().err().map(|error| format!("{error:#}").into());
+            if result.is_ok() {
+                cx.emit(SettingsEvent::ProfileChanged);
+            }
+            cx.notify();
+        }));
     }
 
     fn save_keywords(&mut self, cx: &mut Context<Self>) {
@@ -377,12 +363,9 @@ impl SettingsView {
         // enumeration commas, the Arabic comma.
         let keywords: Vec<String> = typed.split([',', '，', '、', '،']).map(str::to_owned).collect();
         runtime::run(cx, async move { session.set_alert_keywords(&keywords).await }, move |this, result, cx| {
-            match result {
-                Ok(()) => {
-                    this.saved_keywords = Some(typed);
-                    this.keywords_error = None;
-                }
-                Err(error) => this.keywords_error = Some(format!("{error:#}").into()),
+            this.keywords_error = result.as_ref().err().map(|error| format!("{error:#}").into());
+            if result.is_ok() {
+                this.saved_keywords = Some(typed);
             }
             cx.notify();
         })
@@ -394,8 +377,8 @@ impl SettingsView {
         &self,
         id: &'static str,
         label: impl Into<SharedString>,
-        open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
+        open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> ListItem {
         link_row(id, label, false).on_click(cx.listener(move |this, _, window, cx| open(this, window, cx)))
     }
@@ -462,25 +445,22 @@ impl SettingsView {
                 t!("settings-keys-export-title"),
                 t!("settings-keys-export-description"),
                 t!("settings-keys-export"),
-                vec![Field::secret(t!("settings-passphrase")), Field::secret(t!("settings-passphrase-again"))],
+                vec![t!("settings-passphrase"), t!("settings-passphrase-again")],
             ),
             Secret::ImportKeys(_) => (
                 t!("settings-keys-import-title"),
                 t!("settings-keys-import-description"),
                 t!("settings-keys-import"),
-                vec![Field::secret(t!("settings-passphrase"))],
+                vec![t!("settings-passphrase")],
             ),
             Secret::Password => (
                 t!("common-change-password"),
                 t!("settings-password-description"),
                 t!("common-change-password"),
-                vec![
-                    Field::secret(t!("settings-password-current")),
-                    Field::secret(t!("settings-password-new")),
-                    Field::secret(t!("settings-password-new-again")),
-                ],
+                vec![t!("settings-password-current"), t!("settings-password-new"), t!("settings-password-new-again")],
             ),
         };
+        let fields = fields.into_iter().map(Field::secret).collect();
         let dialog =
             cx.new(|cx| EditDialog::with_fields(title, fields, window, cx).save_label(save).description(description));
         cx.subscribe(&dialog, move |this, dialog, event: &EditEvent, cx| match event {
@@ -489,36 +469,13 @@ impl SettingsView {
                 cx.notify();
             }
             EditEvent::Save(values) => {
-                let session = this.session.clone();
-                let values = values.clone();
-                let secret = secret.clone();
-                let work = async move {
-                    match secret {
-                        Secret::Password => {
-                            anyhow::ensure!(values[1] == values[2], t!("settings-passwords-differ"));
-                            session.change_password(&values[0], &values[1]).await?;
-                            Ok(t!("settings-password-changed"))
-                        }
-                        Secret::ExportKeys(path) => {
-                            anyhow::ensure!(values[0] == values[1], t!("settings-passphrases-differ"));
-                            let name = path.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
-                            session.export_room_keys(path, &values[0]).await?;
-                            Ok(t!("settings-keys-exported", file = name))
-                        }
-                        Secret::ImportKeys(path) => {
-                            let (new, total) = session.import_room_keys(path, &values[0]).await?;
-                            Ok(t!("settings-keys-imported", new = new, total = total))
-                        }
-                    }
-                };
+                let work = secret.clone().apply(this.session.clone(), values.clone());
                 runtime::run(cx, work, move |this, result, cx| {
                     match result {
                         Ok(done) => {
                             // Only this dialog: the user may have closed it and
                             // opened another meanwhile.
-                            if this.secret.as_ref() == Some(&dialog) {
-                                this.secret = None;
-                            }
+                            this.secret.take_if(|open| *open == dialog);
                             this.show_notice(done, cx);
                         }
                         Err(error) => dialog.update(cx, |dialog, cx| dialog.fail(format!("{error:#}"), cx)),
@@ -561,11 +518,9 @@ impl SettingsView {
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut nav = v_flex().gap_0p5().child(self.account_item(cx));
         for group in Section::GROUPS {
-            nav = nav.child(div().h_3());
-            for &section in group {
-                nav = nav.child(self.nav_item(section, cx));
-            }
+            nav = nav.child(div().h_3()).children(group.iter().map(|&section| self.nav_item(section, cx)));
         }
+        let scroll = div().id("settings-nav").flex_1().overflow_y_scroll().px_2().pb_3();
         v_flex()
             .relative()
             .w(px(SIDEBAR_WIDTH))
@@ -579,49 +534,43 @@ impl SettingsView {
             .when(cfg!(target_os = "macos"), |this| {
                 this.child(div().relative().h(px(HEADER_HEIGHT)).flex_none().child(window::drag::area()))
             })
-            .child(
-                div()
-                    .id("settings-nav")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .px_2()
-                    .pb_3()
-                    .when(!cfg!(target_os = "macos"), |this| this.pt_2())
-                    .child(nav),
-            )
+            .child(scroll.when(!cfg!(target_os = "macos"), |this| this.pt_2()).child(nav))
     }
 
     fn nav_row(&self, section: Section, cx: &mut Context<Self>) -> ListItem {
-        ListItem::new(("settings-nav", section as usize))
-            .gap_2p5()
-            .px_2()
-            .py_1p5()
-            .rounded_lg()
-            .selected(self.section == section)
-            .on_click(cx.listener(move |this, _, _, cx| this.show(section, cx)))
+        let item = ListItem::new(("settings-nav", section as usize)).gap_2p5().px_2().py_1p5().rounded_lg();
+        item.selected(self.section == section).on_click(cx.listener(move |this, _, _, cx| this.show(section, cx)))
     }
 
-    fn nav_item(&self, section: Section, cx: &mut Context<Self>) -> impl IntoElement {
-        self.nav_row(section, cx).leading(tile(section)).title(section.title())
+    /// The section's icon on its coloured tile, then its title.
+    fn nav_item(&self, section: Section, cx: &mut Context<Self>) -> ListItem {
+        let (title, icon, (l, c, h)) = section.look();
+        let tile = div().size(px(24.)).flex_none().rounded_md().bg(hsla(oklch(l, c, h))).flex().items_center();
+        let icon = Icon::new(icon).size(px(15.)).text_color(theme::white());
+        self.nav_row(section, cx).leading(tile.justify_center().child(icon)).title(title)
+    }
+
+    /// The user's name, and their photo `size` across.
+    fn me(&self, size: f32, cx: &mut App) -> (String, AnyElement) {
+        let user_id = self.session.user_id();
+        let name = self.name_and_status().map_or_else(|| user_id.localpart().to_owned(), |(name, _)| name);
+        let photo = self.profile.as_ref().and_then(|p| p.avatar.as_ref());
+        let avatar = avatar(user_id.as_str(), &name, photo, px(size), cx).into_any_element();
+        (name, avatar)
     }
 
     /// The user, standing for the Account section.
     fn account_item(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let user_id = self.session.user_id();
-        let name = self.name_and_status().map_or_else(|| user_id.localpart().to_owned(), |(name, _)| name);
-        let photo = self.profile.as_ref().and_then(|p| p.avatar.clone());
-        self.nav_row(Section::Account, cx)
-            .py_2()
-            .leading(avatar(user_id.as_str(), &name, photo.as_ref(), px(36.), cx))
-            .title(div().font_weight(FontWeight::SEMIBOLD).child(name))
-            .detail(user_id.to_string())
+        let (name, photo) = self.me(36., cx);
+        let title = div().font_weight(FontWeight::SEMIBOLD).child(name);
+        self.nav_row(Section::Account, cx).py_2().leading(photo).title(title).detail(self.session.user_id().to_string())
     }
 
-    fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
         match self.section {
             Section::Account => self.account(cx),
             Section::General => self.general(cx),
-            Section::Appearance => self.appearance(cx),
+            Section::Appearance => vec![titled(t!("settings-theme"), group([self.themes(cx)]))],
             Section::Language => self.language(cx),
             Section::Notifications => self.notifications(cx),
             Section::Privacy => self.privacy(cx),
@@ -633,45 +582,31 @@ impl SettingsView {
         }
     }
 
-    fn account(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let user_id = self.session.user_id();
-        let name = self.name_and_status().map_or_else(|| user_id.localpart().to_owned(), |(name, _)| name);
-        let photo = self.profile.as_ref().and_then(|p| p.avatar.clone());
+    fn account(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let (name, photo) = self.me(72., cx);
         let field = |label: String, input: &Entity<InputState>| {
-            h_flex()
-                .gap_4()
-                .px_4()
-                .py_2()
-                .child(div().w(px(64.)).flex_none().child(label))
-                .child(div().flex_1().child(Input::new(input)))
+            let input = div().flex_1().child(Input::new(input));
+            h_flex().gap_4().px_4().py_2().child(div().w(px(64.)).flex_none().child(label)).child(input)
         };
+        let change_photo = Button::new("settings-photo").small().label(t!("settings-change-photo"));
+        let fields = group([field(t!("common-name"), &self.name), field(t!("settings-status"), &self.status)]);
         vec![
-            ListItem::new("settings-me")
-                .gap_4()
-                .leading(avatar(user_id.as_str(), &name, photo.as_ref(), px(72.), cx))
-                .title(div().text_heading().font_weight(FontWeight::SEMIBOLD).child(name))
-                .detail(user_id.to_string())
-                .child(
-                    Button::new("settings-photo")
-                        .small()
-                        .label(t!("settings-change-photo"))
-                        .on_click(cx.listener(|this, _, _, cx| this.change_photo(cx))),
-                )
-                .into_any_element(),
-            v_flex()
-                .gap_1p5()
-                .child(group([field(t!("common-name"), &self.name), field(t!("settings-status"), &self.status)]))
-                .children(self.profile_error.clone().map(|error| ui::error(error).px_1()))
-                .child(note(t!("settings-status-note")))
-                .into_any_element(),
+            div().child(
+                ListItem::new("settings-me")
+                    .gap_4()
+                    .leading(photo)
+                    .title(div().text_heading().font_weight(FontWeight::SEMIBOLD).child(name))
+                    .detail(self.session.user_id().to_string())
+                    .child(change_photo.on_click(cx.listener(|this, _, _, cx| this.change_photo(cx)))),
+            ),
+            noted(fields, self.profile_error.clone(), t!("settings-status-note")),
             group([link_row("settings-sign-out", t!("settings-sign-out"), true)
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::SignOut)))])
-            .into_any_element(),
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::SignOut)))]),
         ]
     }
 
     /// How writing and reading chats behaves.
-    fn general(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn general(&self, cx: &mut Context<Self>) -> Vec<Div> {
         vec![
             group([toggle(
                 "settings-mention-chips",
@@ -679,18 +614,13 @@ impl SettingsView {
                 t!("settings-mention-chips-description"),
                 crate::settings::get(cx).mention_chips,
                 |settings| settings.mention_chips = !settings.mention_chips,
-            )])
-            .into_any_element(),
-            self.chat_events(cx).into_any_element(),
+            )]),
+            self.chat_events(cx),
         ]
     }
 
-    fn appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        vec![titled(t!("settings-theme"), group([self.themes(cx)])).into_any_element()]
-    }
-
     /// Each kind of room change, checked while it shows in chats.
-    fn chat_events(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn chat_events(&self, cx: &mut Context<Self>) -> Div {
         let hidden = &crate::settings::get(cx).hidden_changes;
         let rows = ChangeKind::ALL.into_iter().map(|kind| {
             let flip = move |cx: &mut App| {
@@ -717,10 +647,7 @@ impl SettingsView {
                 .title(label)
                 .on_click(move |_, _, cx| flip(cx))
         });
-        v_flex()
-            .gap_1p5()
-            .child(titled(t!("settings-chat-events"), group(rows)))
-            .child(note(t!("settings-chat-events-note")))
+        noted(titled(t!("settings-chat-events"), group(rows)), None, t!("settings-chat-events-note"))
     }
 
     /// A preview of each theme, drawn in its own colours: the chat
@@ -730,43 +657,31 @@ impl SettingsView {
         let current = crate::settings::get(cx).theme;
         h_flex().gap_4().px_4().py_3().children(ThemeChoice::ALL.into_iter().enumerate().map(move |(ix, choice)| {
             let checked = current == choice;
-            let frame = div()
-                .relative()
-                .w(px(PREVIEW_WIDTH + 2. * PREVIEW_BORDER))
-                .h(px(PREVIEW_HEIGHT + 2. * PREVIEW_BORDER))
-                .rounded_lg()
-                .overflow_hidden()
-                .border(px(PREVIEW_BORDER))
-                .border_color(if checked { theme::accent() } else { theme::divider() });
-            let frame =
-                match choice {
-                    ThemeChoice::Day => frame.child(preview(Look::Day)),
-                    ThemeChoice::Night => frame.child(preview(Look::Night)),
-                    ThemeChoice::System => {
-                        frame.child(preview(Look::Day)).child(
-                            // The right half of the Night preview over the Day one.
-                            div().absolute().top_0().bottom_0().right_0().w(relative(0.5)).overflow_hidden().child(
-                                div().absolute().top_0().right_0().w(px(PREVIEW_WIDTH)).child(preview(Look::Night)),
-                            ),
-                        )
-                    }
-                };
+            let (width, height) = (px(PREVIEW_WIDTH + 2. * PREVIEW_BORDER), px(PREVIEW_HEIGHT + 2. * PREVIEW_BORDER));
+            let frame = div().relative().w(width).h(height).rounded_lg().overflow_hidden().border(px(PREVIEW_BORDER));
+            let frame = frame.border_color(if checked { theme::accent() } else { theme::divider() });
+            let frame = match choice {
+                ThemeChoice::Day => frame.child(preview(Look::Day)),
+                ThemeChoice::Night => frame.child(preview(Look::Night)),
+                // The right half of the Night preview over the Day one.
+                ThemeChoice::System => {
+                    let night = div().absolute().top_0().right_0().w(px(PREVIEW_WIDTH)).child(preview(Look::Night));
+                    let half = div().absolute().top_0().bottom_0().right_0().w(relative(0.5)).overflow_hidden();
+                    frame.child(preview(Look::Day)).child(half.child(night))
+                }
+            };
+            let check = Icon::new(Lucide::Check).size(px(14.)).text_color(theme::accent());
+            let name = h_flex().gap_1().map(|this| match checked {
+                true => this.font_weight(FontWeight::SEMIBOLD).child(check),
+                false => this.text_color(theme::text_muted()),
+            });
             v_flex()
                 .id(("theme", ix))
                 .items_center()
                 .gap_1p5()
                 .cursor_pointer()
                 .child(frame)
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .when(checked, |this| {
-                            this.font_weight(FontWeight::SEMIBOLD)
-                                .child(Icon::new(Lucide::Check).size(px(14.)).text_color(theme::accent()))
-                        })
-                        .when(!checked, |this| this.text_color(theme::text_muted()))
-                        .child(theme_name(choice)),
-                )
+                .child(name.child(theme_name(choice)))
                 .on_click(move |event: &ClickEvent, _, cx| {
                     if event.standard_click() {
                         crate::settings::update(cx, |s| s.theme = choice);
@@ -777,7 +692,7 @@ impl SettingsView {
 
     /// The system's language, then each the app has, by its own name and
     /// its name in the language shown. A change shows after a restart.
-    fn language(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn language(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let saved = crate::settings::get(cx).language.clone();
         let row = |ix: usize, choice: Option<&'static str>, name: SharedString, local: Option<String>| {
             ListItem::in_group(("language", ix))
@@ -792,20 +707,11 @@ impl SettingsView {
             let local = (local != language.name).then_some(local);
             row(ix + 1, Some(language.tag), language.name.into(), local)
         });
-        let mut page = vec![group([system]).into_any_element(), group(languages).into_any_element()];
+        let mut page = vec![group([system]), group(languages)];
         if !crate::i18n::shows(saved.as_deref()) {
-            page.push(
-                v_flex()
-                    .gap_1p5()
-                    .child(group([self.action_row(
-                        "settings-language-restart",
-                        t!("language-restart"),
-                        |this, _, cx| this.restart(cx),
-                        cx,
-                    )]))
-                    .child(note(t!("language-restart-pending")))
-                    .into_any_element(),
-            );
+            let restart = self
+                .action_row("settings-language-restart", t!("language-restart"), cx, |this, _, cx| this.restart(cx));
+            page.push(noted(group([restart]), None, t!("language-restart-pending")));
         }
         page
     }
@@ -849,7 +755,7 @@ impl SettingsView {
         }
     }
 
-    fn notifications(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn notifications(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let current = crate::settings::get(cx).notifications;
         let choices = notification_choices().into_iter().enumerate().map(|(ix, (label, value))| {
             ListItem::in_group(("notify", ix))
@@ -857,70 +763,49 @@ impl SettingsView {
                 .child(radio(current == value))
                 .on_click(move |_, _, cx| crate::settings::update(cx, |s| s.notifications = value))
         });
+        let keywords = group([div().px_4().py_2().child(Input::new(&self.keywords))]);
         vec![
-            titled(t!("settings-show-in-notifications"), group(choices)).into_any_element(),
-            titled(
-                t!("settings-keywords"),
-                v_flex()
-                    .gap_1p5()
-                    .child(group([div().px_4().py_2().child(Input::new(&self.keywords))]))
-                    .children(self.keywords_error.clone().map(|error| ui::error(error).px_1()))
-                    .child(note(t!("settings-keywords-note"))),
-            )
-            .into_any_element(),
+            titled(t!("settings-show-in-notifications"), group(choices)),
+            titled(t!("settings-keywords"), noted(keywords, self.keywords_error.clone(), t!("settings-keywords-note"))),
         ]
     }
 
-    fn privacy(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn privacy(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let settings = crate::settings::get(cx);
-        vec![
-            group([
-                toggle(
-                    "settings-previews",
-                    t!("settings-link-previews"),
-                    t!("settings-link-previews-description"),
-                    settings.link_previews,
-                    |s| s.link_previews = !s.link_previews,
-                ),
-                toggle(
-                    "settings-verified-only",
-                    t!("settings-verified-only"),
-                    t!("settings-verified-only-description"),
-                    settings.verified_sessions_only,
-                    |s| s.verified_sessions_only = !s.verified_sessions_only,
-                ),
-            ])
-            .into_any_element(),
-            titled(
-                t!("settings-message-keys"),
-                group([
-                    self.action_row(
-                        "settings-export",
-                        t!("settings-export-keys"),
-                        |this, window, cx| this.move_keys(true, window, cx),
-                        cx,
-                    ),
-                    self.action_row(
-                        "settings-import",
-                        t!("settings-import-keys"),
-                        |this, window, cx| this.move_keys(false, window, cx),
-                        cx,
-                    ),
-                ]),
-            )
-            .into_any_element(),
-            group([self.action_row("settings-password", t!("settings-change-password"), Self::change_password, cx)])
-                .into_any_element(),
-        ]
+        let toggles = group([
+            toggle(
+                "settings-previews",
+                t!("settings-link-previews"),
+                t!("settings-link-previews-description"),
+                settings.link_previews,
+                |s| s.link_previews = !s.link_previews,
+            ),
+            toggle(
+                "settings-verified-only",
+                t!("settings-verified-only"),
+                t!("settings-verified-only-description"),
+                settings.verified_sessions_only,
+                |s| s.verified_sessions_only = !s.verified_sessions_only,
+            ),
+        ]);
+        let keys = group([
+            self.action_row("settings-export", t!("settings-export-keys"), cx, |this, window, cx| {
+                this.move_keys(true, window, cx)
+            }),
+            self.action_row("settings-import", t!("settings-import-keys"), cx, |this, window, cx| {
+                this.move_keys(false, window, cx)
+            }),
+        ]);
+        let password = self.action_row("settings-password", t!("settings-change-password"), cx, Self::change_password);
+        vec![toggles, titled(t!("settings-message-keys"), keys), group([password])]
     }
 
-    fn devices(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn devices(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
         let session = self.session.clone();
         let list = self.devices.get_or_insert_with(|| cx.new(|cx| DevicesList::new(session, window, cx))).clone();
         vec![
-            list.into_any_element(),
-            group([self.action_row("settings-link", t!("settings-link-device"), Self::link_device, cx)])
-                .into_any_element(),
+            div().child(list),
+            group([self.action_row("settings-link", t!("settings-link-device"), cx, Self::link_device)]),
         ]
     }
 
@@ -950,35 +835,30 @@ impl SettingsView {
 
     /// The switch, then while it is on, what agents may do and who is
     /// connected.
-    fn agents(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut page = vec![
-            group([toggle(
-                "settings-ai-agents",
-                t!("settings-agents"),
-                t!("settings-agents-description"),
-                crate::settings::get(cx).ai_agents,
-                |s| s.ai_agents = !s.ai_agents,
-            )])
-            .into_any_element(),
-        ];
+    fn agents(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let mut page = vec![group([toggle(
+            "settings-ai-agents",
+            t!("settings-agents"),
+            t!("settings-agents-description"),
+            crate::settings::get(cx).ai_agents,
+            |s| s.ai_agents = !s.ai_agents,
+        )])];
         for (title, blocks) in [
             (t!("settings-agents-security"), crate::mcp::security(cx.entity().downgrade(), cx)),
             (t!("settings-agents-connections"), crate::mcp::connections(cx)),
         ] {
             if !blocks.is_empty() {
-                page.push(titled(title, v_flex().gap_3().children(blocks)).into_any_element());
+                page.push(titled(title, v_flex().gap_3().children(blocks)));
             }
         }
         page
     }
 
     /// The version, where updates stand, and what can be done next.
-    fn updates(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn updates(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let updater = crate::update::updater(cx);
-        let (status, phase, page) = {
-            let updater = updater.read(cx);
-            (updater.status(), updater.phase().clone(), updater.page())
-        };
+        let state = updater.read(cx);
+        let (status, phase, page) = (state.status(), state.phase().clone(), state.page());
         let button = match phase {
             Phase::Ready { .. } => {
                 Button::new("settings-update-restart").small().primary().label(t!("update-restart")).on_click({
@@ -1000,87 +880,70 @@ impl SettingsView {
                 .on_click(move |_, _, cx| updater.update(cx, |updater, cx| updater.check(cx))),
         };
         let why = match &phase {
-            Phase::Available { why, .. } => Some(why.clone()),
-            Phase::Failed(error) => Some(error.clone()),
+            Phase::Available { why, .. } | Phase::Failed(why) => Some(why.clone()),
             _ => None,
         };
+        let version = ListItem::in_group("settings-version").gap_4().wrap();
         vec![
             v_flex()
                 .gap_1p5()
-                .child(group([ListItem::in_group("settings-version")
-                    .gap_4()
-                    .wrap()
+                .child(group([version
                     .title(t!("update-version", version = crate::update::VERSION))
                     .detail(status)
                     .child(button)]))
-                .children(why.map(note))
-                .into_any_element(),
+                .children(why.map(note)),
             group([toggle(
                 "settings-auto-update",
                 t!("update-automatically"),
                 t!("update-automatically-description"),
                 crate::settings::get(cx).check_for_updates,
                 |s| s.check_for_updates = !s.check_for_updates,
-            )])
-            .into_any_element(),
+            )]),
         ]
     }
 
     /// Where downloaded files go, and the media cache.
-    fn storage(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn storage(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let settings = crate::settings::get(cx);
-        let folder = settings.downloads_folder();
-        let custom = settings.download_dir.is_some();
-        let limit = settings.media_cache_limit;
+        let (folder, custom, limit) =
+            (settings.downloads_folder(), settings.download_dir.is_some(), settings.media_cache_limit);
         let shown = match std::env::home_dir().and_then(|home| folder.strip_prefix(home).ok().map(ToOwned::to_owned)) {
             Some(inside) => format!("~{}{}", std::path::MAIN_SEPARATOR, inside.display()),
             None => folder.display().to_string(),
         };
+        let change = Button::new("settings-downloads-change").small().label(t!("settings-downloads-change"));
         let mut rows = vec![
             ListItem::in_group("settings-downloads-folder")
                 .gap_4()
                 .title(t!("settings-downloads-folder"))
                 .detail(shown)
-                .child(
-                    Button::new("settings-downloads-change")
-                        .small()
-                        .label(t!("settings-downloads-change"))
-                        .on_click(cx.listener(|this, _, _, cx| this.pick_downloads_folder(cx))),
-                ),
+                .child(change.on_click(cx.listener(|this, _, _, cx| this.pick_downloads_folder(cx)))),
         ];
         if custom {
             rows.push(self.action_row(
                 "settings-downloads-default",
                 t!("settings-downloads-default"),
-                |_, _, cx| crate::settings::update(cx, |settings| settings.download_dir = None),
                 cx,
+                |_, _, cx| crate::settings::update(cx, |settings| settings.download_dir = None),
             ));
         }
         let used = self.cache_size.map_or_else(|| t!("common-loading"), format::bytes);
+        let clear =
+            Button::new("settings-cache-clear").small().label(t!("settings-cache-clear")).loading(self.clearing_cache);
         let cache = [
-            ListItem::in_group("settings-cache-media").gap_4().title(t!("settings-cache-media")).detail(used).child(
-                Button::new("settings-cache-clear")
-                    .small()
-                    .label(t!("settings-cache-clear"))
-                    .loading(self.clearing_cache)
-                    .on_click(cx.listener(|this, _, _, cx| this.clear_cache(cx))),
-            ),
+            ListItem::in_group("settings-cache-media")
+                .gap_4()
+                .title(t!("settings-cache-media"))
+                .detail(used)
+                .child(clear.on_click(cx.listener(|this, _, _, cx| this.clear_cache(cx)))),
             ListItem::in_group("settings-cache-limit")
                 .gap_4()
                 .title(t!("settings-cache-limit"))
                 .child(self.cache_limit_menu(limit, cx)),
         ];
         vec![
-            v_flex()
-                .gap_1p5()
-                .child(titled(t!("settings-downloads"), group(rows)))
-                .child(note(t!("settings-downloads-note")))
-                .into_any_element(),
-            v_flex()
-                .gap_1p5()
-                .child(titled(t!("settings-cache"), group(cache)))
-                .child(note(t!("settings-cache-note")))
-                .into_any_element(),
+            noted(titled(t!("settings-downloads"), group(rows)), None, t!("settings-downloads-note")),
+            noted(titled(t!("settings-cache"), group(cache)), None, t!("settings-cache-note")),
         ]
     }
 
@@ -1157,47 +1020,24 @@ impl SettingsView {
             prompt: Some(t!("settings-downloads-pick").into()),
         });
         cx.spawn(async move |_, cx| {
-            let Some(folder) =
-                picked.await.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next())
-            else {
-                return;
-            };
-            cx.update(|cx| crate::settings::update(cx, |settings| settings.download_dir = Some(folder)));
+            let folder = picked.await.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next());
+            if let Some(folder) = folder {
+                cx.update(|cx| crate::settings::update(cx, |settings| settings.download_dir = Some(folder)));
+            }
         })
         .detach();
     }
 
     /// The log, to send with a bug report.
-    fn advanced(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        vec![
-            v_flex()
-                .gap_1p5()
-                .child(titled(
-                    t!("settings-log"),
-                    group([
-                        self.action_row(
-                            "settings-log-open",
-                            t!("settings-log-open"),
-                            |_, _, _| crate::logs::open(),
-                            cx,
-                        ),
-                        self.action_row(
-                            "settings-log-copy",
-                            t!("settings-log-copy"),
-                            |this, _, cx| {
-                                let notice = match crate::logs::copy(cx) {
-                                    true => t!("settings-log-copied"),
-                                    false => t!("settings-log-missing"),
-                                };
-                                this.show_notice(notice, cx);
-                            },
-                            cx,
-                        ),
-                    ]),
-                ))
-                .child(note(t!("settings-log-note")))
-                .into_any_element(),
-        ]
+    fn advanced(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let log = group([
+            self.action_row("settings-log-open", t!("settings-log-open"), cx, |_, _, _| crate::logs::open()),
+            self.action_row("settings-log-copy", t!("settings-log-copy"), cx, |this, _, cx| {
+                let notice = if crate::logs::copy(cx) { t!("settings-log-copied") } else { t!("settings-log-missing") };
+                this.show_notice(notice, cx);
+            }),
+        ]);
+        vec![noted(titled(t!("settings-log"), log), None, t!("settings-log-note"))]
     }
 
     /// Fill the name, status and keyword fields with what the server has,
@@ -1223,30 +1063,19 @@ impl Render for SettingsView {
         self.fill_fields(window, cx);
         let section = self.section;
         let page = self.page(window, cx);
+        let title = div().text_title().font_weight(FontWeight::SEMIBOLD).child(section.title());
+        // Its own scroll for each section, starting at the top.
+        let scroll =
+            v_flex().id(("settings-page", section as usize)).flex_1().overflow_y_scroll().px_6().py_5().gap_5();
         let content = v_flex()
             .relative()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(
-                ui::header_bar()
-                    .h(px(HEADER_HEIGHT))
-                    .px_6()
-                    .child(div().text_title().font_weight(FontWeight::SEMIBOLD).child(section.title())),
-            )
-            .child(
-                v_flex()
-                    // Its own scroll for each section, starting at the top.
-                    .id(("settings-page", section as usize))
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .px_6()
-                    .py_5()
-                    .gap_5()
-                    // At their own height: a page taller than the window scrolls
-                    // rather than squeezing them.
-                    .children(page.into_iter().map(|block| div().flex_none().child(block))),
-            );
+            .child(ui::header_bar().h(px(HEADER_HEIGHT)).px_6().child(title))
+            // At their own height: a page taller than the window scrolls
+            // rather than squeezing them.
+            .child(scroll.children(page.into_iter().map(|block| div().flex_none().child(block))));
         let body = h_flex()
             .size_full()
             .key_context(KEY_CONTEXT)
@@ -1256,19 +1085,14 @@ impl Render for SettingsView {
             .child(content);
         // Dialogs, each over the whole window, the newest on top; then the
         // notice.
-        let link_device = self.link_device.clone().map(|panel| {
-            Modal::new(
-                "settings-link-device",
-                modal::call(cx, |this: &mut Self, _, cx| {
-                    this.link_device = None;
-                    cx.notify();
-                }),
-            )
-            .width(px(400.))
-            .px_6()
-            .pb_6()
-            .child(panel)
+        let close_link = modal::call(cx, |this: &mut Self, _, cx| {
+            this.link_device = None;
+            cx.notify();
         });
+        let link_device = self
+            .link_device
+            .clone()
+            .map(|panel| Modal::new("settings-link-device", close_link).width(px(400.)).px_6().pb_6().child(panel));
         self.frame
             .render(t!("common-settings"), body, window, cx)
             .children(self.chat_picker.clone())
@@ -1278,17 +1102,9 @@ impl Render for SettingsView {
     }
 }
 
-/// The section's icon on its coloured tile.
-fn tile(section: Section) -> impl IntoElement {
-    div()
-        .size(px(24.))
-        .flex_none()
-        .rounded_md()
-        .bg(section.tint())
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(Icon::new(section.icon()).size(px(15.)).text_color(theme::white()))
+/// A block, what went wrong with it if anything, and a note about it.
+fn noted(block: impl IntoElement, error: Option<SharedString>, about: String) -> Div {
+    v_flex().gap_1p5().child(block).children(error.map(|error| ui::error(error).px_1())).child(note(about))
 }
 
 /// A row that does something: its label, then a chevron (none on a
@@ -1363,16 +1179,11 @@ fn preview(look: Look) -> gpui::Div {
     let p = theme::palette_of(look);
     let line = |width: f32, color| div().w(px(width)).h(px(4.)).rounded_full().bg(color);
     let bubble = |bg, own: bool| {
-        v_flex()
-            .gap_1()
-            .px_2()
-            .py_1p5()
-            .rounded_lg()
-            .bg(bg)
-            .when(own, |this| this.self_end())
-            .child(line(if own { 44. } else { 56. }, if own { p.text } else { p.peers[2] }))
-            .child(line(if own { 30. } else { 38. }, p.text_muted))
+        let (top, bottom, color) = if own { (44., 30., p.text) } else { (56., 38., p.peers[2]) };
+        let bubble = v_flex().gap_1().px_2().py_1p5().rounded_lg().bg(bg).when(own, |this| this.self_end());
+        bubble.child(line(top, color)).child(line(bottom, p.text_muted))
     };
+    let dot = |color| div().size(px(10.)).rounded_full().bg(color);
     v_flex()
         .w(px(PREVIEW_WIDTH))
         .h(px(PREVIEW_HEIGHT))
@@ -1381,13 +1192,7 @@ fn preview(look: Look) -> gpui::Div {
         .bg(p.chat_bg)
         .child(bubble(p.bubble_in, false))
         .child(bubble(p.bubble_out, true))
-        .child(
-            h_flex()
-                .mt_auto()
-                .gap_1()
-                .child(div().size(px(10.)).rounded_full().bg(theme::accent()))
-                .child(div().size(px(10.)).rounded_full().bg(p.link)),
-        )
+        .child(h_flex().mt_auto().gap_1().child(dot(theme::accent())).child(dot(p.link)))
 }
 
 /// The few settings worth one click from the rail, then the full window.

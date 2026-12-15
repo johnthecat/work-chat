@@ -231,6 +231,8 @@ impl PeoplePicker {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let toggle = person.clone();
+        let text = ListItem::new("person-text").flex_1().min_w_0().h_full().gap_2().pr_4().border_b_1();
+        let text = text.border_color(theme::divider());
         // The divider starts after the avatar, under the text only: the
         // text and its trailing X are a row of their own, which carries it.
         ListItem::new(id)
@@ -239,15 +241,7 @@ impl PeoplePicker {
             .pl_4()
             .leading(avatar(person.user_id.as_str(), person.display_name(), person.avatar.as_ref(), px(40.), cx))
             .child(
-                ListItem::new("person-text")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .gap_2()
-                    .pr_4()
-                    .border_b_1()
-                    .border_color(theme::divider())
-                    .title(super::name::label(person.display_name(), theme::text_muted()))
+                text.title(super::name::label(person.display_name(), theme::text_muted()))
                     .detail(person.user_id.to_string())
                     .when(picked, |this| {
                         this.child(Icon::new(Lucide::X).size(px(16.)).text_color(theme::text_muted()))
@@ -264,17 +258,9 @@ impl Render for PeoplePicker {
             let first = self.name.clone().unwrap_or_else(|| self.query.clone());
             first.update(cx, |input, cx| input.focus(window, cx));
         }
-        let picked: Vec<_> = self
-            .selected
-            .iter()
-            .enumerate()
-            .map(|(ix, person)| self.person_row(("picked", ix), person, true, cx).into_any_element())
-            .collect();
-        let offered: Vec<_> = self
-            .candidates()
-            .enumerate()
-            .map(|(ix, person)| self.person_row(("person", ix), person, false, cx).into_any_element())
-            .collect();
+        let mut row = |id, ix, person, picked| self.person_row((id, ix), person, picked, cx).into_any_element();
+        let picked: Vec<_> = self.selected.iter().enumerate().map(|(ix, p)| row("picked", ix, p, true)).collect();
+        let offered: Vec<_> = self.candidates().enumerate().map(|(ix, p)| row("person", ix, p, false)).collect();
         let recent = self.searched.is_empty() && !offered.is_empty();
         let nothing = offered.is_empty() && !self.loading && !self.searched.is_empty();
         let confirm_label = match self.mode {
@@ -314,13 +300,6 @@ impl Render for PeoplePicker {
 
 /// A heading across the list, e.g. "Recent".
 fn section(label: impl Into<SharedString>) -> impl IntoElement {
-    div()
-        .flex_none()
-        .px_4()
-        .py_1()
-        .bg(theme::hover())
-        .text_caption()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme::text_muted())
-        .child(label.into())
+    let heading = div().flex_none().px_4().py_1().bg(theme::hover()).text_caption().font_weight(FontWeight::MEDIUM);
+    heading.text_color(theme::text_muted()).child(label.into())
 }

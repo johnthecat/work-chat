@@ -113,9 +113,8 @@ impl LiveShares {
     }
 
     fn stop_all(&mut self, cx: &mut Context<Self>) {
-        let rooms: Vec<OwnedRoomId> = self.shares.keys().cloned().collect();
-        for room_id in &rooms {
-            self.stop(room_id, cx);
+        for room_id in self.shares.keys().cloned().collect::<Vec<_>>() {
+            self.stop(&room_id, cx);
         }
     }
 
@@ -186,17 +185,11 @@ impl LiveShares {
         }
         let Some(fix) = locator.latest() else { return };
         for (room_id, share) in &mut self.shares {
-            let due = match share.sent {
-                None => true,
-                Some((last, at)) => last != fix || at.elapsed() >= RESEND,
-            };
-            if !due {
+            if share.sent.is_some_and(|(last, at)| last == fix && at.elapsed() < RESEND) {
                 continue;
             }
             share.sent = Some((fix, std::time::Instant::now()));
-            let session = self.session.clone();
-            let id = room_id.clone();
-            let geo_uri = fix.geo_uri();
+            let (session, id, geo_uri) = (self.session.clone(), room_id.clone(), fix.geo_uri());
             runtime::spawn(cx, async move {
                 if let Err(error) = session.send_live_location(&id, geo_uri).await {
                     tracing::warn!("could not send the live location: {error:#}");

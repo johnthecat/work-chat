@@ -96,24 +96,16 @@ impl<T: Send + 'static> QrPanel<T> {
         match event {
             QrEvent::Step(step) => {
                 match &step {
-                    QrStep::ShowCode(svg) => {
-                        self.code_image = Some(code_image(svg));
-                    }
-                    QrStep::EnterCheckCode(_) => {
-                        self.check.update(cx, |input, cx| input.focus(window, cx));
-                    }
-                    QrStep::ApproveInBrowser(url) => {
-                        crate::external::open_web(url.as_str());
-                    }
+                    QrStep::ShowCode(svg) => self.code_image = Some(code_image(svg)),
+                    QrStep::EnterCheckCode(_) => self.check.update(cx, |input, cx| input.focus(window, cx)),
+                    QrStep::ApproveInBrowser(url) => crate::external::open_web(url.as_str()),
                     _ => {}
                 }
                 self.checking = false;
                 self.step = step;
             }
             QrEvent::Done(Ok(value)) => cx.emit(QrOutcome::Done(value)),
-            QrEvent::Done(Err(error)) => {
-                cx.emit(QrOutcome::Failed(format!("{error:#}").into()));
-            }
+            QrEvent::Done(Err(error)) => cx.emit(QrOutcome::Failed(format!("{error:#}").into())),
         }
         cx.notify();
     }
@@ -168,6 +160,9 @@ impl<T: Send + 'static> Render for QrPanel<T> {
         let (title, scan_hint) = self.instructions();
         // Centred, with room above and below: the step's whole body.
         let waiting = |text: String| ui::waiting(text).py_6().justify_center().into_any_element();
+        let check = Button::new("qr-check").primary().label(t!("common-continue")).loading(self.checking);
+        let check = check.disabled(self.checking).on_click(cx.listener(|this, _, _, cx| this.send_check_code(cx)));
+        let field = div().w(px(96.)).child(Input::new(&self.check).disabled(self.checking));
         let body = match &self.step {
             QrStep::Preparing => waiting(t!("qr-preparing")),
             QrStep::ShowCode(_) => v_flex()
@@ -179,19 +174,7 @@ impl<T: Send + 'static> Render for QrPanel<T> {
             QrStep::EnterCheckCode(_) => v_flex()
                 .gap_3()
                 .child(ui::muted(t!("qr-check-code-prompt")))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().w(px(96.)).child(Input::new(&self.check).disabled(self.checking)))
-                        .child(
-                            Button::new("qr-check")
-                                .primary()
-                                .label(t!("common-continue"))
-                                .loading(self.checking)
-                                .disabled(self.checking)
-                                .on_click(cx.listener(|this, _, _, cx| this.send_check_code(cx))),
-                        ),
-                )
+                .child(h_flex().gap_2().child(field).child(check))
                 .into_any_element(),
             QrStep::ApproveOnOtherDevice => waiting(t!("qr-approve-on-other-device")),
             QrStep::ApproveInBrowser(_) => waiting(t!("qr-approve-in-browser")),

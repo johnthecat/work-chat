@@ -204,15 +204,9 @@ pub fn group<E: GroupRow>(rows: impl IntoIterator<Item = E>) -> Div {
 
 /// A radio button's circle.
 pub fn radio(checked: bool) -> Div {
-    div()
-        .size(px(18.))
-        .flex_none()
-        .rounded_full()
-        .border_2()
+    let circle = div().size(px(18.)).flex_none().rounded_full().border_2().flex().items_center().justify_center();
+    circle
         .border_color(if checked { theme::accent() } else { theme::text_muted() })
-        .flex()
-        .items_center()
-        .justify_center()
         .when(checked, |this| this.child(div().size(px(8.)).rounded_full().bg(theme::accent())))
 }
 

@@ -93,20 +93,15 @@ impl CallWindow {
                 _tasks: Vec::new(),
             };
         }
-        let task =
-            runtime::run_in(
-                window,
-                cx,
-                prepare(session, room_id, intent),
-                |this, prepared, window, cx| match prepared {
-                    Ok((bundle, widget)) => this.attach(bundle, widget, window, cx),
-                    Err(error) => {
-                        tracing::warn!("could not start the call: {error:#}");
-                        this.error = Some(format!("{error:#}"));
-                        cx.notify();
-                    }
-                },
-            );
+        let prepare = prepare(session, room_id, intent);
+        let task = runtime::run_in(window, cx, prepare, |this, prepared, window, cx| match prepared {
+            Ok((bundle, widget)) => this.attach(bundle, widget, window, cx),
+            Err(error) => {
+                tracing::warn!("could not start the call: {error:#}");
+                this.error = Some(format!("{error:#}"));
+                cx.notify();
+            }
+        });
         Self { webview: None, _widget: None, error: None, last_size: None, _tasks: vec![task] }
     }
 

@@ -146,10 +146,7 @@ impl Modal {
 
     /// What went wrong, if anything, in red under the content so far.
     pub fn error(self, error: Option<impl Into<SharedString>>) -> Self {
-        match error {
-            Some(error) => self.child(super::ui::error(error.into())),
-            None => self,
-        }
+        self.children(error.map(|error| super::ui::error(error.into())))
     }
 
     /// What closes the dialog's content, such as its buttons: last, below
@@ -244,24 +241,11 @@ impl Modal {
         let backdrop_close = self.backdrop_closes.then(|| self.on_close.clone());
         let close_button =
             super::ui::close_button(part(&self.id, "close")).on_click(move |_, window, cx| close(window, cx));
-        let header = h_flex()
-            .flex_none()
-            .gap_2()
-            .pl_4()
-            .pr_2()
-            .pt_2()
-            .pb_1()
-            .min_h(px(48.))
+        let title = div().flex_1().min_w_0().truncate().text_title().font_weight(FontWeight::SEMIBOLD);
+        let header = h_flex().flex_none().gap_2().pl_4().pr_2().pt_2().pb_1().min_h(px(48.));
+        let header = header
             .children(self.icon.map(|icon| Icon::new(icon).size(px(20.)).text_color(theme::link())))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_title()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .children(self.title.clone()),
-            )
+            .child(title.children(self.title.clone()))
             .children(self.header)
             .child(close_button);
         // Each part is as tall as what it holds; when the card reaches its
@@ -303,13 +287,8 @@ impl Modal {
             .children(footer)
             // Rows that end the card stop short of its rounded corners.
             .when(list_ends, |card| card.pb_2());
-        div()
-            .id(part(&self.id, "backdrop"))
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(theme::scrim())
-            .flex()
+        let backdrop = div().id(part(&self.id, "backdrop")).absolute().inset_0().occlude().bg(theme::scrim()).flex();
+        backdrop
             .items_center()
             .justify_center()
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {

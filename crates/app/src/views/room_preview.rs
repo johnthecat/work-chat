@@ -132,40 +132,31 @@ impl RoomPreview {
     fn enter(&mut self, cx: &mut Context<Self>) {
         let Some(card) = self.card.clone() else { return };
         let standing = self.standing(cx);
-        let session = self.session.clone();
-        let (busy, task) = match (standing, card.access) {
-            (Standing::Invited, _) => {
-                let id = card.id.clone();
-                (t!("common-joining"), runtime::spawn(cx, async move { session.join_room(&id).await }))
-            }
-            (Standing::Outside, Access::Open) => {
-                let target = OwnedRoomOrAliasId::from(card.id.clone());
-                let via = card.via.clone();
-                (
-                    t!("common-joining"),
-                    runtime::spawn(cx, async move { session.join_by_link(&target, via).await.map(drop) }),
-                )
-            }
-            (Standing::Outside, Access::Knock) => {
-                let id = card.id.clone();
-                let via = card.via.clone();
-                (t!("preview-sending-request"), runtime::spawn(cx, async move { session.knock(&id, via).await }))
-            }
+        let (busy, knock) = match (standing, card.access) {
+            (Standing::Invited, _) | (Standing::Outside, Access::Open) => (t!("common-joining"), false),
+            (Standing::Outside, Access::Knock) => (t!("preview-sending-request"), true),
             _ => return,
+        };
+        let (session, id, via) = (self.session.clone(), card.id.clone(), card.via.clone());
+        let invited = standing == Standing::Invited;
+        let enter = async move {
+            if invited {
+                session.join_room(&id).await
+            } else if knock {
+                session.knock(&id, via).await
+            } else {
+                session.join_by_link(&OwnedRoomOrAliasId::from(id), via).await.map(drop)
+            }
         };
         self.busy = Some(busy);
         self.error = None;
-        cx.spawn(async move |this, cx| {
-            let result = task.await.flatten();
-            this.update(cx, |this, cx| {
-                this.busy = None;
-                if let Err(error) = result {
-                    tracing::warn!(room = %card.id, "could not get into the room: {error:#}");
-                    this.error = Some(format!("{error:#}").into());
-                }
-                cx.notify();
-            })
-            .ok();
+        runtime::run(cx, enter, move |this, result, cx| {
+            this.busy = None;
+            if let Err(error) = result {
+                tracing::warn!(room = %card.id, "could not get into the room: {error:#}");
+                this.error = Some(format!("{error:#}").into());
+            }
+            cx.notify();
         })
         .detach();
         cx.notify();
@@ -204,12 +195,10 @@ impl RoomPreview {
                 )
                 .into_any_element(),
             (Standing::Joined, _) => div().into_any_element(),
-            (Standing::Outside, Access::Open) => {
-                primary(t!("common-join")).on_click(cx.listener(|this, _, _, cx| this.enter(cx))).into_any_element()
+            (Standing::Outside, Access::Open | Access::Knock) => {
+                let label = if access == Access::Knock { t!("common-ask-to-join") } else { t!("common-join") };
+                primary(label).on_click(cx.listener(|this, _, _, cx| this.enter(cx))).into_any_element()
             }
-            (Standing::Outside, Access::Knock) => primary(t!("common-ask-to-join"))
-                .on_click(cx.listener(|this, _, _, cx| this.enter(cx)))
-                .into_any_element(),
             (Standing::Outside, Access::InviteOnly) => {
                 ui::icon_line(Lucide::Lock, t!("preview-invite-only")).into_any_element()
             }

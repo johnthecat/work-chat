@@ -175,6 +175,10 @@ impl Render for LoginView {
             Status::Busy(label) => Some((label.clone(), theme::text_muted())),
             Status::Failed(error) => Some((error.clone(), theme::danger())),
         };
+        let button = |id: &'static str, label: String| Button::new(id).label(label).disabled(busy);
+        let password = cx.listener(|this, _, _, cx| this.login_password(cx));
+        let browser = cx.listener(|this, _, _, cx| this.login_browser(cx));
+        let qr = cx.listener(|this, _, window, cx| this.login_qr(window, cx));
         card(
             v_flex()
                 .gap_3()
@@ -184,28 +188,9 @@ impl Render for LoginView {
                 .child(Input::new(&self.homeserver).disabled(busy))
                 .child(Input::new(&self.username).disabled(busy))
                 .child(Input::new(&self.password).disabled(busy))
-                .child(
-                    Button::new("login-password")
-                        .primary()
-                        .label(t!("login-sign-in"))
-                        .loading(busy)
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.login_password(cx))),
-                )
-                .child(
-                    Button::new("login-browser")
-                        .outline()
-                        .label(t!("login-browser"))
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.login_browser(cx))),
-                )
-                .child(
-                    Button::new("login-qr")
-                        .outline()
-                        .label(t!("login-qr"))
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, window, cx| this.login_qr(window, cx))),
-                )
+                .child(button("login-password", t!("login-sign-in")).primary().loading(busy).on_click(password))
+                .child(button("login-browser", t!("login-browser")).outline().on_click(browser))
+                .child(button("login-qr", t!("login-qr")).outline().on_click(qr))
                 .children(message.map(|(text, color)| div().text_body().text_color(color).child(text)))
                 .children(self.cancel_browser.is_some().then(|| {
                     ui::cancel_button("login-cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_browser(cx)))

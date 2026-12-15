@@ -86,65 +86,33 @@ impl Render for UpdateDialog {
             }
         };
 
-        let mut buttons: Vec<AnyElement> = Vec::new();
-        if has_page {
-            buttons.push(
-                Button::new("update-notes")
-                    .ghost()
-                    .label(t!("update-whats-new"))
-                    .on_click(open_page.clone())
-                    .into_any_element(),
-            );
-            buttons.push(div().flex_1().into_any_element());
-        }
-        match &phase {
+        let ghost = |id: &'static str, label: String| Button::new(id).ghost().label(label);
+        let primary = |id: &'static str, label: String| Button::new(id).primary().label(label);
+        let (restarter, checker) = (self.updater.clone(), self.updater.clone());
+        let main = match &phase {
             Phase::Available { .. } => {
-                buttons.push(
-                    Button::new("update-later").ghost().label(t!("update-later")).on_click(close).into_any_element(),
-                );
-                buttons.push(
-                    Button::new("update-download")
-                        .primary()
-                        .label(t!("update-download"))
-                        .on_click(open_page)
-                        .into_any_element(),
-                );
+                Some(primary("update-download", t!("update-download")).on_click(open_page.clone()))
             }
-            Phase::Ready { .. } => {
-                buttons.push(
-                    Button::new("update-later").ghost().label(t!("update-later")).on_click(close).into_any_element(),
-                );
-                let updater = self.updater.clone();
-                buttons.push(
-                    Button::new("update-restart")
-                        .primary()
-                        .label(t!("update-restart-now"))
-                        .on_click(move |_, _, cx| updater.update(cx, |updater, cx| updater.restart(cx)))
-                        .into_any_element(),
-                );
-            }
-            Phase::Failed(_) => {
-                buttons.push(
-                    Button::new("update-close").ghost().label(t!("common-close")).on_click(close).into_any_element(),
-                );
-                let updater = self.updater.clone();
-                buttons.push(
-                    Button::new("update-retry")
-                        .primary()
-                        .label(t!("update-try-again"))
-                        .on_click(move |_, _, cx| updater.update(cx, |updater, cx| updater.check(cx)))
-                        .into_any_element(),
-                );
-            }
-            Phase::Downloading { .. } => {
-                // It carries on in the background.
-                buttons.push(
-                    Button::new("update-hide").ghost().label(t!("common-hide")).on_click(close).into_any_element(),
-                );
-            }
-            _ => buttons
-                .push(Button::new("update-ok").primary().label(t!("common-ok")).on_click(close).into_any_element()),
-        }
+            Phase::Ready { .. } => Some(
+                primary("update-restart", t!("update-restart-now"))
+                    .on_click(move |_, _, cx| restarter.update(cx, |updater, cx| updater.restart(cx))),
+            ),
+            Phase::Failed(_) => Some(
+                primary("update-retry", t!("update-try-again"))
+                    .on_click(move |_, _, cx| checker.update(cx, |updater, cx| updater.check(cx))),
+            ),
+            _ => None,
+        };
+        let dismiss = match &phase {
+            Phase::Available { .. } | Phase::Ready { .. } => ghost("update-later", t!("update-later")),
+            Phase::Failed(_) => ghost("update-close", t!("common-close")),
+            // It carries on in the background.
+            Phase::Downloading { .. } => ghost("update-hide", t!("common-hide")),
+            _ => primary("update-ok", t!("common-ok")),
+        };
+        // The release's notes, apart at the start.
+        let notes = has_page.then(|| ghost("update-notes", t!("update-whats-new")).on_click(open_page));
+        let buttons = ui::buttons().children(notes).when(has_page, |this| this.child(div().flex_1()));
 
         Modal::new("software-update", modal::emit(cx, || UpdateClosed))
             .title(t!("update-title"))
@@ -180,7 +148,7 @@ impl Render for UpdateDialog {
                 },
                 |this, percent| this.child(Progress::new("update-progress").value(percent as f32)),
             )
-            .when(!buttons.is_empty(), |this| this.footer(ui::buttons().children(buttons)))
+            .footer(buttons.child(dismiss.on_click(close)).children(main))
     }
 }
 
@@ -193,16 +161,9 @@ pub fn banner(cx: &App) -> Option<AnyElement> {
         Phase::Available { release, .. } => (t!("update-available", version = release.version.to_string()), false),
         _ => return None,
     };
+    let banner = h_flex().id("update-banner").flex_none().m_2().px_3().py_2().gap_2().rounded_lg().cursor_pointer();
     Some(
-        h_flex()
-            .id("update-banner")
-            .flex_none()
-            .m_2()
-            .px_3()
-            .py_2()
-            .gap_2()
-            .rounded_lg()
-            .cursor_pointer()
+        banner
             .bg(theme::accent())
             .text_color(theme::on_accent())
             .text_body()
