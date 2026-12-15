@@ -415,7 +415,10 @@ pub struct ChatView {
     composer_empty: bool,
     compose: Compose,
     attachments: Vec<Attachment>,
-    paginating: bool,
+    /// A page of older messages on its way.
+    paging: Option<Paging>,
+    /// Waits for the rows of a page the server answered without them yet.
+    landing: Option<Task<()>>,
     at_start: bool,
     /// After a failed page of history, scrolling up retries from then on.
     paginate_retry_at: Option<std::time::Instant>,
@@ -451,7 +454,7 @@ const STICKY_DATE_HOLD: Duration = Duration::from_millis(1000);
 const STICKY_DATE_FADE: Duration = Duration::from_millis(300);
 
 /// Messages requested per back-pagination.
-const PAGE: u16 = 40;
+const PAGE: u16 = 100;
 /// Most matches listed when searching in a chat.
 const FIND_LIMIT: usize = 200;
 const FIND_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -466,10 +469,22 @@ struct FindBar {
     loading: bool,
     _task: Option<Task<()>>,
 }
+/// How long a page the server answered may take to bring its rows, before
+/// it is taken as one that added none (only reactions and edits).
+const PAGE_LANDING: Duration = Duration::from_millis(100);
+
+/// A page of older messages on its way: its rows are in once the oldest
+/// message then has rows over it.
+#[derive(Clone, Debug)]
+struct Paging {
+    oldest: Option<OwnedEventId>,
+    /// That message's row then, or the row count when there was none.
+    row: usize,
+    answered: bool,
+}
+
 /// How many pages back a jump to a date may load.
 const DATE_PAGES: usize = 50;
-/// Start loading older messages when the top row is within this many rows.
-const PAGINATE_THRESHOLD: usize = 8;
 /// At most this many pages of a thread are loaded when it is expanded.
 const THREAD_PAGES: usize = 10;
 
@@ -703,7 +718,8 @@ impl ChatView {
             composer_empty: true,
             attachments: Vec::new(),
             compose: Compose::Message,
-            paginating: false,
+            paging: None,
+            landing: None,
             paginate_retry_at: None,
             at_start: false,
             error: None,
@@ -752,6 +768,9 @@ impl ChatView {
             }
             if let Some(place) = place {
                 this.go_to(&place, cx);
+            }
+            if this.paging.as_ref().is_some_and(|paging| paging.answered && this.page_in(paging)) {
+                this.page_done(true, cx);
             }
             this.rows_moved(cx);
         }));
@@ -980,9 +999,11 @@ impl ChatView {
 
     fn maybe_paginate(&mut self, cx: &mut Context<Self>) {
         let waiting = self.paginate_retry_at.is_some_and(|at| Instant::now() < at);
-        let top = self.scroller.read(cx).logical_scroll_top().item_ix;
-        let near_top = top <= PAGINATE_THRESHOLD || self.items.len() <= PAGINATE_THRESHOLD;
-        if !self.paginating && !self.at_start && !waiting && near_top {
+        // Less than a screen above: by the heights the page just loaded
+        // took once laid out, so a page of short messages or hidden room
+        // changes is followed by another.
+        let near_top = self.scroller.read(cx).needs_more_above();
+        if self.paging.is_none() && !self.at_start && !waiting && near_top {
             self.paginate(cx);
         }
     }
@@ -991,31 +1012,65 @@ impl ChatView {
     /// then goes on, whoever asked for the page. A failure (often just the
     /// network) doesn't count as reaching the start: scrolling up tries
     /// again a little later.
+    ///
+    /// The page is done once the server answered and its rows are in, in
+    /// either order: the SDK hands them to the timeline on its own, so they
+    /// may come after the answer. Only then is the next page considered,
+    /// once they're laid out ([`ScrollerState::needs_more_above`]).
     fn paginate(&mut self, cx: &mut Context<Self>) {
         let Some(timeline) = self.timeline.clone() else { return };
-        self.paginating = true;
+        let oldest = self.items.iter().find_map(|item| item.as_event()?.event_id.clone());
+        let row = oldest.as_ref().and_then(|id| self.row_of(id)).unwrap_or(self.items.len());
+        self.paging = Some(Paging { oldest, row, answered: false });
         let task = runtime::spawn(cx, async move { timeline.paginate_backwards(PAGE).await });
         cx.spawn(async move |this, cx| {
             let result = task.await.flatten();
-            // Give the list a frame to lay out the new rows before checking again.
-            cx.background_executor().timer(Duration::from_millis(100)).await;
-            this.update(cx, |this, cx| {
-                this.paginating = false;
-                this.paginate_retry_at = result.as_ref().err().map(|error| {
-                    tracing::warn!("pagination failed: {error:#}");
-                    Instant::now() + Duration::from_secs(5)
-                });
-                if let Ok(reached_start) = result {
-                    this.at_start = reached_start;
-                }
-                if this.pending_reveal.is_some() || this.pending_date.is_some() || this.pending_restore.is_some() {
-                    this.continue_reveal(this.paginate_retry_at.is_none(), cx);
-                }
-                cx.notify();
-            })
-            .ok();
+            this.update(cx, |this, cx| this.page_answered(result, cx)).ok();
         })
         .detach();
+        cx.notify();
+    }
+
+    fn page_answered(&mut self, result: anyhow::Result<bool>, cx: &mut Context<Self>) {
+        let Some(paging) = self.paging.as_mut() else { return };
+        paging.answered = true;
+        match result {
+            Err(error) => {
+                tracing::warn!("pagination failed: {error:#}");
+                self.paginate_retry_at = Some(Instant::now() + Duration::from_secs(5));
+                self.page_done(false, cx);
+            }
+            Ok(reached_start) => {
+                self.paginate_retry_at = None;
+                self.at_start = reached_start;
+                let paging = self.paging.clone();
+                if paging.is_some_and(|paging| self.page_in(&paging)) {
+                    self.page_done(true, cx);
+                } else {
+                    // A page of reactions and edits adds no rows; wait a
+                    // little for rows, then take it as such.
+                    self.landing = Some(Self::after(cx, PAGE_LANDING, |this, cx| this.page_done(true, cx)));
+                }
+            }
+        }
+    }
+
+    /// Whether the rows of `paging` are in: the oldest message then has
+    /// rows over it now.
+    fn page_in(&self, paging: &Paging) -> bool {
+        match &paging.oldest {
+            Some(id) => self.row_of(id).is_some_and(|row| row > paging.row),
+            None => self.items.len() > paging.row,
+        }
+    }
+
+    fn page_done(&mut self, loaded: bool, cx: &mut Context<Self>) {
+        self.paging = None;
+        self.landing = None;
+        if self.pending_reveal.is_some() || self.pending_date.is_some() || self.pending_restore.is_some() {
+            self.continue_reveal(loaded, cx);
+        }
+        cx.notify();
     }
 
     /// After a page loaded for a jump (to a message, a date, or where the
@@ -1105,7 +1160,7 @@ impl ChatView {
             self.pending_restore = None;
             return;
         }
-        if self.paginating {
+        if self.paging.is_some() {
             return;
         }
         if self.at_start || pages >= REVEAL_PAGES {
@@ -1170,7 +1225,7 @@ impl ChatView {
             self.show_row(ix, shown, cx);
             return;
         }
-        if self.paginating {
+        if self.paging.is_some() {
             return;
         }
         self.pending_date = Some((timestamp, pages + 1));
@@ -1212,7 +1267,7 @@ impl ChatView {
             self.flash_error(t!("chat-message-too-far"), cx);
             return;
         }
-        if self.paginating {
+        if self.paging.is_some() {
             return;
         }
         self.pending_reveal = Some((event_id, thread_root, pages + 1));
@@ -3494,7 +3549,7 @@ impl Render for ChatView {
                     .children(self.sticky_date())
                     .children(self.jump_to_latest(cx))
                     // Below the date, when both show.
-                    .when(self.paginating, |this| {
+                    .when(self.paging.is_some(), |this| {
                         this.child(div().absolute().top(px(44.)).w_full().flex().justify_center().child(Spinner::new()))
                     }),
             )

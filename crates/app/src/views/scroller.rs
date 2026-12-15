@@ -17,14 +17,16 @@ use std::{
 use gpui::{
     AnyElement, App, Context, DispatchPhase, ElementId, Entity, FollowMode, HitboxBehavior, InteractiveElement as _,
     IntoElement, ListAlignment, ListOffset, ListState, ParentElement as _, RenderOnce, Role, ScrollEvent,
-    StatefulInteractiveElement as _, StyleRefinement, Styled, TouchPhase, Window, canvas, div, list,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, TouchPhase, WeakEntity, Window, canvas, div, list,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{StyledExt as _, scroll::ScrollableElement as _};
 
-/// How much of the list is drawn past the view, so short scrolls find their
-/// rows laid out.
-const OVERDRAW: gpui::Pixels = px(400.);
+/// How far past the view rows are measured: a row is laid out once, the
+/// first time it comes this close, and keeps its height after. As tall as a
+/// tall view, so the rows within a view's height above it are always
+/// measured ([`ScrollerState::needs_more_above`]).
+const OVERDRAW: gpui::Pixels = px(2000.);
 
 /// The height a row that hasn't been laid out yet counts as: about a short
 /// message's.
@@ -39,6 +41,9 @@ const STREAM_GAP: Duration = Duration::from_millis(250);
 pub struct ScrollerState {
     list: ListState,
     fling: Rc<Cell<Fling>>,
+    /// Rows came in: observers hear again once they're laid out, as what
+    /// depends on their heights ([`Self::needs_more_above`]) changes then.
+    unsettled: Rc<Cell<bool>>,
 }
 
 impl ScrollerState {
@@ -55,7 +60,7 @@ impl ScrollerState {
                 state.update(cx, |_, cx| cx.notify()).ok();
             });
         });
-        Self { list, fling: Rc::default() }
+        Self { list, fling: Rc::default(), unsettled: Rc::default() }
     }
 
     /// Whether the reader has scrolled away from the newest rows.
@@ -72,10 +77,19 @@ impl ScrollerState {
         self.list.logical_scroll_top()
     }
 
+    /// Whether less than the view's height of rows is above it, by the rows'
+    /// measured heights: time to load older ones. Not before the list has
+    /// been laid out, nor while rows that came in wait for their layout.
+    pub fn needs_more_above(&self) -> bool {
+        let view = self.list.viewport_bounds().size.height;
+        !self.unsettled.get() && view > px(0.) && -self.list.scroll_px_offset_for_scrollbar().y < view
+    }
+
     /// Start over with `item_count` rows, following the newest.
     pub fn reset(&mut self, item_count: usize, cx: &mut Context<Self>) {
         self.list.reset(item_count);
         self.list.set_follow_mode(FollowMode::Tail);
+        self.unsettled.set(true);
         cx.notify();
     }
 
@@ -87,15 +101,18 @@ impl ScrollerState {
         }
         let neighbor = old_range.start.checked_sub(1);
         let touches_start = old_range.start == 0;
-        let added = count > old_range.len() && !self.list.is_following_tail();
+        let added = count > old_range.len();
         self.list.splice(old_range, count);
+        if added {
+            self.unsettled.set(true);
+        }
         // New rows are laid out only in the next frame; until then they'd
         // count as nothing, and a scroll in between (or a jump back to
         // where the reader was, under rows that just came in) would cross
         // them all at once. They count at an estimate instead; rows laid
         // out before keep their height. At the followed end new rows show
         // at once, so there it needs none.
-        if added {
+        if added && !self.list.is_following_tail() {
             let _ = self.list.clone().with_uniform_item_height(ROW_ESTIMATE);
         }
         // The first and the last rows carry the list's padding, so a row
@@ -209,6 +226,23 @@ fn fling_stop(list: ListState, fling: Rc<Cell<Fling>>) -> impl IntoElement {
 /// Renders the row at an index.
 type RenderRow = Box<dyn FnMut(usize, &mut Window, &mut App) -> AnyElement>;
 
+/// Tells the state's observers once the rows that came in are laid out: it
+/// comes after the list, so the list has laid out by its turn.
+fn settled(state: WeakEntity<ScrollerState>, unsettled: Rc<Cell<bool>>) -> impl IntoElement {
+    canvas(
+        move |_, window, cx| {
+            if unsettled.replace(false) {
+                window.defer(cx, move |_, cx| {
+                    state.update(cx, |_, cx| cx.notify()).ok();
+                });
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_0()
+}
+
 /// The list, its scrollbar and its bounce; each row from `renderer`.
 #[derive(IntoElement)]
 pub struct Scroller {
@@ -241,9 +275,9 @@ impl Styled for Scroller {
 
 impl RenderOnce for Scroller {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (list_state, fling) = {
+        let (list_state, fling, unsettled) = {
             let state = self.state.read(cx);
-            (state.list.clone(), state.fling.clone())
+            (state.list.clone(), state.fling.clone(), state.unsettled.clone())
         };
         let mut renderer = self.renderer;
         // The padding at the ends goes on the first and the last rows: a
@@ -278,7 +312,8 @@ impl RenderOnce for Scroller {
                     }
                 }),
             )
-            .vertical_scrollbar(&list_state);
+            .vertical_scrollbar(&list_state)
+            .child(settled(self.state.downgrade(), unsettled));
 
         div().id(self.id).relative().size_full().min_h_0().overflow_hidden().child(viewport).refine_style(&self.style)
     }
