@@ -18,6 +18,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use futures_util::{StreamExt as _, future::OptionFuture, stream};
 use matrix_sdk::{
     RoomState,
     ruma::{EventId, OwnedEventId, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomId, UserId},
@@ -93,6 +94,12 @@ impl View {
         ensure!(self.shows(room_id), HIDDEN);
         Ok(())
     }
+
+    /// The rooms the user is in or invited to, but for those hidden.
+    fn rooms(&self) -> impl Iterator<Item = matrix_sdk::Room> + '_ {
+        let member = |room: &matrix_sdk::Room| matches!(room.state(), RoomState::Joined | RoomState::Invited);
+        self.client().rooms().into_iter().filter(move |room| member(room) && self.shows(room.room_id()))
+    }
 }
 
 impl SessionBackend {
@@ -126,7 +133,7 @@ impl SessionBackend {
 }
 
 impl Backend for SessionBackend {
-    async fn get_current_user(&self, _: NoInput) -> Result<CurrentUserResult> {
+    async fn get_current_user(&self, _: &Agent, _: NoInput) -> Result<CurrentUserResult> {
         let session = self.session()?;
         let user_id = session.user_id();
         let full_name = session.own_display_name().await?;
@@ -142,20 +149,14 @@ impl Backend for SessionBackend {
         Ok(CurrentUserResult { user })
     }
 
-    async fn list_rooms(&self, input: ListRoomsInput) -> Result<RoomList> {
+    async fn list_rooms(&self, _: &Agent, input: ListRoomsInput) -> Result<RoomList> {
         let session = self.session()?;
-        let in_space = match &input.space {
-            Some(space) => Some(space_rooms(&session, space).await?),
-            None => None,
-        };
+        let in_space = OptionFuture::from(input.space.as_ref().map(|space| space_rooms(&session, space))).await;
+        let in_space = in_space.transpose()?;
         let filter = input.filter.unwrap_or(RoomFilter::All);
         let mut found = Vec::new();
-        for room in session.client().rooms() {
-            if !matches!(room.state(), RoomState::Joined | RoomState::Invited) {
-                continue;
-            }
-            if !session.shows(room.room_id()) || in_space.as_ref().is_some_and(|rooms| !rooms.contains(room.room_id()))
-            {
+        for room in session.rooms() {
+            if in_space.as_ref().is_some_and(|rooms| !rooms.contains(room.room_id())) {
                 continue;
             }
             let direct = room.is_direct().await.unwrap_or(false);
@@ -177,23 +178,18 @@ impl Backend for SessionBackend {
         found.sort_by_key(|room| Reverse(room.recency_stamp().map(u64::from).unwrap_or(0)));
         let total = found.len() as u32;
         let offset = input.offset.unwrap_or(0) as usize;
-        let mut rooms = Vec::new();
-        for room in found.iter().skip(offset).take(limit(input.limit, 50)) {
-            rooms.push(summary(room).await);
-        }
+        let rooms: Vec<_> =
+            stream::iter(found.iter().skip(offset).take(limit(input.limit, 50))).then(summary).collect().await;
         let next = offset + rooms.len();
         Ok(RoomList { rooms, total, next_offset: (next < total as usize).then_some(next as u32) })
     }
 
-    async fn search_rooms(&self, input: SearchInput) -> Result<RoomsResult> {
+    async fn search_rooms(&self, _: &Agent, input: SearchInput) -> Result<RoomsResult> {
         let session = self.session()?;
         let needle = input.query.trim().to_lowercase();
         // Best match first, then the most recently active.
         let mut found = Vec::new();
-        for room in session.client().rooms() {
-            if !matches!(room.state(), RoomState::Joined | RoomState::Invited) || !session.shows(room.room_id()) {
-                continue;
-            }
+        for room in session.rooms() {
             let room_id = room.room_id().to_string();
             let name = room.cached_display_name().map(|name| name.to_string());
             let alias = room.canonical_alias().map(|alias| alias.to_string());
@@ -204,19 +200,22 @@ impl Backend for SessionBackend {
             found.push(((rank, Reverse(recency)), room));
         }
         found.sort_by_key(|(order, _)| *order);
-        let mut rooms = Vec::new();
-        for (_, room) in found.iter().take(limit(input.limit, 10)) {
-            rooms.push(summary(room).await);
-        }
-        Ok(RoomsResult { rooms })
+        let found = found.iter().take(limit(input.limit, 10)).map(|(_, room)| room);
+        Ok(RoomsResult { rooms: stream::iter(found).then(summary).collect().await })
     }
 
-    async fn get_room(&self, input: RoomInput) -> Result<RoomDetails> {
+    async fn get_room(&self, _: &Agent, input: RoomInput) -> Result<RoomDetails> {
         let session = self.session()?;
         let room = member_room(&session, &room_of(&input.room)?.0, true).await?;
         let room_id = room.room_id();
-        let invited = room.state() == RoomState::Invited;
-        let settings = if invited { None } else { session.room_settings(room_id).await.ok() };
+        let (settings, power_level, invited_by) = if room.state() == RoomState::Invited {
+            let inviter = session.invitation(room_id).await.ok().and_then(|invite| invite.inviter_id);
+            (None, None, inviter.map(|id| id.to_string()))
+        } else {
+            let settings = session.room_settings(room_id).await.ok();
+            let me = session.user_details(&session.user_id(), Some(room_id)).await.ok();
+            (settings, me.and_then(|me| me.power_level), None)
+        };
         let (access, mut access_spaces) = match settings.as_ref().map(|settings| access_of(&settings.access)) {
             Some((access, spaces)) => (Some(access), spaces),
             None => (None, Vec::new()),
@@ -231,16 +230,6 @@ impl Backend for SessionBackend {
             };
             spaces.push(SpaceRef { room_id: space_id.to_string(), name, link });
         }
-        let power_level = match invited {
-            true => None,
-            false => session.user_details(&session.user_id(), Some(room_id)).await.ok().and_then(|d| d.power_level),
-        };
-        let invited_by = match invited {
-            true => {
-                session.invitation(room_id).await.ok().and_then(|invite| invite.inviter_id).map(|id| id.to_string())
-            }
-            false => None,
-        };
         Ok(RoomDetails {
             room: summary(&room).await,
             access,
@@ -254,7 +243,7 @@ impl Backend for SessionBackend {
         })
     }
 
-    async fn get_room_members(&self, input: MembersInput) -> Result<MembersResult> {
+    async fn get_room_members(&self, _: &Agent, input: MembersInput) -> Result<MembersResult> {
         let session = self.session()?;
         let room = joined(&session, &input.room).await?;
         let needle = input.query.as_deref().map(str::trim).filter(|q| !q.is_empty()).map(str::to_lowercase);
@@ -288,7 +277,7 @@ impl Backend for SessionBackend {
         Ok(MembersResult { room_id: room.room_id().to_string(), total, members })
     }
 
-    async fn search_users(&self, input: SearchInput) -> Result<UsersResult> {
+    async fn search_users(&self, _: &Agent, input: SearchInput) -> Result<UsersResult> {
         let session = self.session()?;
         let people = session.search_people(input.query.trim(), limit(input.limit, 10)).await?;
         let users = people
@@ -307,7 +296,7 @@ impl Backend for SessionBackend {
         Ok(UsersResult { users })
     }
 
-    async fn get_user(&self, input: UserInput) -> Result<UserDetails> {
+    async fn get_user(&self, _: &Agent, input: UserInput) -> Result<UserDetails> {
         use work_chat_core::people::Presence as Seen;
         let session = self.session()?;
         let user_id = match parse_link(&input.user)? {
@@ -315,10 +304,7 @@ impl Backend for SessionBackend {
             Permalink::Room { .. } => bail!("this is a room's link, not a person's"),
         };
         ask_about_user(&session, &user_id).await?;
-        let room = match &input.room {
-            Some(link) => Some(joined(&session, link).await?),
-            None => None,
-        };
+        let room = OptionFuture::from(input.room.as_ref().map(|link| joined(&session, link))).await.transpose()?;
         let details = session.user_details(&user_id, room.as_ref().map(|room| room.room_id())).await?;
         let (display_name, status) = split_name(details.name.as_deref());
         let presence = session.presence(&user_id).await.map(|presence| match presence {
@@ -342,7 +328,7 @@ impl Backend for SessionBackend {
         })
     }
 
-    async fn read_messages(&self, input: ReadMessagesInput) -> Result<MessagePage> {
+    async fn read_messages(&self, _: &Agent, input: ReadMessagesInput) -> Result<MessagePage> {
         let session = self.session()?;
         let (room, event, _) = room_of(&input.room)?;
         let room = member_room(&session, &room, false).await?;
@@ -350,16 +336,14 @@ impl Backend for SessionBackend {
         let limit = limit(input.limit, 30);
         let with_events = input.include_events == Some(true);
         let keep = move |entry: &EventEntry| with_events || !entry.is_service();
-        let (timeline, span, anchor) = if let Some(before) = &input.before {
-            let before = event_in(&session, &room_id, before).await?;
-            let timeline = session.open_timeline_at(&room_id, before.clone(), PAGE).await?;
-            let span = older(&timeline, Some(&before), limit, &keep).await?;
-            (timeline, span, Some(before))
-        } else if let Some(after) = &input.after {
-            let after = event_in(&session, &room_id, after).await?;
-            let timeline = session.open_timeline_at(&room_id, after.clone(), PAGE).await?;
-            let span = newer(&timeline, &after, limit, &keep).await?;
-            (timeline, span, Some(after))
+        let (timeline, span, anchor) = if let Some(from) = input.before.as_ref().or(input.after.as_ref()) {
+            let from = event_in(&session, &room_id, from).await?;
+            let timeline = session.open_timeline_at(&room_id, from.clone(), PAGE).await?;
+            let span = match input.before {
+                Some(_) => older(&timeline, Some(&from), limit, &keep).await?,
+                None => newer(&timeline, &from, limit, &keep).await?,
+            };
+            (timeline, span, Some(from))
         } else if let Some(event) = event {
             // Around the message: half before it, then it and what follows.
             let timeline = session.open_timeline_at(&room_id, event.clone(), limit as u16).await?;
@@ -379,22 +363,17 @@ impl Backend for SessionBackend {
             (timeline, span, None)
         };
         // Around a reply in a thread, the timeline is the thread's.
-        let thread_root = match &anchor {
-            Some(anchor) => session.thread_root(&room_id, anchor).await.ok().flatten(),
-            None => None,
-        };
-        Ok(page(&room, &timeline, span, thread_root).await)
+        let thread_root = OptionFuture::from(anchor.as_ref().map(|anchor| session.thread_root(&room_id, anchor))).await;
+        Ok(page(&room, &timeline, span, thread_root.and_then(Result::ok).flatten()).await)
     }
 
-    async fn read_thread(&self, input: ReadThreadInput) -> Result<MessagePage> {
+    async fn read_thread(&self, _: &Agent, input: ReadThreadInput) -> Result<MessagePage> {
         let session = self.session()?;
         let (room, event) = message(&session, &input.message).await?;
         let room_id = room.room_id().to_owned();
         let root = session.thread_root(&room_id, &event).await?.unwrap_or(event);
-        let before = match &input.before {
-            Some(before) => Some(event_in(&session, &room_id, before).await?),
-            None => None,
-        };
+        let before = OptionFuture::from(input.before.as_ref().map(|before| event_in(&session, &room_id, before))).await;
+        let before = before.transpose()?;
         let timeline = match &before {
             // Opened at a reply, the timeline is the reply's thread, however
             // long it is.
@@ -411,7 +390,7 @@ impl Backend for SessionBackend {
         Ok(page(&room, &timeline, span, Some(root)).await)
     }
 
-    async fn list_threads(&self, input: ListThreadsInput) -> Result<ThreadList> {
+    async fn list_threads(&self, _: &Agent, input: ListThreadsInput) -> Result<ThreadList> {
         let session = self.session()?;
         let room = joined(&session, &input.room).await?;
         let room_id = room.room_id();
@@ -436,20 +415,16 @@ impl Backend for SessionBackend {
         })
     }
 
-    async fn get_message(&self, input: MessageInput) -> Result<MessageDetails> {
+    async fn get_message(&self, _: &Agent, input: MessageInput) -> Result<MessageDetails> {
         let session = self.session()?;
         let (room, event) = message(&session, &input.message).await?;
         let room_id = room.room_id().to_owned();
         let via = room.route().await.unwrap_or_default();
-        let (timeline, entry) = load_message(&session, &room_id, &event).await?;
-        let mut entries = [entry];
-        resolve_replies(&timeline, &mut entries, &room_id, &via).await;
-        let [entry] = entries;
+        let (timeline, mut entry) = load_message(&session, &room_id, &event).await?;
+        resolve_replies(&timeline, std::slice::from_mut(&mut entry), &room_id, &via).await;
         let message = message_of(&entry, &room_id, &via).context("the message has no ID yet")?;
-        let versions = match entry.edited {
-            true => session.edit_history(&room_id, &event).await.unwrap_or_default(),
-            false => Vec::new(),
-        };
+        let versions =
+            if entry.edited { session.edit_history(&room_id, &event).await.unwrap_or_default() } else { Vec::new() };
         Ok(MessageDetails {
             room_id: room_id.to_string(),
             message,
@@ -461,12 +436,9 @@ impl Backend for SessionBackend {
         })
     }
 
-    async fn search_messages(&self, input: SearchMessagesInput) -> Result<MessageHits> {
+    async fn search_messages(&self, _: &Agent, input: SearchMessagesInput) -> Result<MessageHits> {
         let session = self.session()?;
-        let room = match &input.room {
-            Some(link) => Some(joined(&session, link).await?),
-            None => None,
-        };
+        let room = OptionFuture::from(input.room.as_ref().map(|link| joined(&session, link))).await.transpose()?;
         let limit = limit(input.limit, 20);
         let hits = session.search_messages(input.query.trim(), room.as_ref().map(|room| room.room_id()), limit).await?;
         let mut routes: HashMap<OwnedRoomId, Vec<OwnedServerName>> = HashMap::new();
@@ -494,7 +466,7 @@ impl Backend for SessionBackend {
         Ok(MessageHits { messages: found })
     }
 
-    async fn get_pinned_messages(&self, input: RoomInput) -> Result<PinnedMessages> {
+    async fn get_pinned_messages(&self, _: &Agent, input: RoomInput) -> Result<PinnedMessages> {
         let session = self.session()?;
         let room = joined(&session, &input.room).await?;
         let room_id = room.room_id();
@@ -515,7 +487,7 @@ impl Backend for SessionBackend {
         })
     }
 
-    async fn list_spaces(&self, _: NoInput) -> Result<SpacesResult> {
+    async fn list_spaces(&self, _: &Agent, _: NoInput) -> Result<SpacesResult> {
         let session = self.session()?;
         let mut feed = session.spaces();
         let entries = first_value(feed.next(), "the spaces").await?;
@@ -535,7 +507,7 @@ impl Backend for SessionBackend {
         Ok(SpacesResult { spaces })
     }
 
-    async fn get_space(&self, input: RoomInput) -> Result<SpaceDetails> {
+    async fn get_space(&self, _: &Agent, input: RoomInput) -> Result<SpaceDetails> {
         let session = self.session()?;
         let space_id = room_id_of(&session, &input.room).await?;
         let directory = session.space_directory(&space_id).await?;
@@ -550,14 +522,14 @@ impl Backend for SessionBackend {
         })
     }
 
-    async fn preview_room(&self, input: RoomInput) -> Result<RoomPreview> {
+    async fn preview_room(&self, _: &Agent, input: RoomInput) -> Result<RoomPreview> {
         let session = self.session()?;
         let room_id = room_id_of(&session, &input.room).await?;
         let room = session.room_card(&room_id.into(), own_server(&session)).await?;
         Ok(RoomPreview { room: card(&session, &room) })
     }
 
-    async fn search_public_rooms(&self, input: PublicRoomsInput) -> Result<PublicRooms> {
+    async fn search_public_rooms(&self, _: &Agent, input: PublicRoomsInput) -> Result<PublicRooms> {
         let session = self.session()?;
         let query = input.query.as_deref().unwrap_or_default().trim();
         let rooms = session.public_rooms(query, limit(input.limit, 20) as u32).await?;
@@ -565,7 +537,7 @@ impl Backend for SessionBackend {
         Ok(PublicRooms { rooms })
     }
 
-    async fn list_devices(&self, _: NoInput) -> Result<DevicesResult> {
+    async fn list_devices(&self, _: &Agent, _: NoInput) -> Result<DevicesResult> {
         let session = self.session()?;
         let devices = session
             .devices()
@@ -583,7 +555,7 @@ impl Backend for SessionBackend {
         Ok(DevicesResult { devices })
     }
 
-    async fn get_attachment(&self, input: AttachmentInput) -> Result<Attachment> {
+    async fn get_attachment(&self, _: &Agent, input: AttachmentInput) -> Result<Attachment> {
         // As the user has it now.
         self.authority.permissions().may_download().map_err(anyhow::Error::msg)?;
         let session = self.session()?;
@@ -638,7 +610,7 @@ impl Backend for SessionBackend {
         })
     }
 
-    async fn open(&self, input: OpenInput) -> Result<Opened> {
+    async fn open(&self, _: &Agent, input: OpenInput) -> Result<Opened> {
         let session = self.session()?;
         let permalink = match parse_link(&input.link)? {
             Permalink::User(user_id) => {
@@ -647,36 +619,21 @@ impl Backend for SessionBackend {
             }
             // The app is to ask about the room only as an agent may.
             Permalink::Room { room, event, .. } => {
-                let room_id = resolve(&session, &room).await?;
-                session.check(&room_id)?;
-                ask_about(&session, &room_id)?;
-                Permalink::Room { room: room_id.into(), event, via: own_server(&session) }
+                Permalink::Room { room: askable(&session, &room).await?.into(), event, via: own_server(&session) }
             }
         };
-        let opened = match &permalink {
-            Permalink::User(user_id) => Opened {
-                opened: OpenedKind::Profile,
-                room_id: None,
-                event_id: None,
-                user_id: Some(user_id.to_string()),
-            },
+        let (opened, room_id, event_id, user_id) = match &permalink {
+            Permalink::User(user_id) => (OpenedKind::Profile, None, None, Some(user_id.to_string())),
             Permalink::Room { room, event, via } => match session.resolve_room(room, via.clone()).await? {
-                RoomTarget::Joined(room_id) => Opened {
-                    opened: if event.is_some() { OpenedKind::Message } else { OpenedKind::Room },
-                    room_id: Some(room_id.to_string()),
-                    event_id: event.as_ref().map(ToString::to_string),
-                    user_id: None,
-                },
-                RoomTarget::Other { room_id, .. } => Opened {
-                    opened: OpenedKind::RoomPreview,
-                    room_id: Some(room_id.to_string()),
-                    event_id: None,
-                    user_id: None,
-                },
+                RoomTarget::Joined(room_id) => {
+                    let opened = if event.is_some() { OpenedKind::Message } else { OpenedKind::Room };
+                    (opened, Some(room_id.to_string()), event.as_ref().map(ToString::to_string), None)
+                }
+                RoomTarget::Other { room_id, .. } => (OpenedKind::RoomPreview, Some(room_id.to_string()), None, None),
             },
         };
         self.open.send(permalink).map_err(|_| anyhow!("Work Chat has no window to show it in"))?;
-        Ok(opened)
+        Ok(Opened { opened, room_id, event_id, user_id })
     }
 
     async fn send_message(&self, agent: &Agent, input: SendMessageInput) -> Result<SentMessage> {
@@ -684,10 +641,9 @@ impl Backend for SessionBackend {
         let (room, event, _) = room_of(&input.room)?;
         ensure!(event.is_none(), "`room` is a message's link: give the room, and the message as `reply_to`");
         let room = member_room(&session, &room, false).await?;
-        let reply_to = match &input.reply_to {
-            Some(message) => Some(event_in(&session, room.room_id(), message).await?),
-            None => None,
-        };
+        let reply_to =
+            OptionFuture::from(input.reply_to.as_ref().map(|message| event_in(&session, room.room_id(), message)));
+        let reply_to = reply_to.await.transpose()?;
         let placement = match (reply_to, input.in_thread == Some(true)) {
             (None, _) => Placement::Room,
             (Some(message), false) => Placement::ReplyTo(message),
@@ -721,7 +677,13 @@ fn room_of(link: &str) -> Result<(OwnedRoomOrAliasId, Option<OwnedEventId>, Vec<
 /// The room ID a room link names, resolving an address, for a room the
 /// homeserver may be asked about (see [`ask_about`]).
 async fn room_id_of(session: &View, link: &str) -> Result<OwnedRoomId> {
-    let room_id = resolve(session, &room_of(link)?.0).await?;
+    askable(session, &room_of(link)?.0).await
+}
+
+/// The room's ID, resolving an address, if the homeserver may be asked
+/// about it for an agent.
+async fn askable(session: &View, room: &OwnedRoomOrAliasId) -> Result<OwnedRoomId> {
+    let room_id = resolve(session, room).await?;
     session.check(&room_id)?;
     ask_about(session, &room_id)?;
     Ok(room_id)
@@ -795,11 +757,10 @@ async fn member_room(session: &View, room: &OwnedRoomOrAliasId, invited: bool) -
     let room_id = resolve(session, room).await?;
     session.check(&room_id)?;
     match session.client().get_room(&room_id) {
-        Some(room) if room.state() == RoomState::Joined => Ok(room),
-        Some(room) if room.state() == RoomState::Invited => match invited {
-            true => Ok(room),
-            false => bail!("the user is only invited to this room; get_room tells about it"),
-        },
+        Some(room) if room.state() == RoomState::Joined || (invited && room.state() == RoomState::Invited) => Ok(room),
+        Some(room) if room.state() == RoomState::Invited => {
+            bail!("the user is only invited to this room; get_room tells about it")
+        }
         _ => bail!("the user is not in this room; preview_room tells what its server shares about it"),
     }
 }
@@ -1159,10 +1120,7 @@ async fn summary(room: &matrix_sdk::Room) -> Room {
             (false, true) => RoomKind::Direct,
             (false, false) => RoomKind::Group,
         },
-        membership: match room.state() {
-            RoomState::Invited => Membership::Invited,
-            _ => Membership::Joined,
-        },
+        membership: if room.state() == RoomState::Invited { Membership::Invited } else { Membership::Joined },
         direct_user: direct.then(|| direct_user(room)).flatten(),
         alias: room.canonical_alias().map(|alias| alias.to_string()),
         topic: room.topic().filter(|topic| !topic.trim().is_empty()).map(|topic| cut(&topic, MAX_TOPIC)),
@@ -1336,10 +1294,8 @@ fn parse_link(link: &str) -> Result<Permalink> {
 
 /// A display name and the status kept in it.
 fn split_name(full: Option<&str>) -> (Option<String>, Option<String>) {
-    match full.map(status::split) {
-        Some(name) => (Some(name.name.to_owned()), name.status.map(ToOwned::to_owned)),
-        None => (None, None),
-    }
+    full.map(status::split)
+        .map_or((None, None), |name| (Some(name.name.to_owned()), name.status.map(ToOwned::to_owned)))
 }
 
 /// How well `needle` (lowercase) matches the best of `fields`: 0 for the

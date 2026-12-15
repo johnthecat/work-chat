@@ -14,35 +14,116 @@ use serde_json::{Map, Value, json};
 
 use crate::{oauth::Agent, types::*};
 
-/// What the tools read and do; the app's is [`crate::SessionBackend`].
-/// Each method is the tool of its name: it takes the tool's input, checked
-/// ([`Check`]), and returns its result.
-pub trait Backend: Send + Sync + 'static {
-    fn get_current_user(&self, input: NoInput) -> impl Future<Output = Result<CurrentUserResult>> + Send;
-    fn list_rooms(&self, input: ListRoomsInput) -> impl Future<Output = Result<RoomList>> + Send;
-    fn search_rooms(&self, input: SearchInput) -> impl Future<Output = Result<RoomsResult>> + Send;
-    fn get_room(&self, input: RoomInput) -> impl Future<Output = Result<RoomDetails>> + Send;
-    fn get_room_members(&self, input: MembersInput) -> impl Future<Output = Result<MembersResult>> + Send;
-    fn search_users(&self, input: SearchInput) -> impl Future<Output = Result<UsersResult>> + Send;
-    fn get_user(&self, input: UserInput) -> impl Future<Output = Result<UserDetails>> + Send;
-    fn read_messages(&self, input: ReadMessagesInput) -> impl Future<Output = Result<MessagePage>> + Send;
-    fn read_thread(&self, input: ReadThreadInput) -> impl Future<Output = Result<MessagePage>> + Send;
-    fn list_threads(&self, input: ListThreadsInput) -> impl Future<Output = Result<ThreadList>> + Send;
-    fn get_message(&self, input: MessageInput) -> impl Future<Output = Result<MessageDetails>> + Send;
-    fn search_messages(&self, input: SearchMessagesInput) -> impl Future<Output = Result<MessageHits>> + Send;
-    fn get_pinned_messages(&self, input: RoomInput) -> impl Future<Output = Result<PinnedMessages>> + Send;
-    fn list_spaces(&self, input: NoInput) -> impl Future<Output = Result<SpacesResult>> + Send;
-    fn get_space(&self, input: RoomInput) -> impl Future<Output = Result<SpaceDetails>> + Send;
-    fn preview_room(&self, input: RoomInput) -> impl Future<Output = Result<RoomPreview>> + Send;
-    fn search_public_rooms(&self, input: PublicRoomsInput) -> impl Future<Output = Result<PublicRooms>> + Send;
-    fn list_devices(&self, input: NoInput) -> impl Future<Output = Result<DevicesResult>> + Send;
-    /// The file, with what is said about it; see [`attachment`].
-    fn get_attachment(&self, input: AttachmentInput) -> impl Future<Output = Result<Attachment>> + Send;
-    /// Show what the link points at in the app, and bring the app forward.
-    fn open(&self, input: OpenInput) -> impl Future<Output = Result<Opened>> + Send;
-    /// Send a message for `agent`, labelled with the name the user let it
-    /// in under, where the user lets agents send ([`crate::Permissions`]).
-    fn send_message(&self, agent: &Agent, input: SendMessageInput) -> impl Future<Output = Result<SentMessage>> + Send;
+/// Declares the tools, in the order agents get them. Each is a method of
+/// [`Backend`], named as the tool, that takes the tool's input, checked
+/// ([`Check`]), and the agent calling; its doc comment is the description
+/// agents read.
+macro_rules! tools {
+    ($($(#[doc = $doc:literal])+ $name:ident($input:ty) -> $output:ty, $kind:ident, $title:literal;)+) => {
+        /// What the tools read and do; the app's is [`crate::SessionBackend`].
+        pub trait Backend: Send + Sync + 'static {
+            $($(#[doc = $doc])+
+            fn $name(&self, agent: &Agent, input: $input) -> impl Future<Output = Result<$output>> + Send;)+
+        }
+
+        /// The tool list, in a fixed order.
+        pub fn definitions() -> &'static [Value] {
+            static DEFINITIONS: LazyLock<Vec<Value>> = LazyLock::new(|| {
+                vec![$({
+                    let description = [$($doc),+].map(str::trim).join(" ");
+                    tool::<$input, <$output as Returned>::Schema>(stringify!($name), $title, &description, Kind::$kind)
+                }),+]
+            });
+            &DEFINITIONS
+        }
+
+        /// Run tool `name` for `agent`: `None` when there is no such tool, else
+        /// its result, or why it failed (for the model to read and correct).
+        pub async fn call<B: Backend>(
+            backend: &B,
+            agent: &Agent,
+            name: &str,
+            arguments: &Map<String, Value>,
+        ) -> Option<Result<Output>> {
+            Some(match name {
+                $(stringify!($name) => run(arguments, |input| backend.$name(agent, input)).await,)+
+                _ => return None,
+            })
+        }
+    };
+}
+
+tools! {
+    /// The signed-in user: Matrix ID, display name, status, homeserver and a link to them.
+    get_current_user(NoInput) -> CurrentUserResult, Read, "Current user";
+    /// The rooms the user is in or invited to, most recently active first, a page at a time. Filter for
+    /// unread rooms, mentions, invitations, direct chats, groups, spaces, favourites or low priority, or
+    /// for the rooms of one space.
+    list_rooms(ListRoomsInput) -> RoomList, Read, "List rooms";
+    /// Find rooms the user is in or invited to (group chats, direct chats, spaces) by name, address or
+    /// Matrix ID; for direct chats also by the other person's ID. Best matches first, then the most
+    /// recently active.
+    search_rooms(SearchInput) -> RoomsResult, Read, "Search rooms";
+    /// Everything about a room the user is in or invited to: its summary, who may join, who can read
+    /// the history, its spaces, the user's power level, pinned messages, and who sent an invitation.
+    get_room(RoomInput) -> RoomDetails, Read, "Room details";
+    /// The joined members of a room, with their power levels: moderators first, then by name.
+    /// Optionally only those matching a name or ID.
+    get_room_members(MembersInput) -> MembersResult, Read, "Room members";
+    /// Find people by name or Matrix ID: the people of the user's direct chats first, then the server's
+    /// user directory. A full Matrix ID (@name:server) is always returned.
+    search_users(SearchInput) -> UsersResult, ReadOpenWorld, "Search people";
+    /// A person's profile: name, status, photo, presence, whether the user verified or ignores them,
+    /// their direct chat, and their power level in a room when one is given. Someone on another server
+    /// only if they share a room with the user.
+    get_user(UserInput) -> UserDetails, ReadOpenWorld, "Person";
+    /// Messages of a room, oldest first: the newest ones, those around a message (given its link), or
+    /// those before or after a message (paging with `older` and `newer`). Thread replies are not
+    /// included; a thread's first message says how many replies it has (read them with read_thread).
+    /// Room events (joins, invites, renames…) are left out unless `include_events` is true;
+    /// `hidden_events` counts them, so a new room can have no messages and still not be empty.
+    read_messages(ReadMessagesInput) -> MessagePage, Read, "Read messages";
+    /// The messages of a thread, oldest first, starting with its first message; page back with `older`.
+    read_thread(ReadThreadInput) -> MessagePage, Read, "Read thread";
+    /// A room's threads, most recent activity first, a page at a time.
+    list_threads(ListThreadsInput) -> ThreadList, Read, "List threads";
+    /// One message, given its link: its content, the thread it is in, and every version of it if it
+    /// was edited.
+    get_message(MessageInput) -> MessageDetails, Read, "Get message";
+    /// Find messages containing every word of a query (the last may be the start of a word), in one room
+    /// or in all of them, newest first. Searches what Work Chat has indexed, encrypted rooms included.
+    search_messages(SearchMessagesInput) -> MessageHits, Read, "Search messages";
+    /// A room's pinned messages, oldest pin first.
+    get_pinned_messages(RoomInput) -> PinnedMessages, Read, "Pinned messages";
+    /// The top-level spaces the user is in, with how many of their rooms the user is in.
+    list_spaces(NoInput) -> SpacesResult, Read, "List spaces";
+    /// A space and every room and sub-space under it that its server describes, including rooms the user
+    /// is not in. The space must be one the user is in or one on the user's own server.
+    get_space(RoomInput) -> SpaceDetails, ReadOpenWorld, "Space";
+    /// What the user's homeserver tells about a room, including rooms the user is not in (private rooms
+    /// usually reveal little). Rooms on other servers only if the user is in them, was invited or left.
+    preview_room(RoomInput) -> RoomPreview, ReadOpenWorld, "Preview room";
+    /// Public rooms on the user's homeserver whose name, address or topic matches, most members first.
+    search_public_rooms(PublicRoomsInput) -> PublicRooms, ReadOpenWorld, "Search public rooms";
+    /// The user's signed-in sessions (devices): this one first, then by when they were last used.
+    list_devices(NoInput) -> DevicesResult, Read, "List sessions";
+    /// Download (and decrypt) the file of a message, to look at a screenshot or image or read a document:
+    /// an image or audio comes back as such, a text file as text, anything else as an embedded resource
+    /// in base64. Up to 10 MiB; for a larger image or video, ask for the thumbnail. Only while the user
+    /// allows agents to download files in Work Chat's settings.
+    get_attachment(AttachmentInput) -> Attachment, Read, "Get attachment";
+    /// Show a room, a message or a person's profile in Work Chat and bring the app forward. Takes a Matrix
+    /// link: https://matrix.to/#/!room:server, /#/#alias:server, /#/!room:server/$event (a message) or
+    /// /#/@user:server, or the same as a matrix: URI. A room the user is not in shows a preview with a way
+    /// to join; nothing is joined or sent. Rooms and people on other servers are found as get_user and
+    /// preview_room find them.
+    open(OpenInput) -> Opened, Show, "Open in Work Chat";
+    /// Post a message (Markdown) to a room the user is in, as the user, labelled as written by you: it
+    /// starts with your name, and goes out as a notice, which clients show apart and which notifies no
+    /// one. Optionally a reply to a message, or into its thread. Works only while the user allows agents
+    /// to send messages in Work Chat's settings, to the chats they allow (all, direct chats only or group
+    /// chats only), and at most 10 a minute. Send only what the user asked for, to the room they meant.
+    send_message(SendMessageInput) -> SentMessage, Send, "Send message";
 }
 
 /// Guidance for the model, sent with `server/discover`.
@@ -230,172 +311,6 @@ fn tool<I: JsonSchema, O: JsonSchema>(name: &str, title: &str, description: &str
     })
 }
 
-/// The tool list, in a fixed order.
-pub fn definitions() -> &'static [Value] {
-    static DEFINITIONS: LazyLock<Vec<Value>> = LazyLock::new(build_definitions);
-    &DEFINITIONS
-}
-
-fn build_definitions() -> Vec<Value> {
-    use Kind::*;
-    vec![
-        tool::<NoInput, CurrentUserResult>(
-            "get_current_user",
-            "Current user",
-            "The signed-in user: Matrix ID, display name, status, homeserver and a link to them.",
-            Read,
-        ),
-        tool::<ListRoomsInput, RoomList>(
-            "list_rooms",
-            "List rooms",
-            "The rooms the user is in or invited to, most recently active first, a page at a time. Filter for \
-             unread rooms, mentions, invitations, direct chats, groups, spaces, favourites or low priority, or \
-             for the rooms of one space.",
-            Read,
-        ),
-        tool::<SearchInput, RoomsResult>(
-            "search_rooms",
-            "Search rooms",
-            "Find rooms the user is in or invited to (group chats, direct chats, spaces) by name, address or \
-             Matrix ID; for direct chats also by the other person's ID. Best matches first, then the most \
-             recently active.",
-            Read,
-        ),
-        tool::<RoomInput, RoomDetails>(
-            "get_room",
-            "Room details",
-            "Everything about a room the user is in or invited to: its summary, who may join, who can read \
-             the history, its spaces, the user's power level, pinned messages, and who sent an invitation.",
-            Read,
-        ),
-        tool::<MembersInput, MembersResult>(
-            "get_room_members",
-            "Room members",
-            "The joined members of a room, with their power levels: moderators first, then by name. \
-             Optionally only those matching a name or ID.",
-            Read,
-        ),
-        tool::<SearchInput, UsersResult>(
-            "search_users",
-            "Search people",
-            "Find people by name or Matrix ID: the people of the user's direct chats first, then the server's \
-             user directory. A full Matrix ID (@name:server) is always returned.",
-            ReadOpenWorld,
-        ),
-        tool::<UserInput, UserDetails>(
-            "get_user",
-            "Person",
-            "A person's profile: name, status, photo, presence, whether the user verified or ignores them, \
-             their direct chat, and their power level in a room when one is given. Someone on another server \
-             only if they share a room with the user.",
-            ReadOpenWorld,
-        ),
-        tool::<ReadMessagesInput, MessagePage>(
-            "read_messages",
-            "Read messages",
-            "Messages of a room, oldest first: the newest ones, those around a message (given its link), or \
-             those before or after a message (paging with `older` and `newer`). Thread replies are not \
-             included; a thread's first message says how many replies it has (read them with read_thread). \
-             Room events (joins, invites, renames…) are left out unless `include_events` is true; \
-             `hidden_events` counts them, so a new room can have no messages and still not be empty.",
-            Read,
-        ),
-        tool::<ReadThreadInput, MessagePage>(
-            "read_thread",
-            "Read thread",
-            "The messages of a thread, oldest first, starting with its first message; page back with `older`.",
-            Read,
-        ),
-        tool::<ListThreadsInput, ThreadList>(
-            "list_threads",
-            "List threads",
-            "A room's threads, most recent activity first, a page at a time.",
-            Read,
-        ),
-        tool::<MessageInput, MessageDetails>(
-            "get_message",
-            "Get message",
-            "One message, given its link: its content, the thread it is in, and every version of it if it \
-             was edited.",
-            Read,
-        ),
-        tool::<SearchMessagesInput, MessageHits>(
-            "search_messages",
-            "Search messages",
-            "Find messages containing every word of a query (the last may be the start of a word), in one room \
-             or in all of them, newest first. Searches what Work Chat has indexed, encrypted rooms included.",
-            Read,
-        ),
-        tool::<RoomInput, PinnedMessages>(
-            "get_pinned_messages",
-            "Pinned messages",
-            "A room's pinned messages, oldest pin first.",
-            Read,
-        ),
-        tool::<NoInput, SpacesResult>(
-            "list_spaces",
-            "List spaces",
-            "The top-level spaces the user is in, with how many of their rooms the user is in.",
-            Read,
-        ),
-        tool::<RoomInput, SpaceDetails>(
-            "get_space",
-            "Space",
-            "A space and every room and sub-space under it that its server describes, including rooms the user \
-             is not in. The space must be one the user is in or one on the user's own server.",
-            ReadOpenWorld,
-        ),
-        tool::<RoomInput, RoomPreview>(
-            "preview_room",
-            "Preview room",
-            "What the user's homeserver tells about a room, including rooms the user is not in (private rooms \
-             usually reveal little). Rooms on other servers only if the user is in them, was invited or left.",
-            ReadOpenWorld,
-        ),
-        tool::<PublicRoomsInput, PublicRooms>(
-            "search_public_rooms",
-            "Search public rooms",
-            "Public rooms on the user's homeserver whose name, address or topic matches, most members first.",
-            ReadOpenWorld,
-        ),
-        tool::<NoInput, DevicesResult>(
-            "list_devices",
-            "List sessions",
-            "The user's signed-in sessions (devices): this one first, then by when they were last used.",
-            Read,
-        ),
-        tool::<AttachmentInput, AttachmentInfo>(
-            "get_attachment",
-            "Get attachment",
-            "Download (and decrypt) the file of a message, to look at a screenshot or image or read a document: \
-             an image or audio comes back as such, a text file as text, anything else as an embedded resource \
-             in base64. Up to 10 MiB; for a larger image or video, ask for the thumbnail. Only while the user \
-             allows agents to download files in Work Chat's settings.",
-            Read,
-        ),
-        tool::<OpenInput, Opened>(
-            "open",
-            "Open in Work Chat",
-            "Show a room, a message or a person's profile in Work Chat and bring the app forward. Takes a Matrix \
-             link: https://matrix.to/#/!room:server, /#/#alias:server, /#/!room:server/$event (a message) or \
-             /#/@user:server, or the same as a matrix: URI. A room the user is not in shows a preview with a way \
-             to join; nothing is joined or sent. Rooms and people on other servers are found as get_user and \
-             preview_room find them.",
-            Show,
-        ),
-        tool::<SendMessageInput, SentMessage>(
-            "send_message",
-            "Send message",
-            "Post a message (Markdown) to a room the user is in, as the user, labelled as written by you: it \
-             starts with your name, and goes out as a notice, which clients show apart and which notifies no \
-             one. Optionally a reply to a message, or into its thread. Works only while the user allows agents \
-             to send messages in Work Chat's settings, to the chats they allow (all, direct chats only or group \
-             chats only), and at most 10 a minute. Send only what the user asked for, to the room they meant.",
-            Send,
-        ),
-    ]
-}
-
 /// What a tool returned: the structured result, also sent as its JSON
 /// text, and for a file, a content block with it.
 pub struct Output {
@@ -403,41 +318,42 @@ pub struct Output {
     pub file: Option<Value>,
 }
 
-/// Run tool `name` for `agent`: `None` when there is no such tool, else
-/// its result, or why it failed (for the model to read and correct).
-pub async fn call<B: Backend>(
-    backend: &B,
-    agent: &Agent,
-    name: &str,
-    arguments: &Map<String, Value>,
-) -> Option<Result<Output>> {
-    let b = backend;
-    let a = arguments;
-    let result = match name {
-        "get_current_user" => run(a, |input| b.get_current_user(input)).await,
-        "list_rooms" => run(a, |input| b.list_rooms(input)).await,
-        "search_rooms" => run(a, |input| b.search_rooms(input)).await,
-        "get_room" => run(a, |input| b.get_room(input)).await,
-        "get_room_members" => run(a, |input| b.get_room_members(input)).await,
-        "search_users" => run(a, |input| b.search_users(input)).await,
-        "get_user" => run(a, |input| b.get_user(input)).await,
-        "read_messages" => run(a, |input| b.read_messages(input)).await,
-        "read_thread" => run(a, |input| b.read_thread(input)).await,
-        "list_threads" => run(a, |input| b.list_threads(input)).await,
-        "get_message" => run(a, |input| b.get_message(input)).await,
-        "search_messages" => run(a, |input| b.search_messages(input)).await,
-        "get_pinned_messages" => run(a, |input| b.get_pinned_messages(input)).await,
-        "list_spaces" => run(a, |input| b.list_spaces(input)).await,
-        "get_space" => run(a, |input| b.get_space(input)).await,
-        "preview_room" => run(a, |input| b.preview_room(input)).await,
-        "search_public_rooms" => run(a, |input| b.search_public_rooms(input)).await,
-        "list_devices" => run(a, |input| b.list_devices(input)).await,
-        "get_attachment" => return Some(attachment(b, a).await),
-        "open" => run(a, |input| b.open(input)).await,
-        "send_message" => run(a, |input| b.send_message(agent, input)).await,
-        _ => return None,
-    };
-    Some(result.map(|structured| Output { structured, file: None }))
+/// A tool's result as agents get it.
+trait Returned {
+    /// What its structured result is, for the output schema.
+    type Schema: JsonSchema;
+    fn output(self) -> Result<Output>;
+}
+
+impl<T: Serialize + JsonSchema> Returned for T {
+    type Schema = T;
+    fn output(self) -> Result<Output> {
+        Ok(Output { structured: serde_json::to_value(self)?, file: None })
+    }
+}
+
+/// The file follows its description, as a content block of its kind.
+impl Returned for Attachment {
+    type Schema = AttachmentInfo;
+    fn output(self) -> Result<Output> {
+        let Attachment { info, uri, bytes } = self;
+        ensure!(
+            bytes.len() <= MAX_ATTACHMENT,
+            "the file is {} bytes, over the {MAX_ATTACHMENT} this returns; ask for the thumbnail",
+            bytes.len()
+        );
+        let mimetype = info.mimetype.clone();
+        let block = match info.returned_as {
+            ReturnedAs::Image => json!({ "type": "image", "data": STANDARD.encode(&bytes), "mimeType": mimetype }),
+            ReturnedAs::Audio => json!({ "type": "audio", "data": STANDARD.encode(&bytes), "mimeType": mimetype }),
+            ReturnedAs::Text => json!({ "type": "text", "text": String::from_utf8_lossy(&bytes) }),
+            ReturnedAs::Resource => json!({
+                "type": "resource",
+                "resource": { "uri": uri, "mimeType": mimetype, "blob": STANDARD.encode(&bytes) },
+            }),
+        };
+        Ok(Output { structured: serde_json::to_value(info)?, file: Some(block) })
+    }
 }
 
 /// `limit`, or `default` when left out.
@@ -446,15 +362,13 @@ pub fn limit(limit: Option<u32>, default: u32) -> usize {
 }
 
 /// Read the arguments as `I`, check them, and run `f`.
-async fn run<I, O, F, Fut>(arguments: &Map<String, Value>, f: F) -> Result<Value>
+async fn run<I, O, Fut>(arguments: &Map<String, Value>, f: impl FnOnce(I) -> Fut) -> Result<Output>
 where
     I: DeserializeOwned + Check,
-    O: Serialize,
-    F: FnOnce(I) -> Fut,
+    O: Returned,
     Fut: Future<Output = Result<O>>,
 {
-    let input = parse::<I>(arguments)?;
-    Ok(serde_json::to_value(f(input).await?)?)
+    f(parse::<I>(arguments)?).await?.output()
 }
 
 fn parse<I: DeserializeOwned + Check>(arguments: &Map<String, Value>) -> Result<I> {
@@ -464,27 +378,6 @@ fn parse<I: DeserializeOwned + Check>(arguments: &Map<String, Value>) -> Result<
     };
     input.check()?;
     Ok(input)
-}
-
-async fn attachment<B: Backend>(backend: &B, arguments: &Map<String, Value>) -> Result<Output> {
-    let input = parse::<AttachmentInput>(arguments)?;
-    let file = backend.get_attachment(input).await?;
-    ensure!(
-        file.bytes.len() <= MAX_ATTACHMENT,
-        "the file is {} bytes, over the {MAX_ATTACHMENT} this returns; ask for the thumbnail",
-        file.bytes.len()
-    );
-    let mimetype = file.info.mimetype.clone();
-    let block = match file.info.returned_as {
-        ReturnedAs::Image => json!({ "type": "image", "data": STANDARD.encode(&file.bytes), "mimeType": mimetype }),
-        ReturnedAs::Audio => json!({ "type": "audio", "data": STANDARD.encode(&file.bytes), "mimeType": mimetype }),
-        ReturnedAs::Text => json!({ "type": "text", "text": String::from_utf8_lossy(&file.bytes) }),
-        ReturnedAs::Resource => json!({
-            "type": "resource",
-            "resource": { "uri": file.uri, "mimeType": mimetype, "blob": STANDARD.encode(&file.bytes) },
-        }),
-    };
-    Ok(Output { structured: serde_json::to_value(file.info)?, file: Some(block) })
 }
 
 #[cfg(test)]

@@ -123,7 +123,7 @@ fn page() -> MessagePage {
 }
 
 impl Backend for Fake {
-    async fn get_current_user(&self, _: NoInput) -> Result<CurrentUserResult> {
+    async fn get_current_user(&self, _: &Agent, _: NoInput) -> Result<CurrentUserResult> {
         let user = CurrentUser {
             user_id: "@me:example.org".into(),
             display_name: Some("Me".into()),
@@ -135,16 +135,16 @@ impl Backend for Fake {
         Ok(CurrentUserResult { user })
     }
 
-    async fn list_rooms(&self, input: ListRoomsInput) -> Result<RoomList> {
+    async fn list_rooms(&self, _: &Agent, input: ListRoomsInput) -> Result<RoomList> {
         Ok(RoomList { rooms: vec![room(); input.limit.unwrap_or(1) as usize], total: 7, next_offset: Some(1) })
     }
 
-    async fn search_rooms(&self, input: SearchInput) -> Result<RoomsResult> {
+    async fn search_rooms(&self, _: &Agent, input: SearchInput) -> Result<RoomsResult> {
         let limit = input.limit.unwrap_or(10) as usize;
         Ok(RoomsResult { rooms: std::iter::repeat_n(room(), limit).filter(|_| input.query == "design").collect() })
     }
 
-    async fn get_room(&self, _: RoomInput) -> Result<RoomDetails> {
+    async fn get_room(&self, _: &Agent, _: RoomInput) -> Result<RoomDetails> {
         Ok(RoomDetails {
             room: room(),
             access: Some(Access::SpaceMembers),
@@ -162,7 +162,7 @@ impl Backend for Fake {
         })
     }
 
-    async fn get_room_members(&self, _: MembersInput) -> Result<MembersResult> {
+    async fn get_room_members(&self, _: &Agent, _: MembersInput) -> Result<MembersResult> {
         Ok(MembersResult {
             room_id: "!design:example.org".into(),
             total: 1,
@@ -177,7 +177,7 @@ impl Backend for Fake {
         })
     }
 
-    async fn search_users(&self, _: SearchInput) -> Result<UsersResult> {
+    async fn search_users(&self, _: &Agent, _: SearchInput) -> Result<UsersResult> {
         let users = vec![User {
             user_id: "@anna:example.org".into(),
             display_name: Some("Anna".into()),
@@ -188,7 +188,7 @@ impl Backend for Fake {
         Ok(UsersResult { users })
     }
 
-    async fn get_user(&self, _: UserInput) -> Result<UserDetails> {
+    async fn get_user(&self, _: &Agent, _: UserInput) -> Result<UserDetails> {
         Ok(UserDetails {
             user_id: "@anna:example.org".into(),
             display_name: Some("Anna".into()),
@@ -203,15 +203,15 @@ impl Backend for Fake {
         })
     }
 
-    async fn read_messages(&self, _: ReadMessagesInput) -> Result<MessagePage> {
+    async fn read_messages(&self, _: &Agent, _: ReadMessagesInput) -> Result<MessagePage> {
         Ok(page())
     }
 
-    async fn read_thread(&self, _: ReadThreadInput) -> Result<MessagePage> {
+    async fn read_thread(&self, _: &Agent, _: ReadThreadInput) -> Result<MessagePage> {
         Ok(MessagePage { thread_root: Some("$one".into()), ..page() })
     }
 
-    async fn list_threads(&self, _: ListThreadsInput) -> Result<ThreadList> {
+    async fn list_threads(&self, _: &Agent, _: ListThreadsInput) -> Result<ThreadList> {
         Ok(ThreadList {
             room_id: "!design:example.org".into(),
             threads: vec![Thread {
@@ -227,7 +227,7 @@ impl Backend for Fake {
         })
     }
 
-    async fn get_message(&self, _: MessageInput) -> Result<MessageDetails> {
+    async fn get_message(&self, _: &Agent, _: MessageInput) -> Result<MessageDetails> {
         Ok(MessageDetails {
             room_id: "!design:example.org".into(),
             message: message("$one"),
@@ -236,7 +236,7 @@ impl Backend for Fake {
         })
     }
 
-    async fn search_messages(&self, _: SearchMessagesInput) -> Result<MessageHits> {
+    async fn search_messages(&self, _: &Agent, _: SearchMessagesInput) -> Result<MessageHits> {
         let messages = vec![MessageHit {
             room_id: "!design:example.org".into(),
             room_name: "Design".into(),
@@ -251,7 +251,7 @@ impl Backend for Fake {
         Ok(MessageHits { messages })
     }
 
-    async fn get_pinned_messages(&self, _: RoomInput) -> Result<PinnedMessages> {
+    async fn get_pinned_messages(&self, _: &Agent, _: RoomInput) -> Result<PinnedMessages> {
         Ok(PinnedMessages {
             room_id: "!design:example.org".into(),
             messages: vec![PinnedMessage {
@@ -263,7 +263,7 @@ impl Backend for Fake {
         })
     }
 
-    async fn list_spaces(&self, _: NoInput) -> Result<SpacesResult> {
+    async fn list_spaces(&self, _: &Agent, _: NoInput) -> Result<SpacesResult> {
         let spaces = vec![Space {
             room_id: "!space:example.org".into(),
             name: "Company".into(),
@@ -273,22 +273,22 @@ impl Backend for Fake {
         Ok(SpacesResult { spaces })
     }
 
-    async fn get_space(&self, _: RoomInput) -> Result<SpaceDetails> {
+    async fn get_space(&self, _: &Agent, _: RoomInput) -> Result<SpaceDetails> {
         Ok(SpaceDetails {
             space: RoomCard { is_space: true, depth: 0, parent: None, ..card() },
             children: vec![card()],
         })
     }
 
-    async fn preview_room(&self, _: RoomInput) -> Result<RoomPreview> {
+    async fn preview_room(&self, _: &Agent, _: RoomInput) -> Result<RoomPreview> {
         Ok(RoomPreview { room: RoomCard { joined: false, ..card() } })
     }
 
-    async fn search_public_rooms(&self, _: PublicRoomsInput) -> Result<PublicRooms> {
+    async fn search_public_rooms(&self, _: &Agent, _: PublicRoomsInput) -> Result<PublicRooms> {
         Ok(PublicRooms { rooms: vec![card()] })
     }
 
-    async fn list_devices(&self, _: NoInput) -> Result<DevicesResult> {
+    async fn list_devices(&self, _: &Agent, _: NoInput) -> Result<DevicesResult> {
         let devices = vec![Device {
             device_id: "DEVICE".into(),
             name: Some("Work Chat (desktop)".into()),
@@ -300,7 +300,7 @@ impl Backend for Fake {
         Ok(DevicesResult { devices })
     }
 
-    async fn get_attachment(&self, input: AttachmentInput) -> Result<Attachment> {
+    async fn get_attachment(&self, _: &Agent, input: AttachmentInput) -> Result<Attachment> {
         self.authority.permissions().may_download().map_err(anyhow::Error::msg)?;
         let png = input.thumbnail != Some(true);
         Ok(Attachment {
@@ -331,7 +331,7 @@ impl Backend for Fake {
         })
     }
 
-    async fn open(&self, input: OpenInput) -> Result<Opened> {
+    async fn open(&self, _: &Agent, input: OpenInput) -> Result<Opened> {
         self.opened.lock().unwrap().push(input.link);
         Ok(Opened {
             opened: OpenedKind::Profile,
@@ -496,15 +496,8 @@ impl Harness {
         assert_eq!(back["state"], "xyz");
         assert_eq!(back["iss"], self.base);
         let resource = format!("{}/mcp", self.base);
-        let pairs = [
-            ("grant_type", "authorization_code"),
-            ("code", back["code"].as_str()),
-            ("redirect_uri", REDIRECT),
-            ("client_id", &client_id),
-            ("code_verifier", VERIFIER),
-            ("resource", &resource),
-        ];
-        let reply = self.post_form("/token", &pairs).await;
+        let more = [("redirect_uri", REDIRECT), ("resource", &resource)];
+        let reply = self.exchange(&back["code"], &client_id, VERIFIER, &more).await;
         assert_eq!(reply.status(), StatusCode::OK);
         assert_eq!(reply.headers()[header::CACHE_CONTROL], "no-store");
         let tokens = json_of(reply).await;
@@ -514,6 +507,23 @@ impl Harness {
             refresh: tokens["refresh_token"].as_str().unwrap().to_owned(),
             client_id,
         }
+    }
+
+    /// The code of a new authorization of `client_id`, once the user answered.
+    async fn code(&self, client_id: &str) -> String {
+        let (_, landed) = self.authorize(client_id, REDIRECT).await;
+        query(&landed.unwrap())["code"].clone()
+    }
+
+    /// Swap `code` for tokens with `verifier`, sending `more` fields too.
+    async fn exchange(&self, code: &str, client_id: &str, verifier: &str, more: &[(&str, &str)]) -> reqwest::Response {
+        let pairs = [
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("client_id", client_id),
+            ("code_verifier", verifier),
+        ];
+        self.post_form("/token", &[&pairs[..], more].concat()).await
     }
 
     /// A request to the MCP endpoint, with the headers clients send.
@@ -824,15 +834,8 @@ async fn approvals_are_for_one_account() {
     h.authority.set_account(None);
     assert_eq!(h.rpc(&tokens.access, 2, "tools/list", json!({})).await.0, StatusCode::UNAUTHORIZED);
     let client_id = h.register().await;
-    let (_, landed) = h.authorize(&client_id, REDIRECT).await;
-    let code = query(&landed.unwrap())["code"].clone();
-    let pairs = [
-        ("grant_type", "authorization_code"),
-        ("code", code.as_str()),
-        ("client_id", client_id.as_str()),
-        ("code_verifier", VERIFIER),
-    ];
-    assert_eq!(h.post_form("/token", &pairs).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let code = h.code(&client_id).await;
+    assert_eq!(h.exchange(&code, &client_id, VERIFIER, &[]).await.status(), StatusCode::SERVICE_UNAVAILABLE);
     // The account back: so is the agent.
     h.authority.set_account(Some(ME.into()));
     assert_eq!(h.rpc(&tokens.access, 3, "tools/list", json!({})).await.0, StatusCode::OK);
@@ -855,15 +858,7 @@ impl Vault for BrokenVault {
 async fn nobody_is_let_in_who_couldnt_be_let_go() {
     let h = start(Answer::Allow, BrokenVault).await;
     let client_id = h.register().await;
-    let (_, landed) = h.authorize(&client_id, REDIRECT).await;
-    let code = query(&landed.unwrap())["code"].clone();
-    let pairs = [
-        ("grant_type", "authorization_code"),
-        ("code", code.as_str()),
-        ("client_id", client_id.as_str()),
-        ("code_verifier", VERIFIER),
-    ];
-    let reply = h.post_form("/token", &pairs).await;
+    let reply = h.exchange(&h.code(&client_id).await, &client_id, VERIFIER, &[]).await;
     assert_eq!(reply.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(json_of(reply).await["error_description"].as_str().unwrap().contains("the store is locked"));
     assert!(h.authority.agents().is_empty());
@@ -875,17 +870,9 @@ async fn nobody_is_let_in_who_couldnt_be_let_go() {
 async fn codes_work_once_and_only_with_their_verifier() {
     let h = start(Answer::Allow, MemoryVault::default()).await;
     let client_id = h.register().await;
-    let (_, landed) = h.authorize(&client_id, REDIRECT).await;
-    let code = query(&landed.unwrap())["code"].clone();
+    let code = h.code(&client_id).await;
     let exchange = async |verifier: &str| {
-        let pairs = [
-            ("grant_type", "authorization_code"),
-            ("code", code.as_str()),
-            ("redirect_uri", REDIRECT),
-            ("client_id", client_id.as_str()),
-            ("code_verifier", verifier),
-        ];
-        let reply = h.post_form("/token", &pairs).await;
+        let reply = h.exchange(&code, &client_id, verifier, &[("redirect_uri", REDIRECT)]).await;
         (reply.status(), json_of(reply).await)
     };
     let (status, reply) = exchange("wrong-verifier-wrong-verifier-wrong-verifier-0").await;

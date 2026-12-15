@@ -17,7 +17,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -80,24 +80,13 @@ pub struct ConsentRequest {
 }
 
 /// An agent the user let in, as the settings list it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
     pub id: String,
     pub name: String,
     pub verified_host: Option<String>,
     /// Seconds since the Unix epoch.
     pub last_used_at: u64,
-}
-
-impl From<&Grant> for Agent {
-    fn from(grant: &Grant) -> Self {
-        Self {
-            id: grant.id.clone(),
-            name: grant.name.clone(),
-            verified_host: grant.verified_host.clone(),
-            last_used_at: grant.last_used_at,
-        }
-    }
 }
 
 /// An OAuth error: the HTTP status, the error code, and what went wrong.
@@ -113,7 +102,7 @@ impl OAuthError {
         Self { status, error, description: description.into() }
     }
 
-    fn bad(error: &'static str, description: impl Into<String>) -> Self {
+    pub(crate) fn bad(error: &'static str, description: impl Into<String>) -> Self {
         Self::new(400, error, description)
     }
 
@@ -181,17 +170,15 @@ struct Client {
 /// One approval: an agent, and its refresh token.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Grant {
-    id: String,
+    #[serde(flatten)]
+    agent: Agent,
     /// The Matrix account it was given for; `None` from before this was
     /// kept, taken to be the next one used.
     #[serde(default)]
     account: Option<String>,
     client_id: String,
-    name: String,
-    verified_host: Option<String>,
     resource: String,
     created_at: u64,
-    last_used_at: u64,
     /// The `last_used_at` saved last.
     #[serde(skip)]
     saved_used_at: u64,
@@ -207,12 +194,9 @@ struct Access {
 }
 
 struct Code {
-    client_id: String,
-    redirect_uri: String,
+    approval: Approval,
     challenge: String,
     resource: String,
-    name: String,
-    verified_host: Option<String>,
     expires: Instant,
 }
 
@@ -261,7 +245,7 @@ struct Snapshot {
 /// A lock's data even if a thread panicked holding it: every change to it
 /// is complete or not made, so none is half-done, and one panic mustn't
 /// take every later request and the settings page with it.
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
@@ -342,7 +326,7 @@ impl Authority {
             .agents
             .iter()
             .filter(|grant| grant.account.is_none() || grant.account == state.account)
-            .map(Agent::from)
+            .map(|grant| grant.agent.clone())
             .collect();
         agents.sort_by_key(|agent| std::cmp::Reverse(agent.last_used_at));
         agents
@@ -352,11 +336,9 @@ impl Authority {
     pub fn forget(&self, agent: &str) {
         tracing::info!(target: "action", "AI agents: disconnect an agent");
         let mut state = self.lock_state();
-        state.saved.agents.retain(|grant| grant.id != agent);
+        state.saved.agents.retain(|grant| grant.agent.id != agent);
         state.access.retain(|_, access| access.agent != agent);
-        let snapshot = self.snapshot(&mut state);
-        drop(state);
-        self.persist(snapshot).ok();
+        self.save(state).ok();
     }
 
     /// What agents may do beyond reading messages: download files, where
@@ -374,18 +356,14 @@ impl Authority {
         tracing::info!(target: "action", "AI agents: may download files {files}");
         let mut state = self.lock_state();
         state.saved.files = files;
-        let snapshot = self.snapshot(&mut state);
-        drop(state);
-        self.persist(snapshot).ok();
+        self.save(state).ok();
     }
 
     pub fn set_sending(&self, sending: Sending) {
         tracing::info!(target: "action", "AI agents: may send {sending:?}");
         let mut state = self.lock_state();
         state.saved.sending = sending;
-        let snapshot = self.snapshot(&mut state);
-        drop(state);
-        self.persist(snapshot).ok();
+        self.save(state).ok();
     }
 
     /// The rooms (IDs) hidden from agents, in the order they were hidden.
@@ -403,9 +381,7 @@ impl Authority {
                 rooms.push(room_id.to_owned());
             }
         }
-        let snapshot = self.snapshot(&mut state);
-        drop(state);
-        self.persist(snapshot).ok();
+        self.save(state).ok();
     }
 
     /// Show a hidden room to agents again.
@@ -413,9 +389,7 @@ impl Authority {
         tracing::info!(target: "action", "AI agents: show room {room_id}");
         let mut state = self.lock_state();
         state.saved.hidden_rooms.retain(|room| room != room_id);
-        let snapshot = self.snapshot(&mut state);
-        drop(state);
-        self.persist(snapshot).ok();
+        self.save(state).ok();
     }
 
     /// Why the list of agents could not be saved, if it couldn't: then
@@ -431,17 +405,15 @@ impl Authority {
         let now = Instant::now();
         state.access.retain(|_, access| access.expires > now);
         let agent = state.access.get(&hash(token))?.agent.clone();
-        let grant = state.grant_mut(|grant| grant.id == agent)?;
+        let grant = state.grant_mut(|grant| grant.agent.id == agent)?;
         if !resources.contains(&grant.resource) {
             return None;
         }
-        grant.last_used_at = unix_now();
-        let due = grant.last_used_at >= grant.saved_used_at + SAVE_USED_EVERY;
-        let agent = Agent::from(&*grant);
-        let snapshot = due.then(|| self.snapshot(&mut state));
-        drop(state);
-        if let Some(snapshot) = snapshot {
-            self.persist(snapshot).ok();
+        grant.agent.last_used_at = unix_now();
+        let due = grant.agent.last_used_at >= grant.saved_used_at + SAVE_USED_EVERY;
+        let agent = grant.agent.clone();
+        if due {
+            self.save(state).ok();
         }
         Some(agent)
     }
@@ -580,18 +552,9 @@ impl Authority {
             let mut state = this.lock_state();
             let outcome = if allowed {
                 let code = random_token();
-                state.codes.insert(
-                    hash(&code),
-                    Code {
-                        client_id: approval.client_id,
-                        redirect_uri: approval.redirect_uri,
-                        challenge,
-                        resource,
-                        name: approval.name,
-                        verified_host: approval.verified_host,
-                        expires: Instant::now() + CODE_TTL,
-                    },
-                );
+                state
+                    .codes
+                    .insert(hash(&code), Code { approval, challenge, resource, expires: Instant::now() + CODE_TTL });
                 Ok(code)
             } else {
                 Err(())
@@ -609,15 +572,11 @@ impl Authority {
         let mut state = self.lock_state();
         let pending = state.pending.get(id)?;
         let Some(outcome) = &pending.outcome else { return Some(Wait::Waiting) };
-        let url = match outcome {
-            Ok(code) => redirect_with(&pending.redirect, &[("code", code)], pending.state.as_deref(), &pending.issuer),
-            Err(()) => redirect_with(
-                &pending.redirect,
-                &[("error", "access_denied"), ("error_description", "the user did not allow it")],
-                pending.state.as_deref(),
-                &pending.issuer,
-            ),
+        let params: &[(&str, &str)] = match outcome {
+            Ok(code) => &[("code", code)],
+            Err(()) => &[("error", "access_denied"), ("error_description", "the user did not allow it")],
         };
+        let url = redirect_with(&pending.redirect, params, pending.state.as_deref(), &pending.issuer);
         state.pending.remove(id);
         Some(Wait::Done(url))
     }
@@ -637,7 +596,8 @@ impl Authority {
                 let code = state.codes.remove(&hash(code)).filter(|code| code.expires > Instant::now());
                 let invalid = || OAuthError::bad("invalid_grant", "the code is wrong, used or expired");
                 let code = code.ok_or_else(invalid)?;
-                if code.client_id != client_id || field("redirect_uri").is_some_and(|uri| uri != code.redirect_uri) {
+                let asked = &code.approval;
+                if asked.client_id != client_id || field("redirect_uri").is_some_and(|uri| uri != asked.redirect_uri) {
                     return Err(invalid());
                 }
                 if !is_pkce(verifier) || pkce_challenge(verifier) != code.challenge {
@@ -651,37 +611,33 @@ impl Authority {
                 };
                 let refresh = format!("wcr_{}", random_token());
                 let now = unix_now();
+                let Approval { client_id, name, verified_host, .. } = code.approval;
                 let grant = Grant {
-                    id: random_token(),
+                    agent: Agent { id: random_token(), name, verified_host, last_used_at: now },
                     account: Some(account),
-                    client_id: code.client_id,
-                    name: code.name,
-                    verified_host: code.verified_host,
+                    client_id,
                     resource: code.resource,
                     created_at: now,
-                    last_used_at: now,
                     saved_used_at: 0,
                     refresh: hash(&refresh),
                     previous_refresh: None,
                 };
                 if state.saved.agents.len() >= MAX_AGENTS {
                     let oldest =
-                        state.saved.agents.iter().enumerate().min_by_key(|(_, g)| g.last_used_at).map(|(i, _)| i);
+                        state.saved.agents.iter().enumerate().min_by_key(|(_, g)| g.agent.last_used_at).map(|(i, _)| i);
                     if let Some(oldest) = oldest {
                         let gone = state.saved.agents.remove(oldest);
-                        state.access.retain(|_, access| access.agent != gone.id);
+                        state.access.retain(|_, access| access.agent != gone.agent.id);
                     }
                 }
-                let id = grant.id.clone();
+                let id = grant.agent.id.clone();
                 let reply = self.issue(&mut state, &id, refresh);
                 state.saved.agents.push(grant);
                 // Not let in unless it can be let go again after a restart.
                 // Nobody has the tokens until this returns.
-                let snapshot = self.snapshot(&mut state);
-                drop(state);
-                if let Err(error) = self.persist(snapshot) {
+                if let Err(error) = self.save(state) {
                     let mut state = self.lock_state();
-                    state.saved.agents.retain(|grant| grant.id != id);
+                    state.saved.agents.retain(|grant| grant.agent.id != id);
                     state.access.retain(|_, access| access.agent != id);
                     return Err(OAuthError::new(503, "temporarily_unavailable", error));
                 }
@@ -697,15 +653,13 @@ impl Authority {
                 {
                     // Used before: someone else has it too. Nobody keeps it.
                     let gone = state.saved.agents.remove(copied);
-                    state.access.retain(|_, access| access.agent != gone.id);
-                    let snapshot = self.snapshot(&mut state);
-                    drop(state);
-                    self.persist(snapshot).ok();
+                    state.access.retain(|_, access| access.agent != gone.agent.id);
+                    self.save(state).ok();
                     tracing::warn!("an AI agent's refresh token was used twice; it has to be approved again");
                     return Err(invalid());
                 }
                 let grant = state.grant_mut(|grant| grant.refresh == token).ok_or_else(invalid)?;
-                let idle = Duration::from_secs(unix_now().saturating_sub(grant.last_used_at));
+                let idle = Duration::from_secs(unix_now().saturating_sub(grant.agent.last_used_at));
                 if grant.client_id != client_id || idle > IDLE_LIMIT {
                     return Err(invalid());
                 }
@@ -714,13 +668,11 @@ impl Authority {
                 }
                 let refresh = format!("wcr_{}", random_token());
                 grant.previous_refresh = Some(std::mem::replace(&mut grant.refresh, hash(&refresh)));
-                grant.last_used_at = unix_now();
-                let id = grant.id.clone();
+                grant.agent.last_used_at = unix_now();
+                let id = grant.agent.id.clone();
                 let reply = self.issue(&mut state, &id, refresh);
                 // Unsaved, the agent has to be let in again after a restart.
-                let snapshot = self.snapshot(&mut state);
-                drop(state);
-                self.persist(snapshot).ok();
+                self.save(state).ok();
                 Ok(reply)
             }
             Some(_) => Err(OAuthError::bad("unsupported_grant_type", "use authorization_code or refresh_token")),
@@ -734,7 +686,7 @@ impl Authority {
         let state = self.lock_state();
         let agent = match state.access.get(&token) {
             Some(access) => Some(access.agent.clone()),
-            None => state.saved.agents.iter().find(|g| g.refresh == token).map(|g| g.id.clone()),
+            None => state.saved.agents.iter().find(|g| g.refresh == token).map(|g| g.agent.id.clone()),
         };
         drop(state);
         if let Some(agent) = agent {
@@ -803,8 +755,15 @@ impl Authority {
         Ok(document)
     }
 
-    fn lock_state(&self) -> std::sync::MutexGuard<'_, State> {
+    fn lock_state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
+    }
+
+    /// Save the list as `state` has it, once its lock is let go.
+    fn save(&self, mut state: MutexGuard<State>) -> Result<(), String> {
+        let snapshot = self.snapshot(&mut state);
+        drop(state);
+        self.persist(snapshot)
     }
 
     /// The list as it is now: the clients agents were let in by, the
@@ -812,21 +771,10 @@ impl Authority {
     /// by [`Self::persist`] after it is let go.
     fn snapshot(&self, state: &mut State) -> Snapshot {
         for grant in &mut state.saved.agents {
-            grant.saved_used_at = grant.last_used_at;
+            grant.saved_used_at = grant.agent.last_used_at;
         }
-        let saved = &state.saved;
-        let kept = Saved {
-            clients: saved
-                .clients
-                .iter()
-                .filter(|client| saved.agents.iter().any(|grant| grant.client_id == client.id))
-                .cloned()
-                .collect(),
-            agents: saved.agents.clone(),
-            files: saved.files,
-            sending: saved.sending,
-            hidden_rooms: saved.hidden_rooms.clone(),
-        };
+        let mut kept = state.saved.clone();
+        kept.clients.retain(|client| kept.agents.iter().any(|grant| grant.client_id == client.id));
         state.generation += 1;
         Snapshot { generation: state.generation, bytes: serde_json::to_vec(&kept) }
     }

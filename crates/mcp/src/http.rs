@@ -53,6 +53,8 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const CONNECTION_LIFETIME: Duration = Duration::from_secs(10 * 60);
 const HEADER_MISMATCH: i64 = -32020;
 
+/// What the routes share: what agents ask is written to `log`; the
+/// listener is on 127.0.0.1:`port`.
 struct Shared<B> {
     server: Arc<Server<B>>,
     authority: Arc<Authority>,
@@ -60,15 +62,11 @@ struct Shared<B> {
     port: u16,
 }
 
-/// The server's routes, for a listener on 127.0.0.1:`port`; what agents
-/// ask is written to `log`.
-fn router<B: Backend>(
-    server: Arc<Server<B>>,
-    authority: Arc<Authority>,
-    log: Option<Arc<AuditLog>>,
-    port: u16,
-) -> Router {
-    let shared = Arc::new(Shared { server, authority, log, port });
+/// The state a route gets.
+type App<B> = State<Arc<Shared<B>>>;
+
+fn router<B: Backend>(shared: Shared<B>) -> Router {
+    let port = shared.port;
     Router::new()
         .route("/mcp", post(mcp::<B>).get(not_allowed).delete(not_allowed))
         .route("/.well-known/oauth-protected-resource", get(resource_metadata))
@@ -82,7 +80,7 @@ fn router<B: Backend>(
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(middleware::from_fn(time_limit))
         .layer(middleware::from_fn_with_state(port, local_only))
-        .with_state(shared)
+        .with_state(Arc::new(shared))
 }
 
 /// Serve on `listener` (bound to 127.0.0.1) until the future is dropped,
@@ -95,7 +93,7 @@ pub async fn serve<B: Backend>(
 ) -> std::io::Result<()> {
     let port = listener.local_addr()?.port();
     tracing::info!(port, "AI agents can connect");
-    let router = router(server, authority, log, port);
+    let router = router(Shared { server, authority, log, port });
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut connections = JoinSet::new();
     loop {
@@ -203,13 +201,9 @@ async fn server_metadata(headers: HeaderMap) -> Response {
     })))
 }
 
-async fn register<B: Backend>(State(shared): State<Arc<Shared<B>>>, body: Bytes) -> Response {
+async fn register<B: Backend>(State(shared): App<B>, body: Bytes) -> Response {
     let Ok(request) = serde_json::from_slice::<Value>(&body) else {
-        return oauth_error(OAuthError {
-            status: 400,
-            error: "invalid_client_metadata",
-            description: "not JSON".into(),
-        });
+        return oauth_error(OAuthError::bad("invalid_client_metadata", "not JSON"));
     };
     match shared.authority.register(&request) {
         Ok(client) => (StatusCode::CREATED, no_store(Json(client))).into_response(),
@@ -218,7 +212,7 @@ async fn register<B: Backend>(State(shared): State<Arc<Shared<B>>>, body: Bytes)
 }
 
 async fn authorize<B: Backend>(
-    State(shared): State<Arc<Shared<B>>>,
+    State(shared): App<B>,
     headers: HeaderMap,
     Query(params): Query<AuthorizeParams>,
 ) -> Response {
@@ -244,7 +238,7 @@ struct WaitParams {
 
 /// The page the browser shows while the user decides in the app; it looks
 /// again every second, then goes back to the agent.
-async fn wait<B: Backend>(State(shared): State<Arc<Shared<B>>>, Query(params): Query<WaitParams>) -> Response {
+async fn wait<B: Backend>(State(shared): App<B>, Query(params): Query<WaitParams>) -> Response {
     match shared.authority.wait(&params.request) {
         Some(Wait::Done(url)) => Redirect::to(&url).into_response(),
         Some(Wait::Waiting) => page(
@@ -258,27 +252,21 @@ async fn wait<B: Backend>(State(shared): State<Arc<Shared<B>>>, Query(params): Q
     }
 }
 
-async fn token<B: Backend>(
-    State(shared): State<Arc<Shared<B>>>,
-    Form(form): Form<HashMap<String, String>>,
-) -> Response {
+async fn token<B: Backend>(State(shared): App<B>, Form(form): Form<HashMap<String, String>>) -> Response {
     match shared.authority.token(&form) {
         Ok(tokens) => no_store(Json(tokens)),
         Err(error) => oauth_error(error),
     }
 }
 
-async fn revoke<B: Backend>(
-    State(shared): State<Arc<Shared<B>>>,
-    Form(form): Form<HashMap<String, String>>,
-) -> Response {
+async fn revoke<B: Backend>(State(shared): App<B>, Form(form): Form<HashMap<String, String>>) -> Response {
     if let Some(token) = form.get("token") {
         shared.authority.revoke(token);
     }
     StatusCode::OK.into_response()
 }
 
-async fn mcp<B: Backend>(State(shared): State<Arc<Shared<B>>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn mcp<B: Backend>(State(shared): App<B>, headers: HeaderMap, body: Bytes) -> Response {
     let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
