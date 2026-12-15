@@ -43,20 +43,17 @@ impl Notice {
     pub fn render(&self) -> Option<impl IntoElement + use<>> {
         let text = self.text.clone()?;
         let id = SharedString::from(format!("notice-{text}"));
+        let pill = div().max_w(px(520.)).px_4().py_2().rounded_lg().bg(theme::pill_bg()).border_1();
+        let pill = pill.border_color(theme::divider()).text_body().child(text);
         Some(
-            div().absolute().bottom(px(90.)).left_0().right_0().flex().justify_center().child(motion::rise_in(
-                id,
-                div()
-                    .max_w(px(520.))
-                    .px_4()
-                    .py_2()
-                    .rounded_lg()
-                    .bg(theme::pill_bg())
-                    .border_1()
-                    .border_color(theme::divider())
-                    .text_body()
-                    .child(text),
-            )),
+            div()
+                .absolute()
+                .bottom(px(90.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(motion::rise_in(id, pill)),
         )
     }
 }

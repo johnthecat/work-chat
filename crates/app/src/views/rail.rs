@@ -27,32 +27,16 @@ use crate::theme::TextScale as _;
 pub const WIDTH: f32 = 84.;
 
 pub fn render(list: &ChatList, _: &mut Window, cx: &mut Context<ChatList>) -> impl IntoElement {
-    let current = list.folder().clone();
-    let mut items: Vec<AnyElement> = vec![
-        item(
-            "folder-all",
-            t!("common-all-chats"),
-            Icon::new(IconName::Inbox).size(px(26.)).into_any_element(),
-            Folder::All,
-            &current,
-            list.unread_in(&Folder::All),
-            cx,
-        ),
-        item(
-            "folder-people",
-            t!("common-people"),
-            Icon::new(IconName::User).size(px(26.)).into_any_element(),
-            Folder::People,
-            &current,
-            list.unread_in(&Folder::People),
-            cx,
-        ),
+    let fixed = [
+        ("folder-all", t!("common-all-chats"), IconName::Inbox, Folder::All),
+        ("folder-people", t!("common-people"), IconName::User, Folder::People),
     ];
+    let mut items: Vec<AnyElement> = (fixed.into_iter())
+        .map(|(id, label, icon, folder)| item(list, id, label, Icon::new(icon).size(px(26.)), folder, cx))
+        .collect();
     for (ix, space) in list.spaces().iter().enumerate() {
-        let folder = Folder::Space(space.id.clone());
-        let unread = list.unread_in(&folder);
-        let icon = avatar(space.id.as_str(), &space.name, space.avatar.as_ref(), px(34.), cx).into_any_element();
-        items.push(item(("folder-space", ix), &space.name, icon, folder, &current, unread, cx));
+        let icon = avatar(space.id.as_str(), &space.name, space.avatar.as_ref(), px(34.), cx);
+        items.push(item(list, ("folder-space", ix), &space.name, icon, Folder::Space(space.id.clone()), cx));
     }
 
     v_flex()
@@ -123,16 +107,16 @@ fn entry(id: impl Into<ElementId>, icon: impl IntoElement, label: impl Into<Shar
         .child(div().text_caption().max_w(px(76.)).truncate().child(label.into()))
 }
 
+/// A folder's entry, with a badge for its unread chats.
 fn item(
+    list: &ChatList,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     icon: impl IntoElement,
     folder: Folder,
-    current: &Folder,
-    unread: usize,
     cx: &mut Context<ChatList>,
 ) -> AnyElement {
-    let active = &folder == current;
+    let (active, unread) = (list.folder() == &folder, list.unread_in(&folder));
     let list = cx.entity().downgrade();
     let menu_folder = folder.clone();
     let color = if active { theme::link() } else { theme::text_muted() };

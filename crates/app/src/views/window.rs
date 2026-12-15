@@ -88,7 +88,7 @@ pub fn fullscreen(window: &Window) {
     #[cfg(target_os = "macos")]
     {
         use objc2_app_kit::NSWindowCollectionBehavior;
-        if let Some(ns_window) = mac::ns_window(window) {
+        if let Some((_, ns_window)) = mac::native(window) {
             ns_window.setCollectionBehavior(
                 ns_window.collectionBehavior() | NSWindowCollectionBehavior::FullScreenAuxiliary,
             );
@@ -110,13 +110,14 @@ pub mod mac {
     use objc2_app_kit::{NSView, NSWindow};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-    /// The NSWindow behind a gpui window.
-    pub fn ns_window(window: &gpui::Window) -> Option<Retained<NSWindow>> {
+    /// The NSView gpui draws a window in, and the NSWindow it is in.
+    pub fn native(window: &gpui::Window) -> Option<(Retained<NSView>, Retained<NSWindow>)> {
         let handle = HasWindowHandle::window_handle(window).ok()?;
         let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return None };
         // SAFETY: gpui's window handle is its NSView, alive as the window is.
         let view: Retained<NSView> = unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<NSView>()) }?;
-        view.window()
+        let ns_window = view.window()?;
+        Some((view, ns_window))
     }
 }
 

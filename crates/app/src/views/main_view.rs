@@ -8,8 +8,8 @@ use std::{
 use gpui::{
     AnyView, AnyWindowHandle, App, AppContext as _, Context, DispatchPhase, Entity, EventEmitter, HitboxBehavior,
     IntoElement, MouseButton, MouseDownEvent, NavigationDirection, ParentElement as _, Render, ScrollDelta,
-    ScrollEvent, SharedString, StyleRefinement, Styled as _, Task, TouchPhase, WeakEntity, Window, canvas, div,
-    prelude::FluentBuilder as _, px,
+    ScrollEvent, SharedString, StyleRefinement, Styled as _, Task, TouchPhase, WeakEntity, Window, WindowHandle,
+    canvas, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     Disableable as _,
@@ -21,6 +21,7 @@ use gpui_component::{
 use work_chat_core::{
     OwnedEventId, OwnedRoomId, OwnedUserId, RecoveryStatus, Session,
     alerts::{Alert, AlertKind},
+    call::{CallIntent, IncomingCall},
     links::{Permalink, RoomTarget},
     settings::NotificationContent,
     timeline::MediaItem,
@@ -41,6 +42,7 @@ use super::{
     profile::{ProfileEvent, ProfilePanel, ProfileTarget},
     recovery::{RecoveryDialog, RecoveryEvent, RecoveryMode},
     room_preview::{PreviewEvent, PreviewSource, RoomPreview},
+    room_settings::{RoomSettingsClosed, RoomSettingsDialog},
     settings::{self, Section, SettingsAction, SettingsEvent, SettingsView},
     space_home::{SpaceHome, SpaceHomeEvent},
     ui::{self, ListItem},
@@ -121,9 +123,9 @@ pub struct MainView {
     /// The settings window, while open: its view goes with it.
     settings: Option<(AnyWindowHandle, WeakEntity<SettingsView>)>,
     settings_opening: bool,
-    room_settings: Option<Entity<super::room_settings::RoomSettingsDialog>>,
+    room_settings: Option<Entity<RoomSettingsDialog>>,
     /// Someone is calling, until answered, declined or it stops ringing.
-    incoming_call: Option<(work_chat_core::call::IncomingCall, Task<()>)>,
+    incoming_call: Option<(IncomingCall, Task<()>)>,
     /// Setting up key backup, or resetting the identity.
     recovery_dialog: Option<Entity<RecoveryDialog>>,
     /// This user's live location shares, kept going across chats.
@@ -168,10 +170,8 @@ impl MainView {
         let chat_list = cx.new(|cx| ChatList::new(&session, window, cx));
         cx.subscribe_in(&chat_list, window, Self::on_chat_list).detach();
         let live_shares = cx.new(|_| LiveShares::new(session.clone()));
-        cx.subscribe(&live_shares, |this, _, LiveShareFailed(message), cx| {
-            this.show_notice(message.clone(), cx);
-        })
-        .detach();
+        cx.subscribe(&live_shares, |this, _, LiveShareFailed(message), cx| this.show_notice(message.clone(), cx))
+            .detach();
 
         let recovery_key =
             cx.new(|cx| InputState::new(window, cx).placeholder(t!("main-recovery-placeholder")).masked(true));
@@ -182,53 +182,48 @@ impl MainView {
         })
         .detach();
 
-        let recovery_task = runtime::follow(
-            cx,
-            || session.recovery_status(),
-            |this, status, cx| {
-                this.recovery = status;
-                cx.notify();
-            },
-        );
-
         let mut revoked = runtime::enter(cx, || session.revoked());
-        let revoked_task = cx.spawn(async move |this, cx| {
-            if revoked.next().await.is_some() {
-                notify::clear_all();
-                this.update(cx, |_, cx| cx.emit(SignedOut { notice: Some(t!("main-signed-out-by-server")) })).ok();
-            }
-        });
-
-        let verified_task = runtime::follow(
-            cx,
-            || session.device_verified(),
-            move |this, verified, cx| {
-                this.device_verified = verified;
-                cx.notify();
-            },
-        );
-
-        let requests_task =
-            runtime::follow_in(window, cx, || session.verification_requests(), Self::incoming_verification);
-
-        // When the homeserver can't be asked, calls are offered anyway: a
-        // call that fails says why, a missing button doesn't.
-        let calls_available_task = runtime::run(
-            cx,
-            {
-                let session = session.clone();
-                async move { Ok(session.calls_available().await) }
-            },
-            |_, available, cx| cx.set_global(CallsAvailable(available.ok().flatten().unwrap_or(true))),
-        );
-
-        let calls_task = runtime::follow_in(window, cx, || session.incoming_calls(), Self::ring);
-        let alerts_task = runtime::follow_in(window, cx, || session.alerts(), Self::alert);
+        let calls_available = {
+            let session = session.clone();
+            async move { Ok(session.calls_available().await) }
+        };
+        let tasks = vec![
+            runtime::follow(
+                cx,
+                || session.recovery_status(),
+                |this, status, cx| {
+                    this.recovery = status;
+                    cx.notify();
+                },
+            ),
+            cx.spawn(async move |this, cx| {
+                if revoked.next().await.is_some() {
+                    notify::clear_all();
+                    this.update(cx, |_, cx| cx.emit(SignedOut { notice: Some(t!("main-signed-out-by-server")) })).ok();
+                }
+            }),
+            runtime::follow(
+                cx,
+                || session.device_verified(),
+                |this, verified, cx| {
+                    this.device_verified = verified;
+                    cx.notify();
+                },
+            ),
+            runtime::follow_in(window, cx, || session.verification_requests(), Self::incoming_verification),
+            // When the homeserver can't be asked, calls are offered anyway: a
+            // call that fails says why, a missing button doesn't.
+            runtime::run(cx, calls_available, |_, available, cx| {
+                cx.set_global(CallsAvailable(available.ok().flatten().unwrap_or(true)))
+            }),
+            runtime::follow_in(window, cx, || session.incoming_calls(), Self::ring),
+            runtime::follow_in(window, cx, || session.alerts(), Self::alert),
+        ];
 
         cx.subscribe_in(&notify::clicks(cx), window, |this, _, NotificationClicked(room_id), window, cx| {
             cx.activate(true);
             window.activate_window();
-            this.chat_list.update(cx, |list, cx| list.open_room(room_id, cx));
+            this.open_room(room_id, cx);
         })
         .detach();
         // The settings and viewer windows go with this screen: closed with
@@ -276,19 +271,10 @@ impl MainView {
             profile_opened: Instant::now(),
             back_swipe: None,
             release_from: None,
-            _tasks: vec![
-                recovery_task,
-                revoked_task,
-                verified_task,
-                requests_task,
-                alerts_task,
-                calls_task,
-                calls_available_task,
-            ],
+            _tasks: tasks,
         }
     }
 
-    /// Everything the chat list (and the settings menu in the rail) asks for.
     fn on_chat_list(
         this: &mut Self,
         list: &Entity<ChatList>,
@@ -311,19 +297,17 @@ impl MainView {
                 }
                 this.close_chat(cx);
                 this.space_home = None;
-                let session = this.session.clone();
-                let room = room.clone();
+                let (session, shares, room) = (this.session.clone(), this.live_shares.clone(), room.clone());
                 let draft = this.chat_list.update(cx, |list, cx| list.take_draft(&room.id, cx));
-                let shares = this.live_shares.clone();
+                // A link to a message goes to it; otherwise back to where
+                // the chat was left.
+                let linked = this.pending_reveal.as_ref().is_some_and(|(id, ..)| id == &room.id);
+                let spot = this.scroll_spots.remove(&room.id).filter(|_| !linked);
                 let chat = cx.new(|cx| ChatView::new(session, room, shares, window, cx));
                 if let Some(draft) = draft {
                     chat.update(cx, |chat, cx| chat.set_draft(draft, window, cx));
                 }
-                // A link to a message goes to it; otherwise back to where
-                // the chat was left.
-                let room_id = chat.read(cx).room.id.clone();
-                let linked = this.pending_reveal.as_ref().is_some_and(|(id, ..)| id == &room_id);
-                if let Some(spot) = this.scroll_spots.remove(&room_id).filter(|_| !linked) {
+                if let Some(spot) = spot {
                     chat.update(cx, |chat, cx| chat.restore(spot, cx));
                 }
                 cx.subscribe_in(&chat, window, |this, chat, event, window, cx| {
@@ -335,9 +319,7 @@ impl MainView {
                 this.reveal_pending(cx);
                 cx.notify();
             }
-            ChatListEvent::OpenPublicRoom(card) => {
-                this.show_preview(PreviewSource::Card(card.clone()), cx);
-            }
+            ChatListEvent::OpenPublicRoom(card) => this.show_preview(PreviewSource::Card(card.clone()), cx),
             ChatListEvent::OpenSpaceHome { space, focus } => {
                 this.close_chat(cx);
                 this.preview = None;
@@ -351,9 +333,7 @@ impl MainView {
                         let (space, focus) = (space.clone(), focus.clone());
                         let home = cx.new(|cx| SpaceHome::new(session, list, space, focus, cx));
                         cx.subscribe(&home, |this, _, event: &SpaceHomeEvent, cx| match event {
-                            SpaceHomeEvent::Open(room_id) => {
-                                this.chat_list.update(cx, |list, cx| list.open_room(room_id, cx));
-                            }
+                            SpaceHomeEvent::Open(room_id) => this.open_room(room_id, cx),
                             SpaceHomeEvent::Failed(message) => this.show_notice(message.clone(), cx),
                         })
                         .detach();
@@ -371,8 +351,12 @@ impl MainView {
                     .map_or_else(|| space.to_string(), |entry| entry.name.clone());
                 let (session, space) = (this.session.clone(), space.clone());
                 let dialog = cx.new(|cx| LeaveSpaceDialog::new(session, space, name, cx));
-                cx.subscribe(&dialog, |this, _, event: &LeaveSpaceEvent, cx| {
-                    if let LeaveSpaceEvent::Left(space) = event {
+                this.show_dialog(
+                    |this| &mut this.leave_space,
+                    dialog,
+                    cx,
+                    |this, event, cx| {
+                        let LeaveSpaceEvent::Left(space) = event else { return };
                         if this.space_home.as_ref().is_some_and(|home| &home.read(cx).space == space) {
                             this.space_home = None;
                         }
@@ -381,13 +365,8 @@ impl MainView {
                                 list.set_folder(Folder::All, cx);
                             }
                         });
-                    }
-                    this.leave_space = None;
-                    cx.notify();
-                })
-                .detach();
-                this.leave_space = Some(dialog);
-                cx.notify();
+                    },
+                );
             }
             ChatListEvent::ShowList => {
                 let chat_open = this.chat.is_some() || this.preview.is_some();
@@ -398,21 +377,14 @@ impl MainView {
             ChatListEvent::NewSpace => {
                 this.open_edit(EditTarget::NewSpace, vec![Field::text(t!("common-name"), String::new())], window, cx);
             }
-            ChatListEvent::StartChat(mode) => {
-                this.open_picker(mode.clone(), window, cx);
-            }
-            ChatListEvent::OpenPerson(user_id) => {
-                this.open_person(user_id.clone(), window, cx);
-            }
+            ChatListEvent::StartChat(mode) => this.open_picker(mode.clone(), window, cx),
+            ChatListEvent::OpenPerson(user_id) => this.open_person(user_id.clone(), window, cx),
             ChatListEvent::OpenMessage(hit) => {
                 this.pending_reveal = Some((hit.room_id.clone(), hit.event_id.clone(), hit.thread_root.clone()));
-                let room_id = hit.room_id.clone();
-                this.chat_list.update(cx, |list, cx| list.open_room(&room_id, cx));
+                this.open_room(&hit.room_id, cx);
             }
             ChatListEvent::Settings(action) => Self::settings_action(this, *action, window, cx),
-            ChatListEvent::ShowRoomInfo(room_id) => {
-                this.open_profile(ProfileTarget::Room(room_id.clone()), window, cx);
-            }
+            ChatListEvent::ShowRoomInfo(room_id) => this.open_profile(ProfileTarget::Room(room_id.clone()), window, cx),
             ChatListEvent::MeChanged => {
                 if let Some(settings) = this.settings.as_ref().and_then(|(_, view)| view.upgrade()) {
                     let me = list.read(cx).me().cloned();
@@ -465,16 +437,27 @@ impl MainView {
         }
     }
 
-    fn open_room_settings(&mut self, room_id: OwnedRoomId, window: &mut Window, cx: &mut Context<Self>) {
-        let session = self.session.clone();
-        let dialog = cx.new(|cx| super::room_settings::RoomSettingsDialog::new(session, room_id, window, cx));
-        cx.subscribe(&dialog, |this, _, _: &super::room_settings::RoomSettingsClosed, cx| {
-            this.room_settings = None;
+    /// Shows `dialog` in its `slot` until it says anything; it goes then,
+    /// and `then` hears what it said.
+    fn show_dialog<D: EventEmitter<E>, E: 'static>(
+        &mut self,
+        slot: fn(&mut Self) -> &mut Option<Entity<D>>,
+        dialog: Entity<D>,
+        cx: &mut Context<Self>,
+        then: impl Fn(&mut Self, &E, &mut Context<Self>) + 'static,
+    ) {
+        cx.subscribe(&dialog, move |this, _, event, cx| {
+            *slot(this) = None;
+            then(this, event, cx);
             cx.notify();
         })
         .detach();
-        self.room_settings = Some(dialog);
+        *slot(self) = Some(dialog);
         cx.notify();
+    }
+
+    fn open_room(&mut self, room_id: &OwnedRoomId, cx: &mut Context<Self>) {
+        self.chat_list.update(cx, |list, cx| list.open_room(room_id, cx));
     }
 
     fn open_edit(&mut self, target: EditTarget, fields: Vec<Field>, window: &mut Window, cx: &mut Context<Self>) {
@@ -505,10 +488,8 @@ impl MainView {
             }
             EditEvent::Save(values) => {
                 let Some((_, target)) = &this.edit else { return };
-                let session = this.session.clone();
-                let target = target.clone();
+                let (session, target, values) = (this.session.clone(), target.clone(), values.clone());
                 let own_profile = matches!(target, EditTarget::Profile);
-                let values = values.clone();
                 runtime::run(
                     cx,
                     async move {
@@ -547,13 +528,17 @@ impl MainView {
         cx.notify();
     }
 
+    fn report(&mut self, target: EditTarget, window: &mut Window, cx: &mut Context<Self>) {
+        let reason = Field::text(t!("main-report-reason"), String::new()).placeholder(t!("common-optional"));
+        self.open_edit(target, vec![reason], window, cx);
+    }
+
     /// Notes the one column a narrow window shows; a deeper one slides in
     /// over the last, a shallower one is shown under the last sliding out.
     fn track_single(&mut self, columns: Columns, width: f32) {
-        let pane = || self.chat.clone().map(AnyView::from).or_else(|| self.preview.clone().map(AnyView::from));
         let single = match columns {
             Columns::Info => self.profile.clone().map(|view| (Depth::Info, view.into())),
-            Columns::Chat if self.profile.is_none() => pane().map(|view| (Depth::Chat, view)),
+            Columns::Chat if self.profile.is_none() => self.chat_or_preview().map(|view| (Depth::Chat, view)),
             Columns::List if self.profile.is_none() => Some((Depth::List, self.chat_list.clone().into())),
             _ => None,
         };
@@ -565,11 +550,11 @@ impl MainView {
         self.single = single;
         let release_from = self.release_from.take();
         let Some((view, depth, out)) = slide else { return };
-        let from = match out {
-            true => release_from.unwrap_or(0.),
-            false => width,
-        };
-        self.start_slide(view, depth, out, from);
+        self.start_slide(view, depth, out, if out { release_from.unwrap_or(0.) } else { width });
+    }
+
+    fn chat_or_preview(&self) -> Option<AnyView> {
+        self.chat.clone().map(AnyView::from).or_else(|| self.preview.clone().map(AnyView::from))
     }
 
     /// Replaces any slide still going; each frame moves it (see
@@ -608,9 +593,7 @@ impl MainView {
     /// A trackpad scroll over the columns. Returns whether the swipe took
     /// it, so nothing under it scrolls.
     fn back_swipe_scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) -> bool {
-        let ScrollDelta::Pixels(delta) = event.delta else {
-            return false;
-        };
+        let ScrollDelta::Pixels(delta) = event.delta else { return false };
         match event.touch_phase {
             TouchPhase::Started => {
                 // Not while a column is still sliding.
@@ -621,9 +604,7 @@ impl MainView {
             TouchPhase::Moved => {
                 // After the fingers lift, the swipe keeps its momentum, which
                 // would scroll the list it uncovered sideways.
-                let Some(swipe) = self.back_swipe.as_mut() else {
-                    return false;
-                };
+                let Some(swipe) = self.back_swipe.as_mut() else { return false };
                 let moved = swipe.moved(delta);
                 if moved == Moved::Pulled {
                     cx.notify();
@@ -667,8 +648,7 @@ impl MainView {
                         if phase != DispatchPhase::Capture || !(ended || hitbox.should_handle_scroll(window)) {
                             return;
                         }
-                        let took = view.update(cx, |this, cx| this.back_swipe_scroll(event, cx)).unwrap_or(false);
-                        if took {
+                        if view.update(cx, |this, cx| this.back_swipe_scroll(event, cx)).unwrap_or(false) {
                             cx.stop_propagation();
                         }
                     }
@@ -723,37 +703,24 @@ impl MainView {
     ) {
         match event {
             ChatEvent::Back => self.back_to_list(cx),
-            ChatEvent::OpenUser(user_id) => {
-                let room_id = self.chat.as_ref().map(|chat| chat.read(cx).room.id.clone());
-                self.open_profile(ProfileTarget::User { user_id: user_id.clone(), room_id }, window, cx);
-            }
+            ChatEvent::OpenUser(user_id) => self.open_user(user_id.clone(), window, cx),
             ChatEvent::OpenRoomInfo => {
-                if let Some(chat) = &self.chat {
-                    let room_id = chat.read(cx).room.id.clone();
+                if let Some(room_id) = self.open_room_id(cx) {
                     self.open_profile(ProfileTarget::Room(room_id), window, cx);
                 }
             }
             ChatEvent::OpenMedia { item, is_video } => {
                 let mut gallery = chat.read(cx).media_gallery();
-                let index = match gallery.iter().position(|g| g.item.media.uri() == item.media.uri()) {
-                    Some(index) => index,
-                    None => {
-                        gallery = vec![GalleryItem {
-                            item: item.clone(),
-                            is_video: *is_video,
-                            sender_name: String::new(),
-                            timestamp: 0,
-                        }];
-                        0
-                    }
-                };
+                let index = gallery.iter().position(|g| g.item.media.uri() == item.media.uri()).unwrap_or_else(|| {
+                    let (item, is_video) = (item.clone(), *is_video);
+                    gallery = vec![GalleryItem { item, is_video, sender_name: String::new(), timestamp: 0 }];
+                    0
+                });
                 self.open_viewer(gallery, index, window, cx);
             }
             ChatEvent::VerifyUser(user_id) => self.verify_user(user_id.clone(), cx),
             ChatEvent::Report(event_id) => {
-                let room_id = chat.read(cx).room.id.clone();
-                let reason = Field::text(t!("main-report-reason"), String::new()).placeholder(t!("common-optional"));
-                self.open_edit(EditTarget::ReportMessage(room_id, event_id.clone()), vec![reason], window, cx);
+                self.report(EditTarget::ReportMessage(chat.read(cx).room.id.clone(), event_id.clone()), window, cx)
             }
             ChatEvent::Call(intent) => {
                 let room = chat.read(cx).room.clone();
@@ -761,15 +728,10 @@ impl MainView {
             }
             ChatEvent::OpenLink(link) => self.open_link(link.clone(), window, cx),
             ChatEvent::Forward { event_id, thread } => {
-                let encrypted_only = chat.read(cx).room.is_encrypted;
-                let source = chat.read(cx).room.id.clone();
-                let rooms: Vec<_> = self
-                    .chat_list
-                    .read(cx)
-                    .forward_targets(encrypted_only)
-                    .into_iter()
-                    .filter(|room| room.id != source)
-                    .collect();
+                let room = &chat.read(cx).room;
+                let (encrypted_only, source) = (room.is_encrypted, room.id.clone());
+                let targets = self.chat_list.read(cx).forward_targets(encrypted_only);
+                let rooms: Vec<_> = targets.into_iter().filter(|room| room.id != source).collect();
                 let dialog = cx.new(|cx| ForwardDialog::new(rooms, encrypted_only, window, cx));
                 cx.subscribe(&dialog, |this, _, event, cx| this.on_forward_event(event, cx)).detach();
                 self.forward = Some((dialog, event_id.clone(), thread.clone()));
@@ -794,23 +756,13 @@ impl MainView {
             move |window, cx| {
                 let view = cx.new(|cx| MediaViewer::new(session, gallery, index, window, cx));
                 let own = window.window_handle();
-                cx.subscribe(&view, {
-                    let main = main.clone();
-                    move |_, event: &ViewerEvent, cx| Self::on_viewer_event(&main, main_window, event, cx)
-                })
-                .detach();
+                let (on_event, on_release) = (main.clone(), main.clone());
+                cx.subscribe(&view, move |_, event, cx| Self::on_viewer_event(&on_event, main_window, event, cx))
+                    .detach();
                 // However the window goes: closed here, by the system, or
                 // as another window came forward.
-                cx.observe_release(&view, {
-                    let main = main.clone();
-                    move |_, cx| {
-                        main.update(cx, |this, _| {
-                            if this.viewer.as_ref().is_some_and(|(handle, _)| *handle == own) {
-                                this.viewer = None;
-                            }
-                        })
-                        .ok();
-                    }
+                cx.observe_release(&view, move |_, cx| {
+                    on_release.update(cx, |this, _| this.viewer.take_if(|(handle, _)| *handle == own)).ok();
                 })
                 .detach();
                 main.update(cx, |this, _| this.viewer = Some((own, view.downgrade()))).ok();
@@ -818,15 +770,29 @@ impl MainView {
             },
             cx,
         );
+        Self::opened(opening, |this| &mut this.viewer_opening, "the media viewer", Some(window::fullscreen), cx);
+    }
+
+    /// Once the window `opening` opens, or fails to: no longer opening
+    /// (`flag`), and `then` on it.
+    fn opened<R: 'static>(
+        opening: Task<anyhow::Result<WindowHandle<R>>>,
+        flag: fn(&mut Self) -> &mut bool,
+        what: &'static str,
+        then: Option<fn(&Window)>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
             let opened = opening.await;
             this.update(cx, |this, cx| {
-                this.viewer_opening = false;
+                *flag(this) = false;
                 match opened {
                     Ok(handle) => {
-                        handle.update(cx, |_, window, _| window::fullscreen(window)).ok();
+                        if let Some(then) = then {
+                            handle.update(cx, |_, window, _| then(window)).ok();
+                        }
                     }
-                    Err(error) => tracing::warn!("could not open the media viewer: {error:#}"),
+                    Err(error) => tracing::warn!("could not open {what}: {error:#}"),
                 }
             })
             .ok();
@@ -884,27 +850,14 @@ impl MainView {
             move |window, cx| {
                 let view = cx.new(|cx| SettingsView::new(session, me, section, window, cx));
                 let own = window.window_handle();
-                cx.subscribe(&view, {
-                    let main = main.clone();
-                    move |_, event: &SettingsEvent, cx| Self::on_settings_event(&main, own, event, cx)
-                })
-                .detach();
+                let on_event = main.clone();
+                cx.subscribe(&view, move |_, event, cx| Self::on_settings_event(&on_event, own, event, cx)).detach();
                 main.update(cx, |this, _| this.settings = Some((own, view.downgrade()))).ok();
                 view
             },
             cx,
         );
-        cx.spawn(async move |this, cx| {
-            let opened = opening.await;
-            this.update(cx, |this, _| {
-                this.settings_opening = false;
-                if let Err(error) = opened {
-                    tracing::warn!("could not open the settings window: {error:#}");
-                }
-            })
-            .ok();
-        })
-        .detach();
+        Self::opened(opening, |this| &mut this.settings_opening, "the settings window", None, cx);
     }
 
     /// What the settings window asks for: signing out, confirmed over it, or
@@ -935,26 +888,15 @@ impl MainView {
         } else {
             t!("main-sign-out-no-backup")
         };
-        let view = cx.entity().downgrade();
-        super::confirm(
-            window,
-            cx,
-            view,
-            t!("main-sign-out-title"),
-            description,
-            t!("common-sign-out"),
-            true,
-            |this, _, cx| {
-                this.close_settings(cx);
-                this.sign_out(cx);
-            },
-        );
+        let (view, title, ok) = (cx.entity().downgrade(), t!("main-sign-out-title"), t!("common-sign-out"));
+        super::confirm(window, cx, view, title, description, ok, true, |this, _, cx| {
+            this.close_settings(cx);
+            this.sign_out(cx);
+        });
     }
 
     fn close_settings(&mut self, cx: &mut App) {
-        if let Some((handle, _)) = self.settings.take() {
-            handle.update(cx, |_, window, _| window.remove_window()).ok();
-        }
+        close_window(self.settings.take(), cx);
     }
 
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -980,11 +922,13 @@ impl MainView {
             PickerMode::Invite { .. } => Vec::new(),
         };
         let picker = cx.new(|cx| PeoplePicker::new(session, mode, recent, window, cx));
-        cx.subscribe(&picker, |this, _, event, cx| {
-            this.picker = None;
-            match event {
+        self.show_dialog(
+            |this| &mut this.picker,
+            picker,
+            cx,
+            |this, event, cx| match event {
                 PickerEvent::Close => {}
-                PickerEvent::Open(room_id) => this.chat_list.update(cx, |list, cx| list.open_room(room_id, cx)),
+                PickerEvent::Open(room_id) => this.open_room(room_id, cx),
                 PickerEvent::Invited { failed } if failed.is_empty() => {
                     this.show_notice(t!("main-invitations-sent"), cx)
                 }
@@ -992,12 +936,8 @@ impl MainView {
                     let names: Vec<String> = failed.iter().map(ToString::to_string).collect();
                     this.show_notice(t!("main-invite-failed", names = names.join(", ")), cx)
                 }
-            }
-            cx.notify();
-        })
-        .detach();
-        self.picker = Some(picker);
-        cx.notify();
+            },
+        );
     }
 
     /// The chats one could pick, as the chat list has them: for a picker in
@@ -1037,11 +977,20 @@ impl MainView {
         chat.update(cx, |chat, cx| chat.reveal(event_id, thread_root, cx));
     }
 
+    fn open_room_id(&self, cx: &App) -> Option<OwnedRoomId> {
+        self.chat.as_ref().map(|chat| chat.read(cx).room.id.clone())
+    }
+
+    fn open_user(&mut self, user_id: OwnedUserId, window: &mut Window, cx: &mut Context<Self>) {
+        let room_id = self.open_room_id(cx);
+        self.open_profile(ProfileTarget::User { user_id, room_id }, window, cx);
+    }
+
     /// A person picked in search: their direct chat if there is one,
     /// otherwise their profile (with "Send message").
     fn open_person(&mut self, user_id: OwnedUserId, window: &mut Window, cx: &mut Context<Self>) {
         match self.session.existing_direct_chat(&user_id) {
-            Some(room_id) => self.chat_list.update(cx, |list, cx| list.open_room(&room_id, cx)),
+            Some(room_id) => self.open_room(&room_id, cx),
             None => self.open_profile(ProfileTarget::User { user_id, room_id: None }, window, cx),
         }
     }
@@ -1049,15 +998,14 @@ impl MainView {
     /// Open the direct chat with someone, creating it if needed.
     fn message_person(&mut self, user_id: OwnedUserId, cx: &mut Context<Self>) {
         if let Some(room_id) = self.session.existing_direct_chat(&user_id) {
-            self.chat_list.update(cx, |list, cx| list.open_room(&room_id, cx));
-            return;
+            return self.open_room(&room_id, cx);
         }
         let session = self.session.clone();
         runtime::run(
             cx,
             async move { session.direct_chat_with(&user_id).await },
             move |this, result, cx| match result {
-                Ok(room_id) => this.chat_list.update(cx, |list, cx| list.open_room(&room_id, cx)),
+                Ok(room_id) => this.open_room(&room_id, cx),
                 Err(error) => {
                     tracing::warn!("could not start the chat: {error:#}");
                     this.show_notice(t!("main-start-chat-failed", error = format!("{error:#}")), cx);
@@ -1071,14 +1019,9 @@ impl MainView {
     /// join), messages open their room and scroll to them.
     pub(crate) fn open_link(&mut self, link: Permalink, window: &mut Window, cx: &mut Context<Self>) {
         match link {
-            Permalink::User(user_id) => {
-                let room_id = self.chat.as_ref().map(|chat| chat.read(cx).room.id.clone());
-                self.open_profile(ProfileTarget::User { user_id, room_id }, window, cx);
-            }
+            Permalink::User(user_id) => self.open_user(user_id, window, cx),
             Permalink::Room { room, event, via } => {
-                let session = self.session.clone();
-                let target = room.clone();
-                let target_via = via.clone();
+                let (session, target, target_via) = (self.session.clone(), room.clone(), via.clone());
                 runtime::run(
                     cx,
                     async move { session.resolve_room(&target, target_via).await },
@@ -1087,7 +1030,7 @@ impl MainView {
                             if let Some(event) = event {
                                 this.pending_reveal = Some((room_id.clone(), event, None));
                             }
-                            this.chat_list.update(cx, |list, cx| list.open_room(&room_id, cx));
+                            this.open_room(&room_id, cx);
                         }
                         Ok(RoomTarget::Other { .. }) => this.show_preview(PreviewSource::Link { room, via }, cx),
                         Err(error) => this.show_notice(format!("{error:#}"), cx),
@@ -1098,7 +1041,6 @@ impl MainView {
         }
     }
 
-    /// The user's name or photo changed: show the new ones.
     fn own_profile_changed(&mut self, cx: &mut Context<Self>) {
         self.chat_list.update(cx, ChatList::reload_me);
     }
@@ -1108,10 +1050,7 @@ impl MainView {
         self.close_chat(cx);
         self.profile = None;
         let preview = super::room_preview::preview(&self.session, &self.chat_list, source, cx);
-        cx.subscribe(&preview, |this, _, PreviewEvent::Open(room_id), cx| {
-            this.chat_list.update(cx, |list, cx| list.open_room(room_id, cx));
-        })
-        .detach();
+        cx.subscribe(&preview, |this, _, PreviewEvent::Open(room_id), cx| this.open_room(room_id, cx)).detach();
         self.preview = Some(preview);
         cx.notify();
     }
@@ -1139,11 +1078,12 @@ impl MainView {
                     this.show_notice(notice, cx)
                 })
             }
-            ProfileEvent::Report(user_id) => {
-                let reason = Field::text(t!("main-report-reason"), String::new()).placeholder(t!("common-optional"));
-                this.open_edit(EditTarget::ReportUser(user_id.clone()), vec![reason], window, cx);
+            ProfileEvent::Report(user_id) => this.report(EditTarget::ReportUser(user_id.clone()), window, cx),
+            ProfileEvent::RoomSettings(room_id) => {
+                let (session, room_id) = (this.session.clone(), room_id.clone());
+                let dialog = cx.new(|cx| RoomSettingsDialog::new(session, room_id, window, cx));
+                this.show_dialog(|this| &mut this.room_settings, dialog, cx, |_, _: &RoomSettingsClosed, _| {});
             }
-            ProfileEvent::RoomSettings(room_id) => this.open_room_settings(room_id.clone(), window, cx),
             ProfileEvent::EditRoom { room_id, name, topic } => {
                 let fields = vec![
                     Field::text(t!("common-name"), name.clone()),
@@ -1169,8 +1109,7 @@ impl MainView {
     /// sent under, so no other kind of app is ever started this way.
     fn open_externally(&mut self, item: MediaItem, decrypted: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
         if let Some(path) = decrypted {
-            crate::external::open_file(&path);
-            return;
+            return crate::external::open_file(&path);
         }
         let session = self.session.clone();
         let decrypt = async move { session.decrypt_media_to_private_file(&item.media).await };
@@ -1200,11 +1139,8 @@ impl MainView {
         .detach();
     }
 
-    /// Close the photo or video viewer's window, if open.
     pub fn close_viewer(&mut self, cx: &mut App) {
-        if let Some((handle, _)) = self.viewer.take() {
-            handle.update(cx, |_, window, _| window.remove_window()).ok();
-        }
+        close_window(self.viewer.take(), cx);
     }
 
     fn sign_out(&mut self, cx: &mut Context<Self>) {
@@ -1236,8 +1172,7 @@ impl MainView {
             return;
         }
         // Already on screen.
-        let open = self.chat.as_ref().map(|chat| chat.read(cx).room.id.clone());
-        if window.is_window_active() && open.as_ref() == Some(&alert.room_id) {
+        if window.is_window_active() && self.open_room_id(cx).as_ref() == Some(&alert.room_id) {
             return;
         }
         let now = Instant::now();
@@ -1248,7 +1183,7 @@ impl MainView {
         notify::show(describe_alert(&alert, content));
     }
 
-    fn ring(&mut self, call: work_chat_core::call::IncomingCall, window: &mut Window, cx: &mut Context<Self>) {
+    fn ring(&mut self, call: IncomingCall, window: &mut Window, cx: &mut Context<Self>) {
         if self.incoming_call.is_some() {
             // One ringing call at a time; the other still shows in its chat.
             return;
@@ -1261,7 +1196,7 @@ impl MainView {
                 } else {
                     t!("main-calling", name = call.caller_name.as_str())
                 },
-                body: if call.video { t!("common-video-call") } else { t!("common-voice-call") },
+                body: call_kind(call.video),
                 room: Some(call.room_id.clone()),
             });
         }
@@ -1283,67 +1218,38 @@ impl MainView {
         let Some((call, _)) = self.incoming_call.take() else { return };
         cx.notify();
         if join {
-            super::call::open(
-                self.session.clone(),
-                call.room_id,
-                call.room_name,
-                work_chat_core::call::CallIntent::Join,
-                cx,
-            );
-            return;
+            return super::call::open(self.session.clone(), call.room_id, call.room_name, CallIntent::Join, cx);
         }
         let session = self.session.clone();
-        runtime::run(
-            cx,
-            async move { session.decline_call(&call.room_id, call.event_id).await },
-            |this, result, cx| {
-                if let Err(error) = result {
-                    this.show_notice(format!("{error:#}"), cx);
-                }
-            },
-        )
+        let decline = async move { session.decline_call(&call.room_id, call.event_id).await };
+        runtime::run(cx, decline, |this, result, cx| {
+            if let Err(error) = result {
+                this.show_notice(format!("{error:#}"), cx);
+            }
+        })
         .detach();
     }
 
     fn incoming_call_card(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (call, _) = self.incoming_call.as_ref()?;
+        let icon = gpui_component::Icon::new(if call.video { Lucide::Video } else { Lucide::Phone });
+        let caller = t!("main-calling", name = call.caller_name.as_str());
+        let row = ListItem::new("incoming-call-row")
+            .leading(icon.size(px(24.)).text_color(theme::link()))
+            .title(div().font_weight(gpui::FontWeight::SEMIBOLD).child(caller))
+            .detail(call_kind(call.video));
+        let answer = |id: &'static str, label: String, join: bool| {
+            Button::new(id).label(label).on_click(cx.listener(move |this, _, _, cx| this.answer_call(join, cx)))
+        };
+        let buttons = ui::buttons()
+            .child(answer("decline-call", t!("common-decline"), false).danger())
+            .child(answer("join-incoming-call", t!("common-join"), true).primary());
         Some(
-            div().absolute().top_4().right_4().child(
-                v_flex()
-                    .w(px(320.))
-                    .p_4()
-                    .gap_3()
-                    .map(theme::card)
-                    .child(
-                        ListItem::new("incoming-call-row")
-                            .leading(
-                                gpui_component::Icon::new(if call.video { Lucide::Video } else { Lucide::Phone })
-                                    .size(px(24.))
-                                    .text_color(theme::link()),
-                            )
-                            .title(
-                                div()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(t!("main-calling", name = call.caller_name.as_str())),
-                            )
-                            .detail(if call.video { t!("common-video-call") } else { t!("common-voice-call") }),
-                    )
-                    .child(
-                        ui::buttons()
-                            .child(
-                                Button::new("decline-call")
-                                    .danger()
-                                    .label(t!("common-decline"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.answer_call(false, cx))),
-                            )
-                            .child(
-                                Button::new("join-incoming-call")
-                                    .primary()
-                                    .label(t!("common-join"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.answer_call(true, cx))),
-                            ),
-                    ),
-            ),
+            div()
+                .absolute()
+                .top_4()
+                .right_4()
+                .child(v_flex().w(px(320.)).p_4().gap_3().map(theme::card).child(row).child(buttons)),
         )
     }
 
@@ -1372,13 +1278,7 @@ impl MainView {
 
     fn show_verification(&mut self, verification: Verification, cx: &mut Context<Self>) {
         let dialog = cx.new(|cx| VerificationDialog::new(verification, cx));
-        cx.subscribe(&dialog, |this, _, VerificationEvent::Close, cx| {
-            this.verification = None;
-            cx.notify();
-        })
-        .detach();
-        self.verification = Some(dialog);
-        cx.notify();
+        self.show_dialog(|this| &mut this.verification, dialog, cx, |_, _: &VerificationEvent, _| {});
     }
 
     /// Ask this account's other devices to verify this one.
@@ -1419,16 +1319,16 @@ impl MainView {
     fn open_recovery(&mut self, mode: RecoveryMode, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.session.clone();
         let dialog = cx.new(|cx| RecoveryDialog::new(session, mode, window, cx));
-        cx.subscribe(&dialog, |this, _, RecoveryEvent::Close(made_key), cx| {
-            this.recovery_dialog = None;
-            if *made_key {
-                this.show_notice(t!("main-backup-on"), cx);
-            }
-            cx.notify();
-        })
-        .detach();
-        self.recovery_dialog = Some(dialog);
-        cx.notify();
+        self.show_dialog(
+            |this| &mut this.recovery_dialog,
+            dialog,
+            cx,
+            |this, RecoveryEvent::Close(made_key), cx| {
+                if *made_key {
+                    this.show_notice(t!("main-backup-on"), cx);
+                }
+            },
+        );
     }
 
     fn recovery_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -1436,62 +1336,45 @@ impl MainView {
         let unverified = self.device_verified == Some(false);
         let no_backup = self.recovery == RecoveryStatus::NotSetUp && !unverified;
         (needs_key || unverified || no_backup).then(|| {
-            let description = match (unverified, needs_key) {
-                (true, true) => t!("main-verify-or-unlock-description"),
-                (true, false) => t!("main-verify-description"),
-                _ if no_backup => t!("main-backup-description"),
-                _ => t!("main-unlock-description"),
+            let (title, description) = match (unverified, needs_key) {
+                (true, true) => (t!("main-verify-title"), t!("main-verify-or-unlock-description")),
+                (true, false) => (t!("main-verify-title"), t!("main-verify-description")),
+                _ if no_backup => (t!("common-back-up-keys"), t!("main-backup-description")),
+                _ => (t!("main-unlock-title"), t!("main-unlock-description")),
             };
             ui::banner("recovery-banner")
                 .wrap()
-                .title(div().text_body().child(if unverified {
-                    t!("main-verify-title")
-                } else if no_backup {
-                    t!("common-back-up-keys")
-                } else {
-                    t!("main-unlock-title")
-                }))
+                .title(div().text_body().child(title))
                 // A failed unlock says why in place of the description.
                 .detail(match self.recovery_error.clone() {
                     Some(error) => ui::error(error).text_caption(),
                     None => ui::caption(description),
                 })
                 .when(unverified, |this| {
+                    let verify =
+                        Button::new("verify-device").icon(Lucide::ShieldCheck).label(t!("main-verify-with-device"));
                     this.child(
-                        Button::new("verify-device")
-                            .when(!needs_key, |button| button.primary())
-                            .when(needs_key, |button| button.outline())
-                            .icon(Lucide::ShieldCheck)
-                            .label(t!("main-verify-with-device"))
+                        verify
+                            .map(|button| if needs_key { button.outline() } else { button.primary() })
                             .loading(self.verify_busy)
                             .disabled(self.verify_busy || self.verification.is_some())
                             .on_click(cx.listener(|this, _, _, cx| this.verify_this_device(cx))),
                     )
                 })
                 .when(needs_key, |this| {
-                    this.child(div().w(px(280.)).child(Input::new(&self.recovery_key).disabled(self.recovery_busy)))
-                        .child(
-                            Button::new("recover")
-                                .primary()
-                                .label(t!("main-unlock"))
-                                .loading(self.recovery_busy)
-                                .disabled(self.recovery_busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.recover(cx))),
-                        )
-                        .child(
-                            Button::new("lost-key")
-                                .ghost()
-                                .label(t!("main-lost-key"))
-                                .disabled(self.recovery_busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_recovery(RecoveryMode::Reset, window, cx)
-                                })),
-                        )
+                    let busy = self.recovery_busy;
+                    let recover =
+                        Button::new("recover").primary().label(t!("main-unlock")).loading(busy).disabled(busy);
+                    let lost = Button::new("lost-key").ghost().label(t!("main-lost-key")).disabled(busy);
+                    this.child(div().w(px(280.)).child(Input::new(&self.recovery_key).disabled(busy)))
+                        .child(recover.on_click(cx.listener(|this, _, _, cx| this.recover(cx))))
+                        .child(lost.on_click(
+                            cx.listener(|this, _, window, cx| this.open_recovery(RecoveryMode::Reset, window, cx)),
+                        ))
                 })
                 .when(no_backup, |this| {
-                    this.child(Button::new("set-up-backup").primary().label(t!("common-set-up")).on_click(
-                        cx.listener(|this, _, window, cx| this.open_recovery(RecoveryMode::SetUp, window, cx)),
-                    ))
+                    let set_up = cx.listener(|this, _, window, cx| this.open_recovery(RecoveryMode::SetUp, window, cx));
+                    this.child(Button::new("set-up-backup").primary().label(t!("common-set-up")).on_click(set_up))
                 })
         })
     }
@@ -1504,9 +1387,7 @@ impl Render for MainView {
             .clone()
             .filter(|home| *self.chat_list.read(cx).folder() == Folder::Space(home.read(cx).space.clone()));
         // What fills the right side; each new one fades in.
-        let pane = (self.chat.clone().map(AnyView::from))
-            .or_else(|| self.preview.clone().map(AnyView::from))
-            .or_else(|| home.map(AnyView::from));
+        let pane = self.chat_or_preview().or_else(|| home.map(AnyView::from));
         let pane_id = pane.as_ref().map(AnyView::entity_id);
         if self.pane_shown.0 != pane_id {
             self.pane_shown = (pane_id, Instant::now());
@@ -1581,66 +1462,52 @@ impl Render for MainView {
             banner if columns.pane() => (banner, None),
             banner => (None, banner),
         };
-        let verification = self.verification.clone();
-        let forward = self.forward.as_ref().map(|(dialog, _, _)| dialog.clone());
-        let picker = self.picker.clone();
-        let notice = self.notice.render();
+        let pane = columns.pane().then(|| {
+            // Alone in the window it came by sliding (or is under one sliding
+            // out): fading too would flash.
+            let fade = if list_hidden { 1. } else { motion::progress(self.pane_shown.1, motion::QUICK, window) };
+            let chat = div().flex_1().min_h_0().opacity(fade).child(chat);
+            v_flex().relative().flex_1().min_w_0().h_full().children(pane_banner).child(chat).children(preview_back)
+        });
+        let profile = profile.map(|profile| match columns {
+            Columns::Info => div().flex_1().min_w_0().h_full().flex().child(profile),
+            _ => {
+                let slid = motion::progress(self.profile_opened, motion::SOFT, window);
+                motion::slid_in(div().h_full().flex_none().child(profile), slid)
+            }
+        });
+        let list = self.chat_list.clone().cached(self.chat_list.read(cx).layout(viewport));
+        let columns = h_flex().flex_1().min_h_0().w_full().child(list).children(pane).children(profile);
 
         div()
             .size_full()
             .relative()
             .children(back_listener)
-            .child(
-                v_flex().size_full().children(top_banner).child(
-                    h_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .child(self.chat_list.clone().cached(self.chat_list.read(cx).layout(viewport)))
-                        .when(columns.pane(), |this| {
-                            this.child(
-                                v_flex()
-                                    .relative()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .children(pane_banner)
-                                    .child({
-                                        // Alone in the window it came by sliding (or is
-                                        // under one sliding out): fading too would flash.
-                                        let fade = match list_hidden {
-                                            true => 1.,
-                                            false => motion::progress(self.pane_shown.1, motion::QUICK, window),
-                                        };
-                                        div().flex_1().min_h_0().opacity(fade).child(chat)
-                                    })
-                                    .children(preview_back),
-                            )
-                        })
-                        .when_some(profile, |this, profile| {
-                            if columns == Columns::Info {
-                                this.child(div().flex_1().min_w_0().h_full().flex().child(profile))
-                            } else {
-                                let slid = motion::progress(self.profile_opened, motion::SOFT, window);
-                                this.child(motion::slid_in(div().h_full().flex_none().child(profile), slid))
-                            }
-                        }),
-                ),
-            )
+            .child(v_flex().size_full().children(top_banner).child(columns))
             .children(slide)
-            .children(notice)
+            .children(self.notice.render())
             .children(
                 self.incoming_call_card(cx)
                     .map(|card| motion::fade_in("incoming-call", motion::SOFT, div().absolute().inset_0().child(card))),
             )
             // Modals: each lays itself over the whole window, the newest on top.
-            .children(forward)
-            .children(picker)
-            .children(verification)
+            .children(self.forward.as_ref().map(|(dialog, _, _)| dialog.clone()))
+            .children(self.picker.clone())
+            .children(self.verification.clone())
             .children(self.leave_space.clone())
             .children(self.room_settings.clone())
             .children(self.recovery_dialog.clone())
             .children(self.edit.as_ref().map(|(dialog, _)| dialog.clone()))
+    }
+}
+
+fn call_kind(video: bool) -> String {
+    if video { t!("common-video-call") } else { t!("common-voice-call") }
+}
+
+fn close_window<T>(open: Option<(AnyWindowHandle, T)>, cx: &mut App) {
+    if let Some((handle, _)) = open {
+        handle.update(cx, |_, window, _| window.remove_window()).ok();
     }
 }
 
@@ -1706,18 +1573,16 @@ impl MainView {
         }
     }
 
-    /// The viewer's window, once open.
     pub(crate) fn demo_viewer_window(&self) -> Option<AnyWindowHandle> {
         self.viewer.as_ref().map(|(handle, _)| *handle)
     }
 
-    /// The settings window, once open.
     pub(crate) fn demo_settings_window(&self) -> Option<AnyWindowHandle> {
         self.settings.as_ref().map(|(handle, _)| *handle)
     }
 
     pub(crate) fn demo_open_room(&mut self, room_id: OwnedRoomId, cx: &mut Context<Self>) {
-        self.chat_list.update(cx, |list, cx| list.open_room(&room_id, cx));
+        self.open_room(&room_id, cx);
     }
 
     pub(crate) fn demo_open_info(&mut self, room_id: OwnedRoomId, window: &mut Window, cx: &mut Context<Self>) {

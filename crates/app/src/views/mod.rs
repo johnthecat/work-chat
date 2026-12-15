@@ -280,24 +280,16 @@ impl AppView {
             button::{Button, ButtonVariants as _},
             v_flex,
         };
+        let retry = cx.listener(|this, _, window, cx| this.restore(window, cx));
+        let sign_in = cx.listener(|this, _, window, cx| this.show_login(None, window, cx));
         ui::centered(
             v_flex()
                 .w(gpui::px(380.))
                 .gap_3()
                 .child(div().text_title().font_weight(FontWeight::SEMIBOLD).child(t!("restore-failed-title")))
                 .child(ui::muted(t!("restore-failed-description")))
-                .child(
-                    Button::new("restore-retry")
-                        .primary()
-                        .label(t!("common-try-again"))
-                        .on_click(cx.listener(|this, _, window, cx| this.restore(window, cx))),
-                )
-                .child(
-                    Button::new("restore-sign-in")
-                        .outline()
-                        .label(t!("restore-failed-sign-in"))
-                        .on_click(cx.listener(|this, _, window, cx| this.show_login(None, window, cx))),
-                )
+                .child(Button::new("restore-retry").primary().label(t!("common-try-again")).on_click(retry))
+                .child(Button::new("restore-sign-in").outline().label(t!("restore-failed-sign-in")).on_click(sign_in))
                 .child(ui::note(t!("restore-failed-sign-in-note"))),
         )
         .into_any_element()
@@ -354,36 +346,20 @@ impl Render for AppView {
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
-        let screen_id = match &self.screen {
-            Screen::Restoring => "screen-restoring",
-            Screen::RestoreFailed => "screen-restore-failed",
-            Screen::Login(_) => "screen-login",
-            Screen::Main(_) => "screen-main",
-        };
-        let content = match &self.screen {
-            Screen::Restoring => ui::centered(Spinner::new()).into_any_element(),
-            Screen::RestoreFailed => self.restore_failed(cx),
-            Screen::Login(login) => login.clone().into_any_element(),
-            Screen::Main(main) => main.clone().into_any_element(),
+        let (screen_id, content) = match &self.screen {
+            Screen::Restoring => ("screen-restoring", ui::centered(Spinner::new()).into_any_element()),
+            Screen::RestoreFailed => ("screen-restore-failed", self.restore_failed(cx)),
+            Screen::Login(login) => ("screen-login", login.clone().into_any_element()),
+            Screen::Main(main) => ("screen-main", main.clone().into_any_element()),
         };
         let screen = div()
             .size_full()
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-                this.with_main(cx, |main, cx| main.focus_search(window, cx));
-            }))
-            .on_action(cx.listener(|this, _: &FindInChat, window, cx| {
-                this.with_main(cx, |main, cx| main.find_in_chat(window, cx));
-            }))
-            .on_action(cx.listener(|this, _: &PreviousChat, _, cx| {
-                this.with_main(cx, |main, cx| main.switch_chat(-1, cx));
-            }))
-            .on_action(cx.listener(|this, _: &NextChat, _, cx| {
-                this.with_main(cx, |main, cx| main.switch_chat(1, cx));
-            }))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                this.with_main(cx, |main, cx| main.open_settings(window, cx));
-            }))
+            .on_action(on_main::<FocusSearch>(cx, MainView::focus_search))
+            .on_action(on_main::<FindInChat>(cx, MainView::find_in_chat))
+            .on_action(on_main::<PreviousChat>(cx, |main, _, cx| main.switch_chat(-1, cx)))
+            .on_action(on_main::<NextChat>(cx, |main, _, cx| main.switch_chat(1, cx)))
+            .on_action(on_main::<OpenSettings>(cx, MainView::open_settings))
             .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
                 if this.update_dialog.is_none() {
                     let dialog = cx.new(update::UpdateDialog::new);
@@ -402,6 +378,14 @@ impl Render for AppView {
             .children(self.update_dialog.clone());
         self.frame.render(crate::APP_NAME, screen, window, cx)
     }
+}
+
+/// An action's handler doing `f` on the main screen, when it is showing.
+fn on_main<A: gpui::Action>(
+    cx: &mut Context<AppView>,
+    f: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + 'static,
+) -> impl Fn(&A, &mut Window, &mut gpui::App) + 'static {
+    cx.listener(move |this, _: &A, window, cx| this.with_main(cx, |main, cx| f(main, window, cx)))
 }
 
 #[cfg(test)]

@@ -188,13 +188,27 @@ fn floats(cx: &mut App) -> &mut Floats {
     cx.default_global::<Floats>()
 }
 
+/// The surfaces opening or open: (id, kind, the window they opened over).
+fn surfaces(cx: &App) -> impl Iterator<Item = (u64, Kind, AnyWindowHandle)> + '_ {
+    let floats = cx.try_global::<Floats>().into_iter();
+    floats.flat_map(|floats| {
+        let pending = floats.pending.iter().map(|p| (p.id, p.kind, p.parent));
+        pending.chain(floats.open.iter().map(|o| (o.id, o.kind, o.parent)))
+    })
+}
+
+/// Closes the surfaces `which` picks.
+fn close_all(cx: &mut App, which: impl Fn(Kind, AnyWindowHandle) -> bool) {
+    let ids: Vec<u64> = surfaces(cx).filter(|&(_, kind, parent)| which(kind, parent)).map(|(id, ..)| id).collect();
+    for id in ids {
+        close(id, cx);
+    }
+}
+
 /// Whether a menu (not a submenu: those open over menus) is open, or
 /// opening, over `window`.
 fn menu_over(window: AnyWindowHandle, cx: &App) -> bool {
-    cx.try_global::<Floats>().is_some_and(|floats| {
-        floats.pending.iter().any(|p| p.kind == Kind::Menu && p.parent == window)
-            || floats.open.iter().any(|o| o.kind == Kind::Menu && o.parent == window)
-    })
+    surfaces(cx).any(|(_, kind, parent)| kind == Kind::Menu && parent == window)
 }
 
 /// Opens `menu` as a floating menu at `place`. Other menus close first.
@@ -303,19 +317,14 @@ pub fn submenu(
     let open = Rc::new(Cell::new(None::<u64>));
     let build = Rc::new(build);
     PopupMenuItem::element(move |window, cx| {
-        let (row, open, build) = (row.clone(), open.clone(), build.clone());
+        let (row, open, build, measured) = (row.clone(), open.clone(), build.clone(), row.clone());
         let opener = {
-            let (row, open, build) = (row.clone(), open.clone(), build.clone());
+            let (row, open) = (row.clone(), open.clone());
             move |window: &mut Window, cx: &mut App| open_submenu(row.get(), &open, build.clone(), window, cx)
         };
         let watcher = canvas(
-            {
-                let row = row.clone();
-                move |bounds, _, _| row.set(bounds)
-            },
+            move |bounds, _, _| measured.set(bounds),
             move |_, _, window, _| {
-                let opener = opener.clone();
-                let row = row.clone();
                 // The whole row, padding and icon included, between the
                 // menu's edges.
                 let in_row = move |position: Point<Pixels>, window: &Window, cx: &App| {
@@ -400,11 +409,7 @@ fn open_submenu(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let alive = |id: u64, cx: &App| {
-        cx.try_global::<Floats>()
-            .is_some_and(|floats| floats.pending.iter().any(|p| p.id == id) || floats.open.iter().any(|o| o.id == id))
-    };
-    if open.get().is_some_and(|id| alive(id, cx)) {
+    if open.get().is_some_and(|id| surfaces(cx).any(|(alive, ..)| alive == id)) {
         return;
     }
     let menu = PopupMenu::build(window, cx, move |menu, window, cx| build(menu, window, cx));
@@ -429,13 +434,7 @@ fn open_submenu(
 
 /// Closes every open menu.
 pub fn close_menus(cx: &mut App) {
-    let floats = floats(cx);
-    let pending = floats.pending.iter().filter(|p| p.kind.is_menu()).map(|p| p.id);
-    let open = floats.open.iter().filter(|o| o.kind.is_menu()).map(|o| o.id);
-    let ids: Vec<u64> = pending.chain(open).collect();
-    for id in ids {
-        close(id, cx);
-    }
+    close_all(cx, |kind, _| kind.is_menu());
 }
 
 fn close(id: u64, cx: &mut App) {
@@ -538,12 +537,10 @@ fn show_tip(text: SharedString, window: &mut Window, cx: &mut App) {
 }
 
 fn hide_tip(cx: &mut App) {
-    if let Some(tip) = cx.try_global::<Floats>().and_then(|floats| floats.tip.as_ref()) {
-        let shown = tip.shown;
-        floats(cx).tip = None;
-        if let Some(id) = shown {
-            close(id, cx);
-        }
+    if cx.try_global::<Floats>().is_some_and(|floats| floats.tip.is_some())
+        && let Some(Tip { shown: Some(id), .. }) = floats(cx).tip.take()
+    {
+        close(id, cx);
     }
 }
 
@@ -742,17 +739,7 @@ pub fn is_float(window: AnyWindowHandle, cx: &App) -> bool {
 
 /// Closes the surfaces over a window that closed.
 pub fn init(cx: &mut App) {
-    cx.on_window_closed(|cx, closed| {
-        let ids: Vec<u64> = cx.try_global::<Floats>().map_or_default(|floats| {
-            let pending = floats.pending.iter().filter(|p| p.parent.window_id() == closed).map(|p| p.id);
-            let open = floats.open.iter().filter(|open| open.parent.window_id() == closed).map(|open| open.id);
-            pending.chain(open).collect()
-        });
-        for id in ids {
-            close(id, cx);
-        }
-    })
-    .detach();
+    cx.on_window_closed(|cx, closed| close_all(cx, |_, parent| parent.window_id() == closed)).detach();
 }
 
 /// The window of a floating surface.
@@ -912,21 +899,11 @@ mod mac {
     //! screen, turned over (y down) for placing, and back.
 
     use gpui::{Bounds, Pixels, Window, point, px};
-    use objc2::{MainThreadMarker, rc::Retained};
-    use objc2_app_kit::{NSScreen, NSView, NSWindow};
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
     use objc2_foundation::{NSPoint, NSRect, NSSize};
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-    use super::Place;
-
-    fn native(window: &Window) -> Option<(Retained<NSView>, Retained<NSWindow>)> {
-        let handle = HasWindowHandle::window_handle(window).ok()?;
-        let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return None };
-        // SAFETY: gpui's window handle is its NSView, alive as the window is.
-        let view: Retained<NSView> = unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<NSView>()) }?;
-        let ns_window = view.window()?;
-        Some((view, ns_window))
-    }
+    use super::{super::window::mac::native, Place};
 
     fn turned(rect: NSRect) -> Bounds<Pixels> {
         Bounds::new(
@@ -983,55 +960,34 @@ mod tests {
 
     use super::{GAP, Place, place};
 
-    fn area() -> Bounds<gpui::Pixels> {
-        Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(800.)))
+    /// A rectangle at (x, y), w by h.
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<gpui::Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
     }
 
     #[test]
-    fn a_context_menu_opens_right_and_under_the_point() {
-        let at = Place::At { point: point(px(100.), px(100.)), lift: px(0.) };
-        assert_eq!(place(size(px(200.), px(300.)), at, area()), point(px(100.), px(100.)));
-    }
-
-    #[test]
-    fn near_an_edge_it_turns_to_the_other_side() {
-        let at = Place::At { point: point(px(900.), px(700.)), lift: px(0.) };
-        assert_eq!(place(size(px(200.), px(300.)), at, area()), point(px(700.), px(400.)));
-    }
-
-    #[test]
-    fn what_goes_over_the_point_is_lifted() {
-        let at = Place::At { point: point(px(100.), px(100.)), lift: px(40.) };
-        assert_eq!(place(size(px(200.), px(300.)), at, area()), point(px(100.), px(60.)));
-    }
-
-    #[test]
-    fn a_dropdown_goes_under_its_button_or_over_it() {
-        let button = Bounds::new(point(px(50.), px(100.)), size(px(30.), px(30.)));
-        let menu = size(px(200.), px(100.));
-        assert_eq!(place(menu, Place::Below(button), area()), point(px(50.), px(130.) + px(GAP)));
-        let low = Bounds::new(point(px(50.), px(750.)), size(px(30.), px(30.)));
-        assert_eq!(place(menu, Place::Below(low), area()), point(px(50.), px(650.) - px(GAP)));
-        assert_eq!(place(menu, Place::Above(low), area()), point(px(50.), px(650.) - px(GAP)));
-        assert_eq!(place(menu, Place::Above(button), area()), point(px(50.), px(130.) + px(GAP)));
-    }
-
-    #[test]
-    fn a_submenu_goes_beside_its_menu_or_on_the_other_side() {
-        let menu = Bounds::new(point(px(100.), px(100.)), size(px(200.), px(30.)));
-        let sub = size(px(250.), px(200.));
-        assert_eq!(place(sub, Place::Beside(menu), area()), point(px(300.) + px(GAP), px(100.)));
-        let right = Bounds::new(point(px(700.), px(700.)), size(px(200.), px(30.)));
-        assert_eq!(place(sub, Place::Beside(right), area()), point(px(450.) - px(GAP), px(600.)));
-    }
-
-    #[test]
-    fn it_slides_to_stay_on_the_screen() {
-        let button = Bounds::new(point(px(950.), px(100.)), size(px(30.), px(30.)));
-        assert_eq!(place(size(px(200.), px(100.)), Place::Below(button), area()).x, px(800.));
-        let offset = Bounds::new(point(px(-500.), px(0.)), size(px(1000.), px(800.)));
-        let at = Place::At { point: point(px(-600.), px(10.)), lift: px(0.) };
-        assert_eq!(place(size(px(50.), px(50.)), at, offset).x, px(-500.));
+    fn a_surface_goes_where_it_fits_or_turns_or_slides() {
+        let at = |x: f32, y: f32, lift: f32| Place::At { point: point(px(x), px(y)), lift: px(lift) };
+        let (button, low, edge) = (rect(50., 100., 30., 30.), rect(50., 750., 30., 30.), rect(950., 100., 30., 30.));
+        let (menu, right) = (rect(100., 100., 200., 30.), rect(700., 700., 200., 30.));
+        let screen = rect(0., 0., 1000., 800.);
+        // (what, surface size, place, area it may cover, its top left corner)
+        let cases = [
+            ("a context menu opens right and under", (200., 300.), at(100., 100., 0.), screen, (100., 100.)),
+            ("near an edge it turns to the other side", (200., 300.), at(900., 700., 0.), screen, (700., 400.)),
+            ("what goes over the point is lifted", (200., 300.), at(100., 100., 40.), screen, (100., 60.)),
+            ("a dropdown goes under its button", (200., 100.), Place::Below(button), screen, (50., 130. + GAP)),
+            ("or over it, short of room", (200., 100.), Place::Below(low), screen, (50., 650. - GAP)),
+            ("a menu at the bottom goes over it", (200., 100.), Place::Above(low), screen, (50., 650. - GAP)),
+            ("or under it, short of room", (200., 100.), Place::Above(button), screen, (50., 130. + GAP)),
+            ("a submenu goes beside its menu", (250., 200.), Place::Beside(menu), screen, (300. + GAP, 100.)),
+            ("or on the other side", (250., 200.), Place::Beside(right), screen, (450. - GAP, 600.)),
+            ("it slides to stay on the screen", (200., 100.), Place::Below(edge), screen, (800., 130. + GAP)),
+            ("on any screen", (50., 50.), at(-600., 10., 0.), rect(-500., 0., 1000., 800.), (-500., 10.)),
+        ];
+        for (what, (w, h), at, area, (x, y)) in cases {
+            assert_eq!(place(size(px(w), px(h)), at, area), point(px(x), px(y)), "{what}");
+        }
     }
 
     /// An absolutely placed element sized to its parent is pinned to it.

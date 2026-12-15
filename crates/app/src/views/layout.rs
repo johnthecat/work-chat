@@ -86,29 +86,21 @@ mod tests {
     const LIST: f32 = 340.;
 
     #[test]
-    fn a_wide_window_shows_every_column() {
-        assert_eq!(columns(1400., LIST, true, true), Columns::Split);
-        assert_eq!(columns(1400., LIST, true, false), Columns::Split);
-        assert_eq!(columns(1400., LIST, false, false), Columns::Split);
-    }
-
-    #[test]
-    fn a_narrow_window_shows_the_deepest_column() {
-        // No chat: the list takes the window.
-        assert_eq!(columns(600., LIST, false, false), Columns::List);
-        // A chat: the chat does, the list behind a back button.
-        assert_eq!(columns(600., LIST, true, false), Columns::Chat);
-        // Its info: the info, the chat behind a back button.
-        assert_eq!(columns(600., LIST, true, true), Columns::Info);
-    }
-
-    #[test]
-    fn the_list_goes_first_then_the_chat() {
-        // Room for the chat and its info, not the list too.
-        assert_eq!(columns(900., LIST, true, true), Columns::Chat);
-        // Room for the list and the info, not a placeholder between them.
-        assert_eq!(columns(900., LIST, false, true), Columns::List);
-        // Room for the list, not the info beside it.
-        assert_eq!(columns(560., LIST, false, true), Columns::Info);
+    fn the_deepest_column_shows_and_those_left_of_it_while_they_fit() {
+        // (width, chat open, info open, what shows, why)
+        let cases = [
+            (1400., true, true, Columns::Split, "a wide window shows every column"),
+            (1400., true, false, Columns::Split, "a wide window shows the list and the chat"),
+            (1400., false, false, Columns::Split, "a wide window shows the list and a placeholder"),
+            (600., false, false, Columns::List, "no chat: the list takes the window"),
+            (600., true, false, Columns::Chat, "a chat does, the list behind a back button"),
+            (600., true, true, Columns::Info, "its info does, the chat behind a back button"),
+            (900., true, true, Columns::Chat, "room for the chat and its info, not the list too"),
+            (900., false, true, Columns::List, "room for the list and the info, no placeholder between"),
+            (560., false, true, Columns::Info, "room for the list, not the info beside it"),
+        ];
+        for (width, chat, profile, shown, why) in cases {
+            assert_eq!(columns(width, LIST, chat, profile), shown, "{why}");
+        }
     }
 }
