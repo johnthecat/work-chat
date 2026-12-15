@@ -60,13 +60,19 @@ mod platform {
             monitorInfo: MONITORINFO { cbSize: std::mem::size_of::<MONITORINFOEXW>() as u32, ..Default::default() },
             ..Default::default()
         };
-        if !unsafe { GetMonitorInfoW(monitor, &mut info as *mut _ as *mut MONITORINFO) }.as_bool() {
+        // SAFETY: `info` is a live MONITORINFOEXW whose `cbSize` says so, which
+        // is how GetMonitorInfoW is told it may fill the device name too.
+        let found = unsafe { GetMonitorInfoW(monitor, &mut info as *mut _ as *mut MONITORINFO) };
+        if !found.as_bool() {
             return None;
         }
 
         let mut mode = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
         let device = PCWSTR(info.szDevice.as_ptr());
-        if !unsafe { EnumDisplaySettingsW(device, ENUM_CURRENT_SETTINGS, &mut mode) }.as_bool() {
+        // SAFETY: `device` points into `info`, a null-terminated name that
+        // outlives the call, and `mode` is a live DEVMODEW with its `dmSize` set.
+        let read = unsafe { EnumDisplaySettingsW(device, ENUM_CURRENT_SETTINGS, &mut mode) };
+        if !read.as_bool() {
             return None;
         }
         // Zero and one both mean "whatever the hardware defaults to" rather

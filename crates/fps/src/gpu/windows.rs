@@ -149,10 +149,11 @@ impl Probe {
             .iter()
             .filter_map(|item| {
                 // SAFETY: PDH filled `count` items, each naming its instance in
-                // the buffer's tail, and the value is the `f64` the double
-                // format asked for.
+                // the buffer's tail.
                 let instance = unsafe { item.szName.to_string() }.ok()?;
-                Some((instance, unsafe { item.FmtValue.Anonymous.doubleValue }))
+                // SAFETY: the value is the `f64` the double format asked for.
+                let value = unsafe { item.FmtValue.Anonymous.doubleValue };
+                Some((instance, value))
             })
             .collect();
         Some(readings)
