@@ -20,6 +20,7 @@ work-chat-core.workspace = true
 work-chat-mcp.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
+gpui-fps.workspace = true
 gpui-base.workspace = true
 gpui-platform.workspace = true
 gpui-kit-assets.workspace = true

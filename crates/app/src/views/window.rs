@@ -62,6 +62,7 @@ pub fn open<V: Render + 'static>(
     let see_through = options.window_background != gpui::WindowBackgroundAppearance::Opaque;
     cx.open_window(options, move |window, cx| {
         let view = build(window, cx);
+        let view = cx.new(|_| WithFps(view.into()));
         cx.new(|cx| {
             let root = root(view, window, cx);
             // The library's root paints the theme's background over what a
@@ -70,6 +71,25 @@ pub fn open<V: Render + 'static>(
         })
     })
 }
+
+/// A window's view, with the frame rate meter over it and everything else
+/// in the window (its dialogs and menus too) while Settings → Advanced has
+/// it on. The meter takes no input: clicks go through to what it covers.
+struct WithFps(AnyView);
+
+impl Render for WithFps {
+    fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let shown = crate::settings::get(cx).show_fps;
+        div()
+            .relative()
+            .size_full()
+            .child(self.0.clone())
+            .when(shown, |this| this.child(gpui::deferred(gpui_fps::fps_monitor(window, cx)).priority(FPS_LAYER)))
+    }
+}
+
+/// Above the layers of dialogs and menus drawn later in the window.
+const FPS_LAYER: usize = 1_000;
 
 /// Make `window` cover its display, for as long as it is open: closing it
 /// ends that.

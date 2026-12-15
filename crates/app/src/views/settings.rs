@@ -1091,7 +1091,14 @@ impl SettingsView {
                 this.show_notice(notice, cx);
             }),
         ]);
-        vec![noted(titled(t!("settings-log"), log), None, t!("settings-log-note"))]
+        let fps = group([toggle(
+            "settings-fps",
+            t!("settings-fps"),
+            t!("settings-fps-description"),
+            crate::settings::get(cx).show_fps,
+            |s| s.show_fps = !s.show_fps,
+        )]);
+        vec![noted(titled(t!("settings-log"), log), None, t!("settings-log-note")), fps]
     }
 
     /// Fill the name, status and keyword fields with what the server has,

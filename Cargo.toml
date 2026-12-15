@@ -23,6 +23,8 @@ gpui-component = { version = "=0.13.0" }
 # same version gpui-component uses, so features and globals are shared.
 gpui-base = { version = "=0.13.0", default-features = false }
 gpui-kit-assets = { version = "=0.13.0" }
+# The frame rate meter: gpui-kit's, copied onto our gpui (crates/fps).
+gpui-fps = { path = "crates/fps" }
 # Platform backends (macOS Metal, Linux Wayland + X11, Windows). runtime_shaders avoids
 # needing the Xcode Metal compiler at build time.
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.16", default-features = false, features = ["font-kit", "wayland", "x11", "runtime_shaders"] }

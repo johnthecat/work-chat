@@ -100,6 +100,8 @@ pub struct Settings {
     /// already shown, kept encrypted in the store) may take; `None` for no
     /// limit. Over it, the media unused longest go.
     pub media_cache_limit: Option<u64>,
+    /// A frame rate meter over every window, for finding what is slow.
+    pub show_fps: bool,
 }
 
 /// The media cache limits offered, from the smallest; then no limit.
@@ -134,6 +136,7 @@ impl Default for Settings {
             window: None,
             download_dir: None,
             media_cache_limit: Some(1 << 30),
+            show_fps: false,
         }
     }
 }
