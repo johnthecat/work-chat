@@ -500,7 +500,7 @@ impl MediaViewer {
                 }
                 match frame {
                     Some(frame) => self.place(gpui::surface(frame).object_fit(ObjectFit::Fill)),
-                    None => ui::centered(Spinner::new()).into_any_element(),
+                    None => self.poster(current, window, cx),
                 }
             }
             Video::Failed(message) => {
@@ -518,21 +518,45 @@ impl MediaViewer {
                     cx,
                 )
             }
-            Video::Loading | Video::None => {
-                let poster = current.item.thumbnail.as_ref().and_then(|thumb| {
-                    match MediaCache::global(cx).update(cx, |cache, cx| cache.image(thumb, MediaSize::Original, cx)) {
-                        MediaState::Ready(image) => Some(image),
-                        _ => None,
-                    }
-                });
-                let poster = poster.map(|image| img(image).max_w_full().max_h_full().object_fit(ObjectFit::Contain));
-                let stage = div().size_full().p_6().relative().flex().items_center().justify_center();
-                stage
-                    .children(poster.map(|poster| poster.opacity(0.6)))
-                    .child(ui::cover().child(Spinner::new()))
-                    .into_any_element()
-            }
+            Video::Loading | Video::None => self.poster(current, window, cx),
         }
+    }
+
+    /// Until the video’s first frame: its thumbnail, opaque and exactly
+    /// where the video will show, under a spinner.
+    fn poster(&mut self, current: &GalleryItem, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let poster = current.item.thumbnail.as_ref().and_then(|thumb| {
+            match MediaCache::global(cx).update(cx, |cache, cx| cache.image(thumb, MediaSize::Original, cx)) {
+                MediaState::Ready(image) => Some(image),
+                _ => None,
+            }
+        });
+        // The video’s own size, as the player will place it; the
+        // thumbnail’s only when the message doesn’t say.
+        let natural = self.natural.or_else(|| {
+            let pixels = current.item.width.zip(current.item.height).or_else(|| {
+                let size = imagesize::blob_size(&poster.as_ref()?.bytes).ok()?;
+                Some((size.width as u32, size.height as u32))
+            });
+            pixels.map(|(w, h)| logical_size(w, h, window))
+        });
+        let placed = natural.and_then(|natural| self.placement(natural));
+        let spinner = div().p_3().rounded_full().bg(theme::black().opacity(0.45)).child(Spinner::new());
+        div()
+            .absolute()
+            .inset_0()
+            .children(poster.zip(placed).map(|(image, Bounds { origin, size })| {
+                // Covering: a thumbnail of another shape is cropped, not stretched.
+                img(image)
+                    .object_fit(ObjectFit::Cover)
+                    .absolute()
+                    .left(origin.x)
+                    .top(origin.y)
+                    .w(size.width)
+                    .h(size.height)
+            }))
+            .child(ui::cover().child(spinner))
+            .into_any_element()
     }
 
     /// Play/pause, the seek bar, time and mute, under a playing video.
