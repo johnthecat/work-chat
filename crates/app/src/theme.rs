@@ -239,10 +239,12 @@ impl Palette<Color> {
 const AVATAR_HUES: [f32; 10] = [15., 45., 105., 145., 175., 215., 255., 285., 315., 345.];
 
 /// The one accent, the same in both themes: primary buttons, unread counts,
-/// own reactions, the voted poll answer. White on it reads at Lc 75.
-const ACCENT: Color = oklch(0.58, 0.19, 259.);
-const ACCENT_HOVER: Color = oklch(0.64, 0.17, 259.);
-const ACCENT_ACTIVE: Color = oklch(0.53, 0.19, 259.);
+/// own reactions, the voted poll answer. White on it passes WCAG AA for
+/// small text in every state (4.8:1 at rest, 5.7:1 hovered, 6.7:1 pressed),
+/// so hover and press darken it rather than lighten it.
+const ACCENT: Color = oklch(0.56, 0.19, 259.);
+const ACCENT_HOVER: Color = oklch(0.52, 0.19, 259.);
+const ACCENT_ACTIVE: Color = oklch(0.48, 0.18, 259.);
 const ON_ACCENT: Color = WHITE;
 
 /// The design tokens that the palette takes, resolved and in OkLCH.
@@ -711,6 +713,27 @@ mod tests {
         for (state, accent) in [("rest", ACCENT), ("hover", ACCENT_HOVER), ("pressed", ACCENT_ACTIVE)] {
             let lc = apca::contrast(ON_ACCENT, accent).abs();
             assert!(lc >= floor::CONTENT, "{state}: Lc {lc:.1} < {}", floor::CONTENT);
+        }
+    }
+
+    /// WCAG 2's contrast ratio of two colours (1 to 21).
+    fn wcag_ratio(a: Color, b: Color) -> f32 {
+        let luminance = |color: Color| {
+            let linear = |c: f32| if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+            let [r, g, b] = oklch::srgb(color);
+            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        };
+        let (light, dark) = (luminance(a).max(luminance(b)), luminance(a).min(luminance(b)));
+        (light + 0.05) / (dark + 0.05)
+    }
+
+    /// The same, by WCAG 2.x's measure: small white text on the accent
+    /// (unread counts, primary buttons) passes AA, 4.5:1, in every state.
+    #[test]
+    fn text_on_the_accent_passes_wcag_aa() {
+        for (state, accent) in [("rest", ACCENT), ("hover", ACCENT_HOVER), ("pressed", ACCENT_ACTIVE)] {
+            let ratio = wcag_ratio(ON_ACCENT, accent);
+            assert!(ratio >= 4.5, "{state}: {ratio:.2}:1");
         }
     }
 

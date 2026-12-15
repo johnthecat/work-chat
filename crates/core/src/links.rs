@@ -79,6 +79,14 @@ impl Session {
         Some((link, successor.reason))
     }
 
+    /// The other rooms of this one's conversation: those it replaced and
+    /// those that replaced it (an upgraded room is the same conversation
+    /// under a new ID). As far as this device knows them, and at most a
+    /// few each way, so a loop of rooms naming each other ends.
+    pub fn upgrade_chain(&self, room_id: &matrix_sdk::ruma::RoomId) -> Vec<matrix_sdk::ruma::OwnedRoomId> {
+        upgrade_chain(self.client(), room_id)
+    }
+
     /// Join a room by ID or alias (a link someone shared).
     pub async fn join_by_link(&self, room: &OwnedRoomOrAliasId, via: Vec<OwnedServerName>) -> Result<OwnedRoomId> {
         crate::activity::act(format!("join by link: {room}"), async move {
@@ -89,9 +97,80 @@ impl Session {
     }
 }
 
+/// [`Session::upgrade_chain`]: back through the rooms it replaced, then
+/// on through those that replaced it.
+fn upgrade_chain(
+    client: &matrix_sdk::Client,
+    room_id: &matrix_sdk::ruma::RoomId,
+) -> Vec<matrix_sdk::ruma::OwnedRoomId> {
+    use matrix_sdk::ruma::OwnedRoomId;
+    const MOST: usize = 16;
+    let mut chain: Vec<OwnedRoomId> = Vec::new();
+    let steps: [fn(&matrix_sdk::Room) -> Option<OwnedRoomId>; 2] = [
+        |room| room.predecessor_room().map(|room| room.room_id),
+        |room| room.successor_room().map(|room| room.room_id),
+    ];
+    for step in steps {
+        let mut room = client.get_room(room_id);
+        for _ in 0..MOST {
+            let Some(next) = room.as_ref().and_then(step) else { break };
+            if next == room_id || chain.contains(&next) {
+                break;
+            }
+            room = client.get_room(&next);
+            chain.push(next);
+        }
+    }
+    chain
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An upgraded room leads back through every room it replaced and on
+    /// through those that replaced it, and a loop of rooms naming each
+    /// other ends.
+    #[tokio::test]
+    async fn upgraded_rooms_lead_through_the_whole_conversation() {
+        use matrix_sdk::{
+            ruma::{RoomVersionId, room_id, user_id},
+            test_utils::mocks::MatrixMockServer,
+        };
+        use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let creator = user_id!("@ann:localhost");
+        let room = |id: &matrix_sdk::ruma::RoomId,
+                    before: Option<&matrix_sdk::ruma::RoomId>,
+                    after: Option<&matrix_sdk::ruma::RoomId>| {
+            let f = EventFactory::new().room(id).sender(creator);
+            let create = f.create(creator, RoomVersionId::V11);
+            let create = match before {
+                Some(before) => create.predecessor(before),
+                None => create.no_predecessor(),
+            };
+            let room = JoinedRoomBuilder::new(id).add_state_event(create);
+            match after {
+                Some(after) => room.add_state_event(f.room_tombstone("upgraded", after)),
+                None => room,
+            }
+        };
+        let (first, second, third) =
+            (room_id!("!first:localhost"), room_id!("!second:localhost"), room_id!("!third:localhost"));
+        server.sync_room(&client, room(first, None, Some(second))).await;
+        server.sync_room(&client, room(second, Some(first), Some(third))).await;
+        server.sync_room(&client, room(third, Some(second), None)).await;
+        assert_eq!(upgrade_chain(&client, third), [second.to_owned(), first.to_owned()]);
+        assert_eq!(upgrade_chain(&client, first), [second.to_owned(), third.to_owned()]);
+        assert_eq!(upgrade_chain(&client, second), [first.to_owned(), third.to_owned()]);
+
+        let (a, b) = (room_id!("!a:localhost"), room_id!("!b:localhost"));
+        server.sync_room(&client, room(a, Some(b), Some(b))).await;
+        server.sync_room(&client, room(b, Some(a), Some(a))).await;
+        assert_eq!(upgrade_chain(&client, a), [b.to_owned()]);
+    }
 
     #[test]
     fn person_links() {

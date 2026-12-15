@@ -522,6 +522,16 @@ impl Staged {
     /// Put the new version in place of the installed one. Safe while the app
     /// runs: it keeps running the old files until it quits.
     pub fn apply(&self) -> Result<()> {
+        // Checked when staged too, but it has waited since, maybe for hours,
+        // where other programs of this user can change it; macOS shields
+        // only the installed app from them.
+        #[cfg(target_os = "macos")]
+        check_code_signature(&self.new, &self.installed.path)?;
+        self.swap_in()
+    }
+
+    /// [`Self::apply`], once the new version is checked.
+    fn swap_in(&self) -> Result<()> {
         let installed = &self.installed.path;
         #[cfg(target_os = "macos")]
         {
@@ -933,9 +943,26 @@ mod tests {
         std::fs::write(staged.join("Contents/version"), b"new").unwrap();
         let staged =
             Staged { new: staged, installed: Installed { path: installed.clone() }, version: Version::new(1, 0, 0) };
-        staged.apply().unwrap();
+        staged.swap_in().unwrap();
         assert_eq!(std::fs::read(installed.join("Contents/version")).unwrap(), b"new");
         assert!(!staged.new.exists(), "the old version is deleted");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A staged update changed after it was checked is not installed.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_unsigned_bundle_is_never_swapped_in() {
+        let dir = temp_dir("unsigned");
+        let (installed, staged) = (dir.join("Work Chat.app"), dir.join(".Work Chat.app.update"));
+        std::fs::create_dir_all(installed.join("Contents")).unwrap();
+        std::fs::write(installed.join("Contents/version"), b"old").unwrap();
+        std::fs::create_dir_all(staged.join("Contents")).unwrap();
+        std::fs::write(staged.join("Contents/version"), b"tampered").unwrap();
+        let staged =
+            Staged { new: staged, installed: Installed { path: installed.clone() }, version: Version::new(1, 0, 0) };
+        assert!(staged.apply().is_err());
+        assert_eq!(std::fs::read(installed.join("Contents/version")).unwrap(), b"old");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1,13 +1,14 @@
 # Releasing
 
 Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`. It builds
-every platform in parallel. Then it attests each file and publishes them all,
-with a `SHA256SUMS`, in a GitHub release. GitHub writes its title and notes:
-the changes since the last release.
+every platform in parallel and runs the tests (`cargo test` on Linux, as CI
+does). If the tests pass, it attests each file and publishes them all, with a
+`SHA256SUMS`, in a GitHub release. GitHub writes its title and notes: the
+changes since the last release.
 
 | File | Built by | Runner |
 | --- | --- | --- |
-| `WorkChat-<v>-macos-unsigned.dmg` (or `-macos.dmg` once signed) | `scripts/release-macos.sh` | `macos-latest`, universal (arm64 + x86_64) |
+| `WorkChat-<v>-macos-unsigned.dmg` (or `-macos.dmg` once signed) | `scripts/release-macos.sh build`, then `package` in the `macos-sign` job | `macos-latest`, universal (arm64 + x86_64) |
 | `work-chat_<v>_amd64.deb`, `WorkChat-<v>-linux-x86_64.tar.gz` | `scripts/release-linux.sh` | `ubuntu-22.04` |
 | `work-chat_<v>_arm64.deb`, `WorkChat-<v>-linux-aarch64.tar.gz` | `scripts/release-linux.sh` | `ubuntu-22.04-arm` |
 | `WorkChat-<v>-windows-x64.zip` | `scripts/release-windows.ps1` | `windows-latest` |
@@ -25,6 +26,25 @@ still going builds from scratch: wait for it to finish.
 branch. It builds everything and keeps the files as the run's artifacts.
 It doesn't create a release or an attestation, and it builds macOS unsigned.
 (Run on a tag, it releases: see [macOS built by hand](#macos-built-by-hand).)
+
+## Secrets never meet a build
+
+Compiling runs third-party code: every dependency's build script and proc
+macros. What it starts can outlive its step, and it can change files the
+later steps use (the release scripts, tools on `PATH`). So no job that
+compiles has a secret, the `release` environment or write permissions, and
+the jobs that hold secrets compile nothing. They get what was built as an
+artifact, on a fresh runner:
+
+| Job | Compiles | Holds |
+| --- | --- | --- |
+| `test`, `macos`, `linux`, `windows`, `update-tools` | yes | nothing (read-only token) |
+| `macos-sign` | no: bundles, signs and notarizes the `macos` binary | the Developer ID certificate and the notarization key |
+| `publish` | no: runs the `update-sign` that `update-tools` built | the update key, and permission to release and attest |
+
+`macos-sign` and `publish` start only once the tests pass. Keep it this
+way when adding a step: anything new that signs (such as Windows code
+signing) goes in a job that only downloads and signs.
 
 ## Attestations
 
@@ -100,7 +120,8 @@ Do this once. Without the key, releases still build, but they carry no
    so a release asks for approval twice: once for macOS signing, once for
    publishing.
 
-The `publish` job runs `update-sign` (`crates/update-tools`). It signs each update file,
+The `publish` job runs `update-sign` (`crates/update-tools`, built by the
+`update-tools` job). It signs each update file,
 checks each signature against `packaging/update/minisign.pub` (so a wrong
 secret fails the release instead of reaching users), and writes
 `latest.json`. Anyone can check a file by hand with
@@ -134,7 +155,8 @@ only from this computer.
    pre-release. GitHub never makes a pre-release the latest release, so
    installed copies don't update to it.
 3. Approve the `release` deployments in the Actions run, if the environment
-   has reviewers: one for the macOS build, one for publishing (it signs the
+   has reviewers: one for macOS signing (`macos-sign`, which asks once the
+   macOS build and the tests are done), one for publishing (it signs the
    updates). With the cache (see above) only Work Chat itself is built;
    without it everything is, up to an hour, longest for macOS (two
    architectures).
@@ -235,6 +257,11 @@ xcrun notarytool store-credentials work-chat-notary \
 NOTARY_PROFILE=work-chat-notary scripts/release-macos.sh
 ```
 
+Without an argument the script runs both of its phases: `build` (compile
+the universal binary) and `package` (bundle, sign, notarize, make the DMG).
+CI runs them in separate jobs, `macos` and `macos-sign` (see [Secrets
+never meet a build](#secrets-never-meet-a-build)).
+
 Publish only builds made by CI, which carry the attestation.
 
 The script checks that the binary contains both arm64 and x86_64
@@ -284,5 +311,7 @@ Calls use the WebView2 runtime, which Windows 10 and 11 include.
 The exe isn't code-signed, so SmartScreen asks users to click *More info >
 Run anyway*. Free code signing for open-source projects is offered by the
 [SignPath Foundation](https://signpath.org). The paid option is
-Microsoft's Azure Trusted Signing. Either one would add a signing step to the `windows` job.
+Microsoft's Azure Trusted Signing. Either one would be a new job that
+downloads the `windows` job's files and signs them, not a step in that job
+(see [Secrets never meet a build](#secrets-never-meet-a-build)).
 There's no ARM64 Windows build yet.

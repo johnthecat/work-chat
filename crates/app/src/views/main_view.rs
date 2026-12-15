@@ -848,7 +848,7 @@ impl MainView {
                         }
                     }
                     ViewerEvent::OpenExternally(item, decrypted) => {
-                        this.open_externally(item.clone(), decrypted.clone(), window, cx)
+                        this.open_externally(item.clone(), decrypted.clone(), cx)
                     }
                 })
             })
@@ -1162,37 +1162,18 @@ impl MainView {
         cx.notify();
     }
 
-    /// Open a received file in the default app for its type, from its
-    /// copy in the private temp folder if `decrypted` names one. Types that
-    /// could run code (programs, scripts, shortcuts…) need a confirmation.
-    fn open_externally(
-        &mut self,
-        item: MediaItem,
-        decrypted: Option<std::path::PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if work_chat_core::media::opens_safely(&item.filename) {
-            self.decrypt_and_open(item, decrypted, cx);
-            return;
-        }
-        let title = t!("main-open-file-title", name = crate::format::one_line(&item.filename));
-        let text = t!("main-open-file-description");
-        let view = cx.entity().downgrade();
-        super::confirm(window, cx, view, title, text, t!("main-open-anyway"), true, move |this, _, cx| {
-            this.decrypt_and_open(item.clone(), decrypted.clone(), cx)
-        });
-    }
-
-    /// Decrypt a file into the private temp folder, unless it already is
-    /// there, and hand it to the OS.
-    fn decrypt_and_open(&mut self, item: MediaItem, decrypted: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
+    /// Open a picture or video from the viewer in the default app for its
+    /// type, from its copy in the private temp folder if `decrypted` names
+    /// one. That copy is named for what it holds and is only ever a picture
+    /// or video (`decrypt_media_to_private_file`), whatever name it was
+    /// sent under, so no other kind of app is ever started this way.
+    fn open_externally(&mut self, item: MediaItem, decrypted: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
         if let Some(path) = decrypted {
             crate::external::open_file(&path);
             return;
         }
         let session = self.session.clone();
-        let decrypt = async move { session.decrypt_to_private_file(&item.media, &item.filename).await };
+        let decrypt = async move { session.decrypt_media_to_private_file(&item.media).await };
         runtime::run(cx, decrypt, |_, result, _| match result {
             Ok(path) => crate::external::open_file(&path),
             Err(error) => tracing::warn!("could not export file: {error:#}"),

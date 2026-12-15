@@ -9,13 +9,17 @@
 //!                           encrypted with the passphrase from the keychain (0700)
 //!     search-index/         message search index, encrypted with a key
 //!                           derived from the same passphrase
+//!   agent-logs/             what each AI agent asked for (0600); wiped at
+//!                           sign-out
 //! <cache dir>/work-chat/
-//!   open/                   decrypted files handed to external apps; wiped
+//!   open/                   decrypted pictures and videos opened in other
+//!                           apps, copied as files or played (macOS); wiped
 //!                           at start, sign-out and exit
 //! ```
 //!
 //! No secret and no message content is ever written to disk unencrypted,
-//! except files the user explicitly opens in another app.
+//! except the pictures and videos in `open/` and what agents asked for in
+//! `agent-logs/` (search terms, messages they sent).
 
 use std::{
     path::{Path, PathBuf},
@@ -56,12 +60,29 @@ pub fn webview_dir() -> Result<PathBuf> {
     Ok(data_dir()?.join("webview"))
 }
 
+/// Where the app keeps a copy of its icon, for Windows to show with its
+/// notifications (the app's notify.rs).
+pub fn icon_file() -> Result<PathBuf> {
+    let dir = data_dir()?;
+    create_private_dir(&dir)?;
+    Ok(dir.join("icon.ico"))
+}
+
 /// Folder of the logs of what AI agents asked (crates/mcp), one per agent;
 /// readable only by this user.
 pub fn agent_logs_dir() -> Result<PathBuf> {
     let dir = data_dir()?.join("agent-logs");
     create_private_dir(&dir)?;
     Ok(dir)
+}
+
+/// Delete the AI agents' logs: they name the account's rooms and messages
+/// and hold what agents searched for, so they go with the account.
+pub(crate) fn wipe_agent_logs() -> Result<()> {
+    match std::fs::remove_dir_all(data_dir()?.join("agent-logs")) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
 }
 
 /// Folder of the app’s log (crates/app/src/logs.rs), where each system
@@ -172,7 +193,19 @@ fn migrate_keychain() -> Result<()> {
 pub fn lock_single_instance() -> Result<Option<std::fs::File>> {
     let dir = data_dir()?;
     create_private_dir(&dir)?;
-    lock_file(&dir.join("instance.lock"))
+    let lock = lock_file(&dir.join("instance.lock"))?;
+    INSTANCE_LOCKED.store(lock.is_some(), std::sync::atomic::Ordering::SeqCst);
+    Ok(lock)
+}
+
+/// Whether this process holds the instance lock. Only then may the SDK skip
+/// its own cross-process store locks (`session::client_builder`); where the
+/// lock can't be taken (some network home folders), a second copy may be
+/// running, and the stores need them.
+static INSTANCE_LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn instance_locked() -> bool {
+    INSTANCE_LOCKED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 fn lock_file(path: &Path) -> Result<Option<std::fs::File>> {
@@ -290,6 +323,39 @@ struct Secrets {
 struct Metadata {
     homeserver: String,
     store_path: PathBuf,
+    /// Saved so that restoring needs no network (absent in sessions saved
+    /// before it was; those find it out once more).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sliding_sync: Option<SlidingSync>,
+}
+
+/// The sliding sync API the homeserver offered at sign-in.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum SlidingSync {
+    Stable,
+    Unstable,
+}
+
+impl SlidingSync {
+    /// The one `client` uses, if any.
+    pub(crate) fn of(client: &matrix_sdk::Client) -> Option<Self> {
+        use matrix_sdk::sliding_sync::Version;
+        match client.sliding_sync_version() {
+            Version::Stable => Some(Self::Stable),
+            Version::Unstable => Some(Self::Unstable),
+            Version::None => None,
+        }
+    }
+
+    /// Builds a client for this API without asking the server first.
+    pub(crate) fn builder(self) -> matrix_sdk::sliding_sync::VersionBuilder {
+        use matrix_sdk::sliding_sync::VersionBuilder;
+        match self {
+            Self::Stable => VersionBuilder::Stable,
+            Self::Unstable => VersionBuilder::Unstable,
+        }
+    }
 }
 
 /// Everything needed to restore a signed-in client at startup.
@@ -297,6 +363,7 @@ pub(crate) struct SavedSession {
     pub homeserver: String,
     pub store_path: PathBuf,
     pub store_passphrase: String,
+    pub sliding_sync: Option<SlidingSync>,
     auth: SavedAuth,
 }
 
@@ -306,6 +373,7 @@ impl SavedSession {
             homeserver,
             store_path: store.path.clone(),
             store_passphrase: store.passphrase.clone(),
+            sliding_sync: None,
             auth: auth.into(),
         }
     }
@@ -335,6 +403,7 @@ impl SavedSession {
             homeserver: metadata.homeserver,
             store_path: metadata.store_path,
             store_passphrase: secrets.store_passphrase,
+            sliding_sync: metadata.sliding_sync,
             auth: secrets.auth,
         }))
     }
@@ -347,12 +416,40 @@ impl SavedSession {
                 SavedAuth::OAuth(session) => SavedAuth::OAuth(session.clone()),
             },
         };
-        keychain_write(&secrets)?;
-
-        let metadata = Metadata { homeserver: self.homeserver.clone(), store_path: self.store_path.clone() };
+        // The two halves change together or not at all: the file is
+        // written aside first, so a full disk fails before the keychain
+        // changes, and a keychain that refuses leaves the old file.
         let path = session_file()?;
         create_private_dir(path.parent().expect("session file has a parent"))?;
-        write_private(&path, &serde_json::to_vec_pretty(&metadata)?).context("writing saved session")
+        let (tmp, mut file) = create_private_temp(&path).context("writing saved session")?;
+        let placed = (|| {
+            use std::io::Write as _;
+            file.write_all(&self.metadata_json()?)?;
+            file.sync_all()?;
+            drop(file);
+            keychain_write(&secrets)?;
+            std::fs::rename(&tmp, &path).context("writing saved session")
+        })();
+        if placed.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        placed
+    }
+
+    fn metadata_json(&self) -> Result<Vec<u8>> {
+        let metadata = Metadata {
+            homeserver: self.homeserver.clone(),
+            store_path: self.store_path.clone(),
+            sliding_sync: self.sliding_sync,
+        };
+        Ok(serde_json::to_vec_pretty(&metadata)?)
+    }
+
+    /// Write the part on disk only; the keychain entry stays as it is.
+    pub fn save_metadata(&self) -> Result<()> {
+        let path = session_file()?;
+        create_private_dir(path.parent().expect("session file has a parent"))?;
+        write_private(&path, &self.metadata_json()?).context("writing saved session")
     }
 
     /// Replace the saved tokens, as after a refresh: only the keychain
@@ -538,7 +635,11 @@ mod tests {
         let (data, cache) = (root.join("data"), root.join("cache"));
         let old = data.join("matrix-chat");
         std::fs::create_dir_all(old.join("stores/abc")).unwrap();
-        let metadata = Metadata { homeserver: "https://example.org".into(), store_path: old.join("stores/abc") };
+        let metadata = Metadata {
+            homeserver: "https://example.org".into(),
+            store_path: old.join("stores/abc"),
+            sliding_sync: None,
+        };
         std::fs::write(old.join("session.json"), serde_json::to_vec(&metadata).unwrap()).unwrap();
         std::fs::create_dir_all(cache.join("matrix-chat/open")).unwrap();
         std::fs::write(cache.join("matrix-chat/open/secret.pdf"), b"plain").unwrap();

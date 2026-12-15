@@ -426,6 +426,8 @@ pub struct ChatView {
     read_later: Option<Task<()>>,
     /// Messages count as read only while the window is in front.
     window_active: bool,
+    /// Opens the timeline, then follows it.
+    _timeline: Option<Task<()>>,
     _tasks: Vec<Task<()>>,
 }
 
@@ -597,55 +599,7 @@ impl ChatView {
             },
         );
 
-        let room_id = room.id.clone();
-        let open_session = session.clone();
-        let open = runtime::spawn(cx, async move {
-            let session = open_session;
-            let timeline = session.open_timeline(&room_id).await?;
-            let (items, feed) = timeline.subscribe().await;
-            anyhow::Ok((Arc::new(timeline), items, feed))
-        });
-        let task = cx.spawn(async move |this, cx| {
-            let (timeline, items, mut feed) = match open.await.flatten() {
-                Ok(opened) => opened,
-                Err(error) => {
-                    this.update(cx, |this, cx| {
-                        this.error = Some(format!("{error:#}").into());
-                        cx.notify();
-                    })
-                    .ok();
-                    return;
-                }
-            };
-            let ok = this.update(cx, |this, cx| {
-                this.scroller.update(cx, |s, cx| s.reset(items.len(), cx));
-                this.items = items;
-                this.timeline = Some(timeline);
-                this.items_changed(cx);
-                this.mark_read(cx);
-                this.try_reveal(cx);
-                cx.notify();
-            });
-            if ok.is_err() {
-                return;
-            }
-            while let Some(diffs) = feed.next().await {
-                let ok = this.update(cx, |this, cx| {
-                    for diff in diffs {
-                        this.apply(diff, cx);
-                    }
-                    this.items_changed(cx);
-                    this.mark_read(cx);
-                    this.try_reveal(cx);
-                    cx.notify();
-                });
-                if ok.is_err() {
-                    break;
-                }
-            }
-        });
-
-        Self {
+        let mut this = Self {
             room,
             session,
             typing: Vec::new(),
@@ -707,8 +661,67 @@ impl ChatView {
             last_read_receipt: None,
             read_later: None,
             window_active: window.is_window_active(),
-            _tasks: vec![task, typing_task, identity_task, pins_task, can_pin_task, requests_task],
-        }
+            _timeline: None,
+            _tasks: vec![typing_task, identity_task, pins_task, can_pin_task, requests_task],
+        };
+        this.open_timeline(cx);
+        this
+    }
+
+    /// Open the room's timeline and follow it; again after it failed to.
+    fn open_timeline(&mut self, cx: &mut Context<Self>) {
+        let room_id = self.room.id.clone();
+        let open_session = self.session.clone();
+        let open = runtime::spawn(cx, async move {
+            let session = open_session;
+            let timeline = session.open_timeline(&room_id).await?;
+            let (items, feed) = timeline.subscribe().await;
+            anyhow::Ok((Arc::new(timeline), items, feed))
+        });
+        self.error = None;
+        self._timeline = Some(cx.spawn(async move |this, cx| {
+            let (timeline, items, mut feed) = match open.await.flatten() {
+                Ok(opened) => opened,
+                Err(error) => {
+                    // The reader sees a plain message and a retry; the log
+                    // keeps the details.
+                    tracing::warn!("could not open a chat: {error:#}");
+                    this.update(cx, |this, cx| {
+                        this.error = Some(t!("chat-open-failed").into());
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            let ok = this.update(cx, |this, cx| {
+                this.scroller.update(cx, |s, cx| s.reset(items.len(), cx));
+                this.items = items;
+                this.timeline = Some(timeline);
+                this.items_changed(cx);
+                this.mark_read(cx);
+                this.try_reveal(cx);
+                cx.notify();
+            });
+            if ok.is_err() {
+                return;
+            }
+            while let Some(diffs) = feed.next().await {
+                let ok = this.update(cx, |this, cx| {
+                    for diff in diffs {
+                        this.apply(diff, cx);
+                    }
+                    this.items_changed(cx);
+                    this.mark_read(cx);
+                    this.try_reveal(cx);
+                    cx.notify();
+                });
+                if ok.is_err() {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
     }
 
     /// Apply one change to the items and tell the virtual list which rows moved.
@@ -2476,8 +2489,7 @@ impl ChatView {
     fn copy_media(&mut self, item: MediaItem, video: bool, window: &mut Window, cx: &mut Context<Self>) {
         tracing::info!(target: work_chat_core::activity::TARGET, "copy a {}", if video { "video" } else { "picture" });
         let session = self.session.clone();
-        let decrypted =
-            runtime::spawn(cx, async move { session.decrypt_to_private_file(&item.media, &item.filename).await });
+        let decrypted = runtime::spawn(cx, async move { session.decrypt_media_to_private_file(&item.media).await });
         cx.spawn_in(window, async move |_, cx| {
             let path = decrypted.await.flatten();
             cx.update(|window, cx| {
@@ -3401,7 +3413,15 @@ impl Render for ChatView {
         .size_full();
 
         let body = if let Some(error) = &self.error.clone().filter(|_| self.timeline.is_none()) {
-            ui::error(error.clone()).p_6().into_any_element()
+            ui::centered(
+                v_flex().items_center().gap_3().p_6().child(ui::muted(error.clone())).child(
+                    gpui_component::button::Button::new("open-chat-again")
+                        .outline()
+                        .label(t!("common-try-again"))
+                        .on_click(cx.listener(|this, _, _, cx| this.open_timeline(cx))),
+                ),
+            )
+            .into_any_element()
         } else if self.timeline.is_none() || self.opening_at_message || self.pending_restore.is_some() {
             ui::centered(Spinner::new()).into_any_element()
         } else {

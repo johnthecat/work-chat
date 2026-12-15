@@ -64,7 +64,9 @@ fn main() {
             return;
         }
         Err(error) => {
-            // Better to run than not, if the lock itself fails.
+            // Better to run than not, if the lock itself fails (as on some
+            // network home folders). The stores then take the SDK's own
+            // locks between processes (`store::instance_locked`).
             tracing::warn!("could not take the app lock: {error:#}");
             None
         }
@@ -93,6 +95,7 @@ fn main() {
         gpui_component::init(cx);
         settings::init(cx);
         i18n::init(settings::get(cx).language.as_deref());
+        motion::init();
         media::MediaCache::init(cx);
         playback::Playback::init(cx);
         link_previews::LinkPreviews::init(cx);

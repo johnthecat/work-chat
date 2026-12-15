@@ -2,8 +2,15 @@
 //! things appear by fading in, those in the flow also rise a few pixels,
 //! side panels slide in a little. All are short and ease out; none plays
 //! again while its element stays on screen.
+//!
+//! When the system asks for less motion, nothing rises or slides: things
+//! still fade, which moves nothing, and panels and columns are in place at
+//! once.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
 
 use gpui::{
     Animation, AnimationElement, AnimationExt as _, ElementId, IntoElement, Pixels, Styled, Window, ease_out_quint, px,
@@ -19,6 +26,60 @@ pub const PUSH: Duration = Duration::from_millis(280);
 const RISE: f32 = 6.;
 /// How far a side panel slides.
 const SLIDE: f32 = 16.;
+
+/// Whether the system asks for less motion.
+static REDUCED: AtomicBool = AtomicBool::new(false);
+
+/// Read the system's reduce motion setting. Once, at start: a change
+/// applies from the next start.
+pub fn init() {
+    #[cfg(target_os = "macos")]
+    REDUCED.store(
+        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
+        Ordering::Relaxed,
+    );
+    #[cfg(windows)]
+    REDUCED.store(windows_reduces_motion(), Ordering::Relaxed);
+    // GNOME's switch, which the other desktops' settings follow too. Off
+    // the main thread: it starts a program.
+    #[cfg(target_os = "linux")]
+    std::thread::spawn(|| {
+        let output = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+            .output();
+        let off = output.is_ok_and(|output| output.status.success() && output.stdout.trim_ascii() == b"false");
+        REDUCED.store(off, Ordering::Relaxed);
+    });
+}
+
+/// "Show animations in Windows", off.
+#[cfg(windows)]
+fn windows_reduces_motion() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+    };
+    let mut animate = windows::core::BOOL(1);
+    // SAFETY: for SPI_GETCLIENTAREAANIMATION the call writes one BOOL
+    // through `pvparam`, which points at `animate`, alive for the call.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut animate).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    read.is_ok() && !animate.as_bool()
+}
+
+fn reduced() -> bool {
+    REDUCED.load(Ordering::Relaxed)
+}
+
+/// How far a motion travels: nothing when the system asks for less.
+fn travel(distance: f32) -> f32 {
+    if reduced() { 0. } else { distance }
+}
 
 fn eased(duration: Duration) -> Animation {
     Animation::new(duration).with_easing(ease_out_quint())
@@ -42,7 +103,7 @@ pub fn fade_in<E: IntoElement + Styled + 'static>(
 /// positions the element relatively.
 pub fn rise_in<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, element: E) -> AnimationElement<E> {
     element.with_animation(id, eased(QUICK), |element, delta| {
-        element.relative().top(px(RISE * (1. - delta))).opacity(delta)
+        element.relative().top(px(travel(RISE) * (1. - delta))).opacity(delta)
     })
 }
 
@@ -56,7 +117,7 @@ pub fn rise_in<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, elem
 /// or going starts all of it over. The caller keeps `start` instead.
 pub fn progress(start: Instant, duration: Duration, window: &mut Window) -> f32 {
     let done = start.elapsed().as_secs_f32() / duration.as_secs_f32();
-    if done >= 1. {
+    if done >= 1. || reduced() {
         return 1.;
     }
     window.request_animation_frame();
@@ -66,7 +127,7 @@ pub fn progress(start: Instant, duration: Duration, window: &mut Window) -> f32 
 /// Fading in while sliding in from the right, `progress` along: a panel at
 /// the right edge. Only for elements in the flow.
 pub fn slid_in<E: Styled>(element: E, progress: f32) -> E {
-    element.relative().left(px(SLIDE * (1. - progress))).opacity(progress)
+    element.relative().left(px(travel(SLIDE) * (1. - progress))).opacity(progress)
 }
 
 /// How far from its place a column pushed on or taken off a narrow window

@@ -233,9 +233,6 @@ main-invite-failed = { $names } को इनवाइट नहीं किय
 main-forwarded = { $name } को फ़ॉरवर्ड किया गया
 main-forward-failed = फ़ॉरवर्ड नहीं हो सका: { $error }
 main-start-chat-failed = चैट शुरू नहीं हो सकी: { $error }
-main-open-file-title = “{ $name }” खोलें?
-main-open-file-description = इस तरह की फ़ाइलें प्रोग्राम चला सकती हैं या आपके कंप्यूटर में बदलाव कर सकती हैं। इसे तभी खोलें जब आपको भेजने वाले पर भरोसा हो और आप इसी फ़ाइल का इंतज़ार कर रहे थे।
-main-open-anyway = फिर भी खोलें
 
 main-calling = { $name } कॉल कर रहे हैं
 
@@ -266,6 +263,7 @@ notification-verification-user = { $user } एक-दूसरे को वे�
 
 list-search = खोजें
 list-search-placeholder = चैट, लोग, मैसेज खोजें
+list-offline = नेटवर्क की प्रतीक्षा…
 list-search-public-rooms = पब्लिक रूम
 list-search-messages = मैसेज
 list-nothing-found = कुछ नहीं मिला
@@ -561,6 +559,12 @@ login-in-browser = अपने ब्राउज़र में साइन 
 login-cancelling = रद्द हो रहा है…
 login-title = Matrix में साइन इन करें
 login-description = अपने संगठन के होमसर्वर अकाउंट का इस्तेमाल करें।
+restore-failed-title = आपका खाता नहीं खुल सका
+restore-failed-description = आपके संदेश अब भी इसी कंप्यूटर पर हैं। अगर आप ऑफ़लाइन हैं या सर्वर बंद है, तो थोड़ी देर में फिर कोशिश करें।
+common-try-again = फिर कोशिश करें
+chat-open-failed = यह चैट नहीं खुल सकी।
+restore-failed-sign-in = फिर से साइन इन करें
+restore-failed-sign-in-note = फिर से साइन इन करने पर इस कंप्यूटर पर सब नए सिरे से शुरू होगा: जो इतिहास कुंजी बैकअप में नहीं है, वह फिर पढ़ा नहीं जा सकेगा।
 login-sign-in = साइन इन करें
 login-browser = ब्राउज़र से साइन इन करें (SSO)
 login-qr = QR कोड से साइन इन करें
@@ -869,7 +873,6 @@ message-thread = { $count ->
 message-write-in-thread = थ्रेड में जवाब दें…
 message-edited = एडिट किया गया
 message-not-sent = ⚠ नहीं भेजा गया
-message-not-sent-retry = ⚠ नहीं भेजा गया · फिर से भेजने के लिए राइट-क्लिक करें
 
 message-poll-ended = पोल ख़त्म · { $count } वोट
 message-poll-results-hidden = पोल ख़त्म होने पर नतीजे दिखेंगे

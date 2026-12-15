@@ -109,6 +109,14 @@ fn insert_params(entry: &mut Map<String, Value>, params: &Map<String, Value>) {
 
 /// Open `path` to append, readable only by this user; whether it is new.
 fn open(path: &Path) -> std::io::Result<(File, bool)> {
+    // Signing out deletes the folder; the next account's agents log anew.
+    if let Some(dir) = path.parent() {
+        let mut folder = std::fs::DirBuilder::new();
+        folder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+        folder.create(dir)?;
+    }
     let mut options = OpenOptions::new();
     options.append(true);
     #[cfg(unix)]

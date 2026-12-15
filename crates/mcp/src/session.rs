@@ -82,8 +82,11 @@ impl Deref for View {
 }
 
 impl View {
+    /// Whether agents may see the room: not one the user hid, nor any room
+    /// of the same conversation, before or after an upgrade.
     fn shows(&self, room_id: &RoomId) -> bool {
         !self.permissions.hides(room_id.as_str())
+            && !self.session.upgrade_chain(room_id).iter().any(|other| self.permissions.hides(other.as_str()))
     }
 
     fn check(&self, room_id: &RoomId) -> Result<()> {

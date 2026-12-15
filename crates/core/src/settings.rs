@@ -163,7 +163,16 @@ impl Settings {
         let read = || -> Result<Self> {
             let path = data_dir()?.join("settings.json");
             match std::fs::read(&path) {
-                Ok(bytes) => serde_json::from_slice(&bytes).context("reading settings"),
+                Ok(bytes) => {
+                    let (settings, dropped) = Self::parse(&bytes);
+                    if !dropped.is_empty() {
+                        // Kept as it was, for the next save not to lose it.
+                        let aside = path.with_extension("json.unreadable");
+                        let kept = write_private(&aside, &bytes);
+                        tracing::warn!(?dropped, kept = kept.is_ok(), "settings it can't read are back to defaults");
+                    }
+                    Ok(settings)
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
                 Err(error) => Err(error).context("reading settings"),
             }
@@ -172,6 +181,31 @@ impl Settings {
             tracing::warn!("{error:#}; using default settings");
             Self::default()
         })
+    }
+
+    /// Settings from saved JSON, setting by setting: one this version can't
+    /// read (from a newer version, or a damaged file) takes its default, and
+    /// the others are kept. Also the names of those that couldn't be read.
+    fn parse(bytes: &[u8]) -> (Self, Vec<String>) {
+        let Ok(serde_json::Value::Object(saved)) = serde_json::from_slice(bytes) else {
+            return (Self::default(), vec!["(the whole file)".to_owned()]);
+        };
+        let Ok(serde_json::Value::Object(mut merged)) = serde_json::to_value(Self::default()) else {
+            return (Self::default(), Vec::new());
+        };
+        let mut dropped = Vec::new();
+        for (key, value) in saved {
+            let previous = merged.insert(key.clone(), value);
+            if serde_json::from_value::<Self>(serde_json::Value::Object(merged.clone())).is_err() {
+                match previous {
+                    Some(previous) => merged.insert(key.clone(), previous),
+                    None => merged.remove(&key),
+                };
+                dropped.push(key);
+            }
+        }
+        let settings = serde_json::from_value(serde_json::Value::Object(merged)).unwrap_or_default();
+        (settings, dropped)
     }
 
     pub fn save(&self) -> Result<()> {
@@ -210,5 +244,28 @@ mod tests {
         assert!(settings.link_previews);
         let saved = serde_json::to_string(&settings).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&saved).unwrap(), settings);
+    }
+
+    #[test]
+    fn one_unreadable_setting_doesnt_reset_the_others() {
+        // A value from a newer version, beside security settings that
+        // must not fall back to their defaults with it.
+        let json = br#"{"notifications":"from_the_future","verified_sessions_only":true,"link_previews":true,
+            "media_cache_limit":"lots","language":"fr"}"#;
+        let (settings, dropped) = Settings::parse(json);
+        assert!(settings.verified_sessions_only);
+        assert!(settings.link_previews);
+        assert_eq!(settings.language.as_deref(), Some("fr"));
+        assert_eq!(settings.notifications, NotificationContent::default());
+        assert_eq!(settings.media_cache_limit, Settings::default().media_cache_limit);
+        assert_eq!(
+            BTreeSet::from_iter(dropped),
+            BTreeSet::from(["media_cache_limit".to_owned(), "notifications".to_owned()])
+        );
+        // Nothing to drop in a file this version wrote.
+        let saved = serde_json::to_vec(&settings).unwrap();
+        assert_eq!(Settings::parse(&saved), (settings, Vec::new()));
+        // Not JSON at all: defaults, and the file is kept aside.
+        assert_eq!(Settings::parse(b"{\"cut sho").1.len(), 1);
     }
 }

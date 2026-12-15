@@ -21,6 +21,16 @@ name: Release
 # project's update key (UPDATE_SIGNING_KEY in the `release` environment) and
 # lists them in latest.json, which the app checks. See docs/RELEASING.md,
 # "Updates".
+#
+# Nothing is released unless the tests pass on the tag (the test job).
+#
+# Secrets never share a machine with a build. Compiling runs third-party
+# code (dependencies' build scripts and proc macros), and what it runs can
+# outlive its step: a process left running, a changed script or a tool put
+# first on PATH would see every later step's secrets. So every job that
+# compiles has no environment, no secrets and no write permissions, and the
+# jobs that use secrets (macos-sign, publish) compile nothing: they get what
+# was built as artifacts, on a fresh runner.
 on:
   push:
     tags: ["v*"]
@@ -55,9 +65,9 @@ concurrency:
 # so the builds save theirs only in runs on main, never on a tag or another
 # branch. Those run by themselves: on a push to main that changes the
 # dependencies, the toolchain or the build, and weekly, as unused caches go
-# after 7 days. They build exactly as a tag does (unsigned, as on any
-# branch), so the tag finds every dependency built, and they publish and
-# keep nothing. Pull request builds can't write main's caches, and the
+# after 7 days. They build and test exactly as a tag does (the macOS app
+# isn't packaged), so the tag finds every dependency built, and they publish
+# and keep nothing. Pull request builds can't write main's caches, and the
 # `v0-release` prefix keeps CI's caches out; so only what ran on main can
 # end up in a release, and whoever can run things on main can change the
 # source anyway.
@@ -84,15 +94,72 @@ jobs:
             exit 1
           fi
 
+  # The tests, as CI runs them on Linux: macos-sign and publish need them, so
+  # a commit that fails them is neither signed nor released. One system
+  # keeps it cheap; CI runs them on every system for each push, the tag's
+  # included, but nothing here waits for CI.
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: System libraries (gpui, ALSA for voice, WebKitGTK for calls)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev cmake
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 # zizmor: ignore[cache-poisoning] saved only on main: see "Build cache" above
+        with:
+          prefix-key: v0-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --locked --profile ci
+
+  # Builds the universal binary, without secrets (see the top). macos-sign
+  # makes the app and the DMG from it.
   macos:
     needs: version
     # Skipped when a run by hand unticks "Build macOS".
     if: github.event_name != 'workflow_dispatch' || inputs.build_macos
     runs-on: macos-latest
     timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 # zizmor: ignore[cache-poisoning] saved only on main: see "Build cache" above
+        with:
+          prefix-key: v0-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: scripts/release-macos.sh build
+      # Not in the runs that only fill the cache. Not dist-*: publish
+      # releases only what macos-sign makes.
+      - if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-macos
+          path: target/release-macos/work-chat
+          if-no-files-found: error
+          # Long enough to re-run a failed macos-sign.
+          retention-days: 7
+
+  # Bundles, signs and notarizes the binary macos built, and makes the DMG,
+  # on a fresh runner with no Rust: nothing here compiles or runs it. After
+  # the tests, so the Developer ID never signs a commit that fails them.
+  macos-sign:
+    needs: [macos, test]
+    # Not in the runs that only fill the cache.
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 60
     # The signing secrets live in this environment: give it required
     # reviewers and limit it to v* tags (Settings > Environments). Runs on a
-    # branch use no environment, so they build unsigned.
+    # branch use no environment, so they package unsigned.
     environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
     env:
       SIGNED: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
@@ -100,11 +167,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          prefix-key: v0-release
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          name: build-macos
+          path: target/release-macos
 
       - name: Signing keychain (temporary)
         if: env.SIGNED == 'true'
@@ -129,13 +195,15 @@ jobs:
           echo "f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a  packaging/macos/DeveloperIDG2CA.cer" | shasum -a 256 -c
           security import packaging/macos/DeveloperIDG2CA.cer -k "$keychain"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          existing=$(security list-keychains -d user | tr -d '"')
+          # shellcheck disable=SC2086 # one keychain path per word, none with spaces
+          security list-keychains -d user -s "$keychain" $existing
           security find-identity -v -p codesigning "$keychain"
           # The App Store Connect API key, for notarytool.
           printf '%s' "$API_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary_key.p8"
           echo "KEYCHAIN=$keychain" >> "$GITHUB_ENV"
 
-      - name: Build, sign, notarize
+      - name: Sign, notarize, package
         if: env.SIGNED == 'true'
         env:
           APPLE_API_KEY_PATH: ${{ runner.temp }}/notary_key.p8
@@ -145,13 +213,13 @@ jobs:
           MACOS_SIGN_IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN" |
             awk '/"Developer ID Application: /{print $2; exit}')
           export MACOS_SIGN_IDENTITY
-          scripts/release-macos.sh
+          scripts/release-macos.sh package
 
-      - name: Build, unsigned
+      - name: Package, unsigned
         if: env.SIGNED != 'true'
         run: |
-          echo "::warning::no Developer ID secrets: building an unsigned macOS app"
-          MACOS_SIGN_IDENTITY=- scripts/release-macos.sh
+          echo "::warning::no Developer ID secrets: packaging an unsigned macOS app"
+          MACOS_SIGN_IDENTITY=- scripts/release-macos.sh package
 
       - name: Remove the keychain and the API key
         if: always()
@@ -159,9 +227,7 @@ jobs:
           [ -z "${KEYCHAIN:-}" ] || security delete-keychain "$KEYCHAIN" || true
           rm -f "$RUNNER_TEMP/notary_key.p8" "$RUNNER_TEMP/certificate.p12"
 
-      # Not in the runs that only fill the cache.
-      - if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-macos
           path: |
@@ -189,7 +255,7 @@ jobs:
             libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev \
             libwebkit2gtk-4.1-dev libgtk-3-dev cmake dpkg-dev jq
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 # zizmor: ignore[cache-poisoning] saved only on main: see "Build cache" above
         with:
           prefix-key: v0-release
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -213,7 +279,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - run: rustup target add x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 # zizmor: ignore[cache-poisoning] saved only on main: see "Build cache" above
         with:
           prefix-key: v0-release
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -228,13 +294,40 @@ jobs:
             target/release-windows/*.exe
           if-no-files-found: error
 
+  # Builds update-sign for publish, which only runs it. Built here, away from
+  # the update key (see the top) and from publish's write permissions and
+  # id-token, with which a build script could change the files, or attest
+  # its own, before they're released.
+  update-tools:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo build --locked --release -p work-chat-update-tools --bin update-sign
+      # Not dist-*: it isn't released.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-sign
+          path: target/release/update-sign
+          if-no-files-found: error
+          # Long enough to re-run a failed publish.
+          retention-days: 7
+
   publish:
     # Also without macOS when its job was skipped ("Build macOS" unticked).
+    # A failed macos build skips macos-sign too, so a skipped macos-sign
+    # counts only when macos was skipped.
     if: >-
       always() && github.ref_type == 'tag'
+      && needs.test.result == 'success' && needs.update-tools.result == 'success'
       && needs.linux.result == 'success' && needs.windows.result == 'success'
-      && (needs.macos.result == 'success' || needs.macos.result == 'skipped')
-    needs: [macos, linux, windows]
+      && (needs.macos.result == 'skipped'
+        || (needs.macos.result == 'success' && needs.macos-sign.result == 'success'))
+    needs: [test, update-tools, macos, macos-sign, linux, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     # The update signing key lives in this environment.
@@ -252,7 +345,10 @@ jobs:
           pattern: dist-*
           path: dist
           merge-multiple: true
-      - run: rustup toolchain install
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: update-sign
+          path: ${{ runner.temp }}/tools
       - name: Sign the updates (latest.json)
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
@@ -278,8 +374,12 @@ jobs:
             echo "::warning::no macOS build: latest.json lists no macOS update"
           fi
           # The signing tool checks every signature against
-          # packaging/update/minisign.pub, the key the app is built with.
-          cargo run --locked --release -p work-chat-update-tools --bin update-sign -- \
+          # packaging/update/minisign.pub, the key the app is built with,
+          # given here: the path built into the tool is the update-tools
+          # runner's. (An artifact loses its executable bit.)
+          tool="$RUNNER_TEMP/tools/update-sign"
+          chmod 755 "$tool"
+          WORK_CHAT_UPDATE_KEY=$(cat packaging/update/minisign.pub) "$tool" \
             --version "$v" \
             --base-url "https://github.com/$REPO/releases/download/$TAG" \
             --page "https://github.com/$REPO/releases/tag/$TAG" \
@@ -289,10 +389,10 @@ jobs:
         shell: bash
         run: |
           cd dist
-          sha256sum * | tee SHA256SUMS
+          sha256sum -- * | tee SHA256SUMS
           # The files built here, without a macOS build that was left out.
           shopt -s nullglob
-          sha256sum *.dmg *.deb *.tar.gz *.zip *.exe > "$RUNNER_TEMP/built.sha256"
+          sha256sum -- *.dmg *.deb *.tar.gz *.zip *.exe > "$RUNNER_TEMP/built.sha256"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: ${{ runner.temp }}/built.sha256

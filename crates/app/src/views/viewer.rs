@@ -95,8 +95,21 @@ pub struct MediaViewer {
     /// Where the seek bar was drawn, for clicks on it.
     #[cfg(target_os = "macos")]
     seek_bar: Rc<Cell<Bounds<Pixels>>>,
+    /// The decrypted copy the player plays, deleted as soon as the viewer
+    /// moves on or closes: it needn't wait for the private folder's wipe at
+    /// sign-out or exit. (Off macOS, the system player opens the file in its
+    /// own time, so it stays until then.)
+    #[cfg(target_os = "macos")]
+    played_file: Option<PathBuf>,
     scrubbing: bool,
     _load: Option<Task<()>>,
+}
+
+impl Drop for MediaViewer {
+    fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.forget_played_file();
+    }
 }
 
 impl EventEmitter<ViewerEvent> for MediaViewer {}
@@ -136,6 +149,8 @@ impl MediaViewer {
             video: Video::None,
             #[cfg(target_os = "macos")]
             seek_bar: Rc::default(),
+            #[cfg(target_os = "macos")]
+            played_file: None,
             scrubbing: false,
             _load: None,
         };
@@ -164,6 +179,8 @@ impl MediaViewer {
         self.drag = None;
         self.scrubbing = false;
         self.video = Video::None;
+        #[cfg(target_os = "macos")]
+        self.forget_played_file();
         self._load = None;
         let Some(current) = self.current().cloned() else {
             return;
@@ -175,24 +192,40 @@ impl MediaViewer {
     }
 
     /// Videos are decrypted into the private temp folder (wiped at sign-out
-    /// and exit) because the player reads from a file.
+    /// and exit) because the player reads from a file. The file is named
+    /// for what it holds, never for its sender's name for it, and only a
+    /// picture or video is written at all. On macOS into the player's own
+    /// folder, which it deletes once done.
     fn load_video(&mut self, item: MediaItem, cx: &mut Context<Self>) {
         self.video = Video::Loading;
         let session = self.session.clone();
         let media = item.media.clone();
-        let filename = item.filename.clone();
-        self._load = Some(runtime::run(
-            cx,
-            async move { session.decrypt_to_private_file(&media, &filename).await },
-            move |this, result, cx| {
-                this.video_ready(result, item, cx);
-                cx.notify();
-            },
-        ));
+        #[cfg(target_os = "macos")]
+        let decrypt = async move { session.decrypt_media_for_player(&media).await };
+        #[cfg(not(target_os = "macos"))]
+        let decrypt = async move { session.decrypt_media_to_private_file(&media).await };
+        self._load = Some(runtime::run(cx, decrypt, move |this, result, cx| {
+            this.video_ready(result, item, cx);
+            cx.notify();
+        }));
+    }
+
+    /// Stop the player and delete the decrypted copy it played.
+    #[cfg(target_os = "macos")]
+    fn forget_played_file(&mut self) {
+        self.video = Video::None;
+        if let Some(folder) = self.played_file.take().as_deref().and_then(std::path::Path::parent)
+            && let Err(error) = std::fs::remove_dir_all(folder)
+        {
+            tracing::warn!("could not delete a played video: {error}");
+        }
     }
 
     #[cfg(target_os = "macos")]
     fn video_ready(&mut self, path: anyhow::Result<PathBuf>, _: MediaItem, _: &mut Context<Self>) {
+        if let Ok(path) = &path {
+            self.played_file = Some(path.clone());
+        }
         self.video = match path.and_then(|path| VideoPlayer::open(&path)) {
             Ok(player) => {
                 player.play();

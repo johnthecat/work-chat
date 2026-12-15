@@ -230,9 +230,6 @@ main-invite-failed = Não foi possível convidar { $names }
 main-forwarded = Encaminhada para { $name }
 main-forward-failed = Não foi possível encaminhar: { $error }
 main-start-chat-failed = Não foi possível iniciar a conversa: { $error }
-main-open-file-title = Abrir “{ $name }”?
-main-open-file-description = Arquivos deste tipo podem executar programas ou alterar seu computador. Abra só se você confia no remetente e estava esperando este arquivo.
-main-open-anyway = Abrir mesmo assim
 
 main-calling = { $name } está ligando
 
@@ -263,6 +260,7 @@ notification-verification-user = { $user } pede para vocês se verificarem mutua
 
 list-search = Pesquisar
 list-search-placeholder = Pesquisar conversas, pessoas, mensagens
+list-offline = Aguardando a rede…
 list-search-public-rooms = Salas públicas
 list-search-messages = Mensagens
 list-nothing-found = Nada encontrado
@@ -567,6 +565,12 @@ login-in-browser = Termine de entrar no navegador ou cancele.
 login-cancelling = Cancelando…
 login-title = Entrar no Matrix
 login-description = Use a conta do servidor da sua organização.
+restore-failed-title = Não foi possível abrir sua conta
+restore-failed-description = Suas mensagens continuam neste computador. Se você estiver sem conexão ou o servidor estiver fora do ar, tente de novo daqui a pouco.
+common-try-again = Tentar de novo
+chat-open-failed = Não foi possível abrir esta conversa.
+restore-failed-sign-in = Entrar de novo
+restore-failed-sign-in-note = Entrar de novo recomeça do zero neste computador: o histórico que não estiver no backup de chaves não poderá mais ser lido.
 login-sign-in = Entrar
 login-browser = Entrar pelo navegador (SSO)
 login-qr = Entrar com código QR
@@ -884,7 +888,6 @@ message-thread = { $count ->
 message-write-in-thread = Responder no tópico…
 message-edited = editada
 message-not-sent = ⚠ não enviada
-message-not-sent-retry = ⚠ não enviada · clique com o botão direito para tentar de novo
 
 message-poll-ended = { $count ->
         [one] Enquete encerrada · { $count } voto

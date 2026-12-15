@@ -20,11 +20,14 @@
 
 **Your conversations stay yours.** Messages are end-to-end encrypted. Sign-in
 secrets live in the system keychain, everything else on disk is in an
-encrypted store, and decrypted media stays in memory; a video handed to the
-system's player is deleted when you quit or sign out. The app never opens
-or unpacks a file: one you click goes to your downloads folder, and what to
-do with it there is up to you. If your server signs a
-device out, the app wipes that device's data.
+encrypted store, and decrypted media stays in memory. A picture or video you
+open in another app is written to a private folder and deleted when you quit
+or sign out (on macOS, a video the viewer plays goes as soon as you leave
+it). The app never opens or unpacks any other file: one you click goes to
+your downloads folder, and what to do with it there is up to you. If your
+server signs a device out, the app wipes that device's data.
+[SECURITY.md](SECURITY.md) has the threat model: what this protects, from
+whom, and what it doesn't.
 
 **Quiet by default.** Nothing is sent or changed on your account unless you
 ask for it. Link previews are off and remote images in messages are blocked,
@@ -200,6 +203,11 @@ Requires 64-bit Windows 10 or 11.
 Alternatively, before extracting, right-click the zip → **Properties** →
 check **Unblock** → **OK**. Then SmartScreen won't ask.
 
+So that its notifications show its own name and icon, the app registers
+itself under `HKEY_CURRENT_USER\Software\Classes\AppUserModelId\dev.workchat.WorkChat`
+and keeps a copy of its icon in `%LOCALAPPDATA%\work-chat`. To remove the
+app completely, delete that key and folder along with the app's own.
+
 ### Updates
 
 Work Chat checks for a new release when it starts and every few hours. You
@@ -267,7 +275,8 @@ name, so every Matrix client shows who wrote it, and Work Chat shows the
 name as a chip. Agents together may send 10 a minute.
 
 Rooms you hide from agents are out of their reach: they can't see them,
-read them or send to them. These settings are kept in the OS keychain, so
+read them or send to them, nor the other rooms of the same conversation
+(before or after the room was upgraded). These settings are kept in the OS keychain, so
 an agent can't change them by editing the settings file.
 
 Agents' lookups go only to your homeserver: rooms and people on other
@@ -317,8 +326,8 @@ Work Chat is the authorization server:
   next to the agent in Settings opens. Each line has the time, the method
   and the parameters (such as the tool and its arguments). What the app
   answered and tokens are never written. The logs are in `agent-logs` in
-  the app’s data folder, readable only by you, and are kept after you
-  forget an agent.
+  the app’s data folder, readable only by you. They are kept after you
+  forget an agent, and deleted when you sign out.
 - The server answers only requests addressed to `127.0.0.1` or
   `localhost` that don't come from another website, so a web page can't
   reach it, even through DNS rebinding. A website can't open the approval

@@ -231,34 +231,76 @@ pub struct AppView {
 
 enum Screen {
     Restoring,
+    /// The saved account is there but couldn't be opened (offline before
+    /// sync could start, a locked keychain, a full disk).
+    RestoreFailed,
     Login(Entity<LoginView>),
     Main(Entity<MainView>),
 }
 
 impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        #[cfg(feature = "demo")]
-        let restore = work_chat_core::demo::start(crate::demo::shots_dir().is_none());
-        #[cfg(not(feature = "demo"))]
-        let restore = Session::restore();
-        runtime::run_in(window, cx, restore, |this, result, window, cx| {
-            let session = result.unwrap_or_else(|error| {
-                tracing::error!("could not restore the session: {error:#}");
-                None
-            });
-            match session {
-                Some(session) => this.show_main(session, window, cx),
-                None => this.show_login(None, window, cx),
-            }
-        })
-        .detach();
-        Self {
+        let mut this = Self {
             screen: Screen::Restoring,
             focus: cx.focus_handle(),
             update_dialog: None,
             frame: window::Frame::default(),
             _save_place: window::place::watch(window, cx),
-        }
+        };
+        this.restore(window, cx);
+        this
+    }
+
+    /// Open the saved account, if there is one. One that fails to open is
+    /// never swapped for the sign-in screen unasked: signing in again
+    /// replaces this computer's copy, keys and all.
+    fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "demo")]
+        let restore = work_chat_core::demo::start(crate::demo::shots_dir().is_none());
+        #[cfg(not(feature = "demo"))]
+        let restore = Session::restore();
+        self.screen = Screen::Restoring;
+        cx.notify();
+        runtime::run_in(window, cx, restore, |this, result, window, cx| match result {
+            Ok(Some(session)) => this.show_main(session, window, cx),
+            Ok(None) => this.show_login(None, window, cx),
+            Err(error) => {
+                tracing::error!("could not restore the session: {error:#}");
+                this.screen = Screen::RestoreFailed;
+                cx.notify();
+            }
+        })
+        .detach();
+    }
+
+    fn restore_failed(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use crate::theme::TextScale as _;
+        use gpui::FontWeight;
+        use gpui_component::{
+            button::{Button, ButtonVariants as _},
+            v_flex,
+        };
+        ui::centered(
+            v_flex()
+                .w(gpui::px(380.))
+                .gap_3()
+                .child(div().text_title().font_weight(FontWeight::SEMIBOLD).child(t!("restore-failed-title")))
+                .child(ui::muted(t!("restore-failed-description")))
+                .child(
+                    Button::new("restore-retry")
+                        .primary()
+                        .label(t!("common-try-again"))
+                        .on_click(cx.listener(|this, _, window, cx| this.restore(window, cx))),
+                )
+                .child(
+                    Button::new("restore-sign-in")
+                        .outline()
+                        .label(t!("restore-failed-sign-in"))
+                        .on_click(cx.listener(|this, _, window, cx| this.show_login(None, window, cx))),
+                )
+                .child(ui::note(t!("restore-failed-sign-in-note"))),
+        )
+        .into_any_element()
     }
 
     fn show_login(&mut self, notice: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -314,11 +356,13 @@ impl Render for AppView {
         }
         let screen_id = match &self.screen {
             Screen::Restoring => "screen-restoring",
+            Screen::RestoreFailed => "screen-restore-failed",
             Screen::Login(_) => "screen-login",
             Screen::Main(_) => "screen-main",
         };
         let content = match &self.screen {
             Screen::Restoring => ui::centered(Spinner::new()).into_any_element(),
+            Screen::RestoreFailed => self.restore_failed(cx),
             Screen::Login(login) => login.clone().into_any_element(),
             Screen::Main(main) => main.clone().into_any_element(),
         };

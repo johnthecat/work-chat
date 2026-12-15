@@ -233,9 +233,6 @@ main-invite-failed = No se pudo invitar a { $names }
 main-forwarded = Reenviado a { $name }
 main-forward-failed = No se pudo reenviar: { $error }
 main-start-chat-failed = No se pudo iniciar el chat: { $error }
-main-open-file-title = ¿Abrir «{ $name }»?
-main-open-file-description = Los archivos de este tipo pueden ejecutar programas o hacer cambios en tu equipo. Ábrelo solo si confías en quien lo envió y esperabas este archivo.
-main-open-anyway = Abrir de todos modos
 
 main-calling = { $name } te está llamando
 
@@ -266,6 +263,7 @@ notification-verification-user = { $user } pide una verificación mutua.
 
 list-search = Buscar
 list-search-placeholder = Buscar chats, personas, mensajes
+list-offline = Esperando la red…
 list-search-public-rooms = Salas públicas
 list-search-messages = Mensajes
 list-nothing-found = No se encontró nada
@@ -570,6 +568,12 @@ login-in-browser = Termina de iniciar sesión en tu navegador o cancela.
 login-cancelling = Cancelando…
 login-title = Iniciar sesión en Matrix
 login-description = Usa la cuenta del servidor base de tu organización.
+restore-failed-title = No se pudo abrir tu cuenta
+restore-failed-description = Tus mensajes siguen en este ordenador. Si no tienes conexión o el servidor no responde, vuelve a intentarlo en un momento.
+common-try-again = Reintentar
+chat-open-failed = No se pudo abrir este chat.
+restore-failed-sign-in = Volver a iniciar sesión
+restore-failed-sign-in-note = Volver a iniciar sesión empieza de cero en este ordenador: el historial que no esté en la copia de seguridad de claves ya no se podrá leer.
 login-sign-in = Iniciar sesión
 login-browser = Iniciar sesión con el navegador (SSO)
 login-qr = Iniciar sesión con código QR
@@ -887,7 +891,6 @@ message-thread = { $count ->
 message-write-in-thread = Responder en el hilo…
 message-edited = editado
 message-not-sent = ⚠ no enviado
-message-not-sent-retry = ⚠ no enviado · haz clic derecho para reintentar
 
 message-poll-ended = { $count ->
         [one] Encuesta finalizada · { $count } voto

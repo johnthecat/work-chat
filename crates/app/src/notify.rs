@@ -151,8 +151,11 @@ mod platform {
     }
 
     // SAFETY: UNUserNotificationCenter is documented as thread-safe; the
-    // delegate is only read by the framework.
+    // delegate is only read by the framework, and its one ivar is a channel
+    // sender, which is Send. `delivered` is behind a Mutex.
     unsafe impl Send for State {}
+    // SAFETY: as for Send: no field is mutated through a shared reference
+    // except `delivered`, which the Mutex guards.
     unsafe impl Sync for State {}
 
     static STATE: OnceLock<Option<State>> = OnceLock::new();
@@ -168,6 +171,8 @@ mod platform {
             }
             let center = UNUserNotificationCenter::currentNotificationCenter();
             let delegate = Delegate::alloc().set_ivars(Ivars { clicks });
+            // SAFETY: `delegate` is freshly allocated with its ivars set, and
+            // NSObject's `init` takes no arguments and returns the same object.
             let delegate: Retained<Delegate> = unsafe { msg_send![super(delegate), init] };
             center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             let done = RcBlock::new(|granted: Bool, _error: *mut NSError| {
@@ -256,6 +261,65 @@ mod platform {
 
     pub fn init(clicks: tokio::sync::mpsc::UnboundedSender<String>) {
         let _ = CLICKS.set(clicks);
+        #[cfg(windows)]
+        register_identity();
+    }
+
+    /// The app's identity on Windows (AppUserModelID): notifications show
+    /// its name and icon, and the taskbar groups its windows by it. The dev
+    /// build has its own, as on macOS.
+    #[cfg(windows)]
+    const AUMID: &str = if cfg!(debug_assertions) { "dev.workchat.WorkChat.dev" } else { crate::APP_ID };
+
+    #[cfg(windows)]
+    const ICON: &[u8] = include_bytes!("../../../packaging/icons/windows/work-chat.ico");
+
+    /// Windows shows a notification under the identity it is sent for. An
+    /// app run from a folder rather than installed has none until it
+    /// registers one, under the user's own classes: without it, its
+    /// notifications would show as Windows PowerShell's. Every start, so a
+    /// moved folder or a new icon takes effect.
+    #[cfg(windows)]
+    fn register_identity() {
+        use windows::{
+            Win32::{
+                System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW},
+                UI::Shell::SetCurrentProcessExplicitAppUserModelID,
+            },
+            core::HSTRING,
+        };
+        let icon = work_chat_core::icon_file()
+            .ok()
+            .filter(|path| std::fs::read(path).is_ok_and(|bytes| bytes == ICON) || std::fs::write(path, ICON).is_ok());
+        let key = HSTRING::from(format!("Software\\Classes\\AppUserModelId\\{AUMID}"));
+        let set = |name: &str, value: &str| {
+            let data: Vec<u16> = value.encode_utf16().chain([0]).collect();
+            let Ok(size) = u32::try_from(data.len() * 2) else { return };
+            // SAFETY: the key and value names are NUL-terminated wide
+            // strings, alive for the call; `data` is a NUL-terminated wide
+            // string of `size` bytes, as REG_SZ wants.
+            let status = unsafe {
+                RegSetKeyValueW(
+                    HKEY_CURRENT_USER,
+                    &key,
+                    &HSTRING::from(name),
+                    REG_SZ.0,
+                    Some(data.as_ptr().cast()),
+                    size,
+                )
+            };
+            if let Err(error) = status.ok() {
+                tracing::warn!(%error, "could not register the app for notifications");
+            }
+        };
+        set("DisplayName", crate::APP_NAME);
+        if let Some(icon) = icon {
+            set("IconUri", &icon.to_string_lossy());
+        }
+        // SAFETY: the ID is a NUL-terminated wide string, alive for the call.
+        if let Err(error) = unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(AUMID)) } {
+            tracing::warn!(%error, "could not set the app's identity");
+        }
     }
 
     pub fn show(notification: DesktopNotification) {
@@ -270,6 +334,8 @@ mod platform {
             if room.is_some() {
                 shown.action("default", &t!("common-open"));
             }
+            #[cfg(windows)]
+            shown.app_id(AUMID);
             #[cfg(target_os = "linux")]
             shown
                 .hint(notify_rust::Hint::DesktopEntry(crate::APP_ID.to_owned()))

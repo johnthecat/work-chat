@@ -142,7 +142,8 @@ fn item(
         .mx_1()
         .rounded_lg()
         .text_color(color)
-        .map(theme::selectable(false))
+        // Not by colour alone: the current folder also sits on a shade.
+        .map(theme::selectable(active))
         .when(unread > 0, |this| this.child(ui::badge(unread.to_string()).absolute().top(px(2.)).right(px(12.))))
         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
             if event.standard_click() {

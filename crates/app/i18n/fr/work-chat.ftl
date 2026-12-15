@@ -233,9 +233,6 @@ main-invite-failed = Impossible d’inviter { $names }
 main-forwarded = Transféré à { $name }
 main-forward-failed = Impossible de transférer : { $error }
 main-start-chat-failed = Impossible de démarrer la discussion : { $error }
-main-open-file-title = Ouvrir « { $name } » ?
-main-open-file-description = Les fichiers de ce type peuvent exécuter des programmes ou modifier votre ordinateur. Ne l’ouvrez que si vous faites confiance à l’expéditeur et que vous attendiez ce fichier.
-main-open-anyway = Ouvrir quand même
 
 main-calling = { $name } vous appelle
 
@@ -266,6 +263,7 @@ notification-verification-user = { $user } demande une vérification mutuelle.
 
 list-search = Rechercher
 list-search-placeholder = Rechercher des discussions, personnes, messages
+list-offline = En attente du réseau…
 list-search-public-rooms = Salons publics
 list-search-messages = Messages
 list-nothing-found = Aucun résultat
@@ -570,6 +568,12 @@ login-in-browser = Terminez la connexion dans votre navigateur, ou annulez.
 login-cancelling = Annulation…
 login-title = Se connecter à Matrix
 login-description = Utilisez votre compte sur le serveur d’accueil de votre organisation.
+restore-failed-title = Impossible d’ouvrir votre compte
+restore-failed-description = Vos messages sont toujours sur cet ordinateur. Si vous êtes hors ligne ou si le serveur est indisponible, réessayez dans un instant.
+common-try-again = Réessayer
+chat-open-failed = Impossible d’ouvrir cette discussion.
+restore-failed-sign-in = Se reconnecter
+restore-failed-sign-in-note = Se reconnecter repart de zéro sur cet ordinateur : l’historique absent de la sauvegarde des clés ne pourra plus être lu.
 login-sign-in = Se connecter
 login-browser = Se connecter avec le navigateur (SSO)
 login-qr = Se connecter avec un code QR
@@ -887,7 +891,6 @@ message-thread = { $count ->
 message-write-in-thread = Répondre dans le fil de discussion…
 message-edited = modifié
 message-not-sent = ⚠ non envoyé
-message-not-sent-retry = ⚠ non envoyé · clic droit pour réessayer
 
 message-poll-ended = { $count ->
         [one] Sondage terminé · { $count } vote

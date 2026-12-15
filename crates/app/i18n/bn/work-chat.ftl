@@ -230,9 +230,6 @@ main-invite-failed = আমন্ত্রণ জানানো যায়ন
 main-forwarded = ফরওয়ার্ড করা হয়েছে: { $name }
 main-forward-failed = ফরওয়ার্ড করা যায়নি: { $error }
 main-start-chat-failed = চ্যাট শুরু করা যায়নি: { $error }
-main-open-file-title = “{ $name }” খুলবেন?
-main-open-file-description = এই ধরনের ফাইল প্রোগ্রাম চালাতে বা আপনার কম্পিউটারে পরিবর্তন আনতে পারে। প্রেরককে বিশ্বাস করলে এবং এই ফাইলটি আশা করে থাকলে তবেই খুলুন।
-main-open-anyway = তবুও খুলুন
 
 main-calling = { $name } কল করছেন
 
@@ -263,6 +260,7 @@ notification-verification-user = { $user } আপনার সাথে পা�
 
 list-search = খুঁজুন
 list-search-placeholder = চ্যাট, লোকজন, মেসেজ খুঁজুন
+list-offline = নেটওয়ার্কের অপেক্ষায়…
 list-search-public-rooms = পাবলিক রুম
 list-search-messages = মেসেজ
 list-nothing-found = কিছু পাওয়া যায়নি
@@ -555,6 +553,12 @@ login-in-browser = আপনার ব্রাউজারে সাইন ই�
 login-cancelling = বাতিল করা হচ্ছে…
 login-title = Matrix-এ সাইন ইন করুন
 login-description = আপনার প্রতিষ্ঠানের হোমসার্ভার অ্যাকাউন্ট ব্যবহার করুন।
+restore-failed-title = আপনার অ্যাকাউন্ট খোলা যায়নি
+restore-failed-description = আপনার বার্তাগুলো এখনও এই কম্পিউটারে আছে। আপনি অফলাইন থাকলে বা সার্ভার বন্ধ থাকলে, একটু পরে আবার চেষ্টা করুন।
+common-try-again = আবার চেষ্টা করুন
+chat-open-failed = এই চ্যাটটি খোলা যায়নি।
+restore-failed-sign-in = আবার সাইন ইন করুন
+restore-failed-sign-in-note = আবার সাইন ইন করলে এই কম্পিউটারে সব নতুন করে শুরু হবে: কী ব্যাকআপে নেই এমন ইতিহাস আর পড়া যাবে না।
 login-sign-in = সাইন ইন
 login-browser = ব্রাউজার দিয়ে সাইন ইন (SSO)
 login-qr = QR কোড দিয়ে সাইন ইন
@@ -860,7 +864,6 @@ message-thread = { $count ->
 message-write-in-thread = থ্রেডে উত্তর দিন…
 message-edited = সম্পাদিত
 message-not-sent = ⚠ পাঠানো হয়নি
-message-not-sent-retry = ⚠ পাঠানো হয়নি · আবার চেষ্টা করতে রাইট-ক্লিক করুন
 
 message-poll-ended = পোল শেষ · { $count }টি ভোট
 message-poll-results-hidden = পোল শেষ হলে ফলাফল দেখা যাবে

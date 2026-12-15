@@ -230,9 +230,6 @@ main-invite-failed = 无法邀请 { $names }
 main-forwarded = 已转发给 { $name }
 main-forward-failed = 无法转发：{ $error }
 main-start-chat-failed = 无法发起聊天：{ $error }
-main-open-file-title = 打开“{ $name }”？
-main-open-file-description = 这类文件可能会运行程序或更改你的电脑。只有在你信任发送者、并且正在等这个文件时才打开它。
-main-open-anyway = 仍然打开
 
 main-calling = { $name } 来电
 
@@ -263,6 +260,7 @@ notification-verification-user = { $user } 请求与你互相验证。
 
 list-search = 搜索
 list-search-placeholder = 搜索聊天、联系人、消息
+list-offline = 正在等待网络…
 list-search-public-rooms = 公开房间
 list-search-messages = 消息
 list-nothing-found = 未找到结果
@@ -554,6 +552,12 @@ login-in-browser = 请在浏览器中完成登录，或取消。
 login-cancelling = 正在取消…
 login-title = 登录 Matrix
 login-description = 使用你所在组织的主服务器账号。
+restore-failed-title = 无法打开你的账户
+restore-failed-description = 你的消息仍保存在这台电脑上。如果你处于离线状态或服务器无法访问，请稍后重试。
+common-try-again = 重试
+chat-open-failed = 无法打开此聊天。
+restore-failed-sign-in = 重新登录
+restore-failed-sign-in-note = 重新登录会在这台电脑上从头开始：未包含在密钥备份中的历史记录将无法再读取。
 login-sign-in = 登录
 login-browser = 通过浏览器登录（SSO）
 login-qr = 使用二维码登录
@@ -856,7 +860,6 @@ message-thread = { $count ->
 message-write-in-thread = 在消息列中回复…
 message-edited = 已编辑
 message-not-sent = ⚠ 未发送
-message-not-sent-retry = ⚠ 未发送 · 右键点击重试
 
 message-poll-ended = 投票已结束 · { $count } 票
 message-poll-results-hidden = 投票结束后显示结果

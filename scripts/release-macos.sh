@@ -4,9 +4,18 @@
 # and stapled, inside a signed, notarized and stapled DMG. See
 # docs/RELEASING.md.
 #
-#   scripts/release-macos.sh
+#   scripts/release-macos.sh [build|package]
 #   -> target/release-macos/WorkChat-<version>-macos.dmg (and .sha256)
 #      target/release-macos/WorkChat-<version>-macos.app.tar.gz (for the updater)
+#
+# In two phases, which run one after the other without an argument:
+#   build    compiles the universal binary, target/release-macos/work-chat.
+#            Needs no signing secrets, and must run without them: building
+#            runs third-party code (build scripts, proc macros).
+#   package  bundles that binary, signs and notarizes it, and makes the DMG.
+#            Compiles nothing and doesn't need Rust. The release workflow
+#            runs it in another job, on another machine, from the binary the
+#            build job uploaded.
 #
 # Signing identity: MACOS_SIGN_IDENTITY (a certificate's SHA-1 or name), or
 # the first "Developer ID Application" identity in the keychain. "-" signs
@@ -25,34 +34,66 @@ cd "$(dirname "$0")/.."
 
 die() { echo "release-macos: $*" >&2; exit 1; }
 
-version=$(cargo metadata --locked --no-deps --format-version 1 |
-    jq -r '.packages[] | select(.name == "work-chat") | .version')
-[ -n "$version" ] || die "no version for work-chat in cargo metadata"
+phase=${1:-all}
+case "$phase" in
+    build | package | all) [ $# -le 1 ] || die "usage: $0 [build|package]" ;;
+    *) die "usage: $0 [build|package]" ;;
+esac
+set --
 
-identity=${MACOS_SIGN_IDENTITY:-$(security find-identity -v -p codesigning |
-    awk '/"Developer ID Application: /{print $2; exit}')}
-[ -n "$identity" ] || die 'no "Developer ID Application" identity in the keychain; set MACOS_SIGN_IDENTITY ("-" for an unsigned build)'
+out=target/release-macos
+binary="$out/work-chat"
 
-skip_notarize=${MACOS_SKIP_NOTARIZE:-0}
-if [ "$identity" = - ]; then
-    skip_notarize=1
-    sign_flags="--options runtime"
-else
-    # A secure timestamp is required for notarization.
-    sign_flags="--options runtime --timestamp"
-fi
+# Signing settings first, so a full run stops before the long build when
+# they're missing.
+if [ "$phase" != build ]; then
+    # The app's version is the workspace's (the release workflow checks the
+    # tag against the same line). Read from Cargo.toml, not cargo, so this
+    # phase needs no Rust toolchain.
+    version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+    [ -n "$version" ] || die "no version in [workspace.package] of Cargo.toml"
 
-if [ "$skip_notarize" != 1 ]; then
-    if [ -n "${NOTARY_PROFILE:-}" ]; then
-        set -- --keychain-profile "$NOTARY_PROFILE"
-    elif [ -n "${APPLE_API_KEY_PATH:-}" ]; then
-        [ -n "${APPLE_API_KEY_ID:-}" ] && [ -n "${APPLE_API_ISSUER_ID:-}" ] ||
-            die "APPLE_API_KEY_PATH needs APPLE_API_KEY_ID and APPLE_API_ISSUER_ID"
-        set -- --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID"
+    identity=${MACOS_SIGN_IDENTITY:-$(security find-identity -v -p codesigning |
+        awk '/"Developer ID Application: /{print $2; exit}')}
+    [ -n "$identity" ] || die 'no "Developer ID Application" identity in the keychain; set MACOS_SIGN_IDENTITY ("-" for an unsigned build)'
+
+    skip_notarize=${MACOS_SKIP_NOTARIZE:-0}
+    if [ "$identity" = - ]; then
+        skip_notarize=1
+        sign_flags="--options runtime"
     else
-        die "no notarization credentials: set NOTARY_PROFILE or APPLE_API_KEY_PATH (or MACOS_SKIP_NOTARIZE=1 for a local check)"
+        # A secure timestamp is required for notarization.
+        sign_flags="--options runtime --timestamp"
+    fi
+
+    if [ "$skip_notarize" != 1 ]; then
+        if [ -n "${NOTARY_PROFILE:-}" ]; then
+            set -- --keychain-profile "$NOTARY_PROFILE"
+        elif [ -n "${APPLE_API_KEY_PATH:-}" ]; then
+            [ -n "${APPLE_API_KEY_ID:-}" ] && [ -n "${APPLE_API_ISSUER_ID:-}" ] ||
+                die "APPLE_API_KEY_PATH needs APPLE_API_KEY_ID and APPLE_API_ISSUER_ID"
+            set -- --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID"
+        else
+            die "no notarization credentials: set NOTARY_PROFILE or APPLE_API_KEY_PATH (or MACOS_SKIP_NOTARIZE=1 for a local check)"
+        fi
     fi
 fi
+
+# Build for both architectures and join them.
+if [ "$phase" != package ]; then
+    rm -rf "$out"
+    mkdir -p "$out"
+    rustup target add aarch64-apple-darwin x86_64-apple-darwin
+    for target in aarch64-apple-darwin x86_64-apple-darwin; do
+        MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --locked --release -p work-chat --target "$target"
+    done
+    lipo -create -output "$binary" \
+        target/aarch64-apple-darwin/release/work-chat \
+        target/x86_64-apple-darwin/release/work-chat
+    echo "$binary"
+fi
+
+[ "$phase" != build ] || exit 0
 
 # Submit a file to Apple's notary service and wait for the verdict; on
 # rejection print Apple's log, which names each problem.
@@ -71,29 +112,23 @@ notarize() {
     fi
 }
 
-out=target/release-macos
 app="$out/Work Chat.app"
 if [ "$identity" = - ]; then
     dmg="$out/WorkChat-$version-macos-unsigned.dmg"
 else
     dmg="$out/WorkChat-$version-macos.dmg"
 fi
-rm -rf "$out"
-mkdir -p "$out"
 
-# Build for both architectures and join them.
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-for target in aarch64-apple-darwin x86_64-apple-darwin; do
-    MACOSX_DEPLOYMENT_TARGET=12.0 cargo build --locked --release -p work-chat --target "$target"
-done
-lipo -create -output "$out/work-chat" \
-    target/aarch64-apple-darwin/release/work-chat \
-    target/x86_64-apple-darwin/release/work-chat
+[ -f "$binary" ] || die "no $binary: run the build phase first"
 for arch in arm64 x86_64; do
-    lipo "$out/work-chat" -verify_arch "$arch" || die "the binary lacks $arch"
+    lipo "$binary" -verify_arch "$arch" || die "the binary lacks $arch"
 done
+# A binary passed between jobs as an artifact loses its executable bit.
+chmod 755 "$binary"
+# What an earlier package phase left.
+rm -rf "$app" "$out/dmg" "$out/notarize.zip" "$out"/WorkChat-*
 
-scripts/macos-bundle.sh "$out/work-chat" "$app" "$version"
+scripts/macos-bundle.sh "$binary" "$app" "$version"
 
 # Sign the app: the hardened runtime with only the entitlements it needs.
 # shellcheck disable=SC2086 # sign_flags holds several flags

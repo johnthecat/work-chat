@@ -237,9 +237,6 @@ main-invite-failed = تعذّرت دعوة { $names }
 main-forwarded = تمت إعادة التوجيه إلى { $name }
 main-forward-failed = تعذّرت إعادة التوجيه: { $error }
 main-start-chat-failed = تعذّر بدء الدردشة: { $error }
-main-open-file-title = فتح «{ $name }»؟
-main-open-file-description = يمكن لملفات من هذا النوع تشغيل برامج أو إجراء تغييرات على الكمبيوتر. افتحه فقط إذا كنت تثق بالمرسِل وكنت تتوقع هذا الملف.
-main-open-anyway = فتح على أي حال
 
 main-calling = { $name } يتصل بك
 
@@ -270,6 +267,7 @@ notification-verification-user = { $user } يطلب أن تتحققا من بع�
 
 list-search = بحث
 list-search-placeholder = ابحث في الدردشات والأشخاص والرسائل
+list-offline = في انتظار الشبكة…
 list-search-public-rooms = الغرف العامة
 list-search-messages = الرسائل
 list-nothing-found = لم يتم العثور على شيء
@@ -600,6 +598,12 @@ login-in-browser = أكمل تسجيل الدخول في متصفحك، أو أ�
 login-cancelling = جارٍ الإلغاء…
 login-title = تسجيل الدخول إلى Matrix
 login-description = استخدم حسابك على الخادم المنزلي لمؤسستك.
+restore-failed-title = تعذّر فتح حسابك
+restore-failed-description = رسائلك ما زالت على هذا الكمبيوتر. إذا كنت غير متصل أو كان الخادم متوقفًا، فحاول مرة أخرى بعد قليل.
+common-try-again = إعادة المحاولة
+chat-open-failed = تعذّر فتح هذه المحادثة.
+restore-failed-sign-in = تسجيل الدخول من جديد
+restore-failed-sign-in-note = تسجيل الدخول من جديد يبدأ من الصفر على هذا الكمبيوتر: لن يعود بالإمكان قراءة السجل غير الموجود في النسخة الاحتياطية للمفاتيح.
 login-sign-in = تسجيل الدخول
 login-browser = تسجيل الدخول عبر المتصفح (SSO)
 login-qr = تسجيل الدخول برمز QR
@@ -998,7 +1002,6 @@ message-thread = { $count ->
 message-write-in-thread = الرد في السلسلة…
 message-edited = معدّلة
 message-not-sent = ⚠ لم تُرسَل
-message-not-sent-retry = ⚠ لم تُرسَل · انقر بزر الماوس الأيمن لإعادة المحاولة
 
 message-poll-ended = { $count ->
         [zero] انتهى الاستطلاع · لا أصوات

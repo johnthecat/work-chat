@@ -8,6 +8,10 @@ Ground rules for everything here:
 
 ## Next
 
+- [ ] **Screen readers:** give every control a role and a name through
+  gpui's AccessKit support (gpui-component's buttons set none), keyboard
+  access to a message's actions, then try it with VoiceOver and NVDA.
+  Contrast (APCA and WCAG AA, tested) and reduced motion are done.
 - [ ] **Try on Linux and Windows by hand:** sign in, a voice message, a call,
   live location. CI builds and tests both. Known gaps: video opens in the
   system player, no swipe to reply, Windows keeps notifications until
@@ -17,7 +21,8 @@ Ground rules for everything here:
 - [ ] **Try QR sign-in and QR verification with Element X.** The test server
   has MSC4108 turned off.
 - [ ] **Sign the apps:** an Apple Developer ID (signed and notarized DMG) and
-  Windows code signing.
+  Windows code signing. Until then the macOS updater can only check that an
+  update's seal is intact, not who signed it.
 
 ## Done
 
@@ -41,3 +46,9 @@ Ground rules for everything here:
 - **AI agents:** an MCP server with OAuth and per-agent logs, off by default;
   agents may send labelled notices where the user allows, never touch rooms
   hidden from them, and look things up only on the user's homeserver.
+- **Hardening:** a threat model ([SECURITY.md](../SECURITY.md)); links
+  trusted only when they show their address, failing closed; files handed
+  to other apps only as pictures or videos named for their content; decode
+  limits on images and voice; sync that restarts itself and an offline
+  strip; dependency checks (`cargo deny`) in CI; release secrets only in
+  the jobs that sign.

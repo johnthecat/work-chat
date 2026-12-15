@@ -79,6 +79,7 @@ gpui_kit_assets::icon_assets!(
         Trash,
         Volume2,
         VolumeX,
+        WifiOff,
         X,
         ZoomIn,
         ZoomOut

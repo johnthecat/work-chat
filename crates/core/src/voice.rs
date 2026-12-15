@@ -93,6 +93,14 @@ fn ogg_opus(packets: &[Vec<u8>], pre_skip: u16, samples: u64) -> Result<Vec<u8>>
 }
 
 /// Read an Ogg Opus file into its packets.
+/// The longest voice message that is played: recordings stop at 15
+/// minutes. Decoded, a minute takes about 11 MB a channel.
+pub const MAX_VOICE_SECONDS: u32 = 20 * 60;
+
+/// Read an Ogg Opus voice message, refusing one longer than
+/// [`MAX_VOICE_SECONDS`] before anything is decoded: an Opus packet of a
+/// byte or two can stand for 120 ms of sound, so a small file could
+/// otherwise decode to gigabytes.
 pub fn read_ogg_opus(bytes: &[u8]) -> Result<OggOpus> {
     let mut reader = ogg::reading::PacketReader::new(std::io::Cursor::new(bytes));
     let head = reader.read_packet()?.context("the file is empty")?;
@@ -107,9 +115,15 @@ pub fn read_ogg_opus(bytes: &[u8]) -> Result<OggOpus> {
     reader.read_packet()?.context("the file ends after its header")?;
     let mut packets = Vec::new();
     let mut granule = 0;
+    let mut length: u64 = 0;
+    let most = u64::from(MAX_VOICE_SECONDS) * u64::from(OPUS_RATE);
     while let Some(packet) = reader.read_packet()? {
         if packet.stream_serial() != serial {
             continue;
+        }
+        length += u64::from(packet_samples(&packet.data).context("an Opus packet is malformed")?);
+        if length > most {
+            bail!("the voice message is longer than {} minutes", MAX_VOICE_SECONDS / 60);
         }
         if packet.last_in_page() {
             granule = packet.absgp_page();
@@ -200,6 +214,24 @@ impl crate::timeline::RoomTimeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voice_bombs_are_refused_before_decoding() {
+        // A packet of two bytes standing for 120 ms (CELT 20 ms, 6 frames):
+        // 10,001 of them, 20 kB, would decode to over 20 minutes.
+        let packet = vec![0b1111_1011, 6];
+        assert_eq!(packet_samples(&packet), Some(5760));
+        let long = MAX_VOICE_SECONDS as usize * OPUS_RATE as usize / 5760 + 1;
+        let bomb = ogg_opus(&vec![packet.clone(); long], 312, 0).unwrap();
+        assert!(bomb.len() < 100_000);
+        let error = read_ogg_opus(&bomb).err().map(|error| error.to_string());
+        assert!(error.is_some_and(|error| error.contains("longer than")));
+        // Just under the limit is read.
+        let fine = ogg_opus(&vec![packet; long - 1], 312, 0).unwrap();
+        assert_eq!(read_ogg_opus(&fine).unwrap().packets.len(), long - 1);
+        // So is nothing at all.
+        assert!(read_ogg_opus(&ogg_opus(&[], 312, 0).unwrap()).is_ok());
+    }
 
     #[test]
     fn packet_lengths_follow_the_toc_byte() {

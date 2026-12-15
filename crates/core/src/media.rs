@@ -108,7 +108,7 @@ impl Session {
             return Err(too_big());
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.context("downloading media")? {
+        while let Some(chunk) = next_chunk(&mut response).await? {
             if bytes.len() + chunk.len() > max {
                 return Err(too_big());
             }
@@ -126,6 +126,8 @@ impl Session {
 
     /// Start a download straight from the homeserver, past the SDK's cache,
     /// for reading in chunks. Encrypted media arrives still encrypted.
+    /// Read the body with [`next_chunk`]: the request's own time limit is
+    /// [`DOWNLOAD_TIME`], long enough for a big file on a slow line.
     async fn download(&self, media: &Media, size: MediaSize) -> Result<reqwest::Response> {
         let client = self.client();
         let uri = match &media.source {
@@ -154,8 +156,13 @@ impl Session {
         let mut response = None;
         for retry in [false, true] {
             let token = client.access_token().context("not signed in")?;
-            let reply = client.http_client().raw().get(url.clone()).bearer_auth(token).send().await;
-            let reply = reply.context("downloading media")?;
+            // The answer's head must come within the stall limit too: the
+            // long limit is for the body, which `next_chunk` watches.
+            let send = client.http_client().raw().get(url.clone()).bearer_auth(token).timeout(DOWNLOAD_TIME).send();
+            let reply = tokio::time::timeout(DOWNLOAD_STALL, send)
+                .await
+                .context("the server didn't answer")?
+                .context("downloading media")?;
             if reply.status() == reqwest::StatusCode::UNAUTHORIZED && !retry {
                 // The token may have just expired: once more with a new one.
                 client.refresh_access_token().await.ok();
@@ -167,20 +174,50 @@ impl Session {
         response.context("downloading media")
     }
 
-    /// Decrypt a file into the private "opened files" folder, for the video
-    /// player or another app that needs a path. The folder is wiped at
-    /// start, sign-out and exit; until then, opening the file again reuses
-    /// it. The download streams to disk, so a big video never sits whole
-    /// in memory.
-    pub async fn decrypt_to_private_file(&self, media: &Media, filename: &str) -> Result<PathBuf> {
-        let dir = open_dir()?.join(folder_name(media.uri()));
-        let path = dir.join(sanitize(filename));
-        if path.exists() {
-            return Ok(path);
+    /// Decrypt a picture or video into the private "opened files" folder,
+    /// for the video player, the clipboard or another app that needs a path.
+    /// The folder is wiped at start, sign-out and exit; until then, opening
+    /// it again reuses the file. The download streams to disk, so a big
+    /// video never sits whole in memory. The file is named for what it
+    /// holds, never for the name its sender gave it, and anything but a
+    /// picture or video is refused. A "video" sent as `report.doc` can't be
+    /// handed to a word processor this way.
+    pub async fn decrypt_media_to_private_file(&self, media: &Media) -> Result<PathBuf> {
+        self.decrypt_media_into(open_dir()?.join(folder_name(media.uri())), media).await
+    }
+
+    /// The same, in a folder of the built-in video player's own, which it
+    /// deletes when it is done with the file: a copy on the clipboard, or
+    /// one opened in another app, is never in it.
+    pub async fn decrypt_media_for_player(&self, media: &Media) -> Result<PathBuf> {
+        self.decrypt_media_into(open_dir()?.join("player").join(folder_name(media.uri())), media).await
+    }
+
+    async fn decrypt_media_into(&self, dir: PathBuf, media: &Media) -> Result<PathBuf> {
+        if let Some(existing) = MediaKind::ALL.iter().map(|kind| dir.join(kind.file_name())).find(|path| path.exists())
+        {
+            return Ok(existing);
         }
         create_private_dir(&dir)?;
-        self.write_media(media, &path, Place::Replace, |_| {}).await.context("writing file for external app")?;
-        Ok(path)
+        let raw = dir.join("media");
+        self.write_media(media, &raw, Place::Replace, |_| {}).await.context("writing file for external app")?;
+        let kind = std::fs::File::open(&raw).and_then(|file| {
+            let mut head = Vec::with_capacity(MediaKind::HEAD);
+            std::io::Read::read_to_end(&mut std::io::Read::take(file, MediaKind::HEAD as u64), &mut head)?;
+            Ok(MediaKind::sniff(&head))
+        });
+        match kind {
+            Ok(Some(kind)) => {
+                let path = dir.join(kind.file_name());
+                std::fs::rename(&raw, &path).context("naming the decrypted file")?;
+                Ok(path)
+            }
+            other => {
+                std::fs::remove_file(&raw).ok();
+                other.context("reading the decrypted file")?;
+                anyhow::bail!("the file is not a picture or video")
+            }
+        }
     }
 
     /// Save a received file at `to`, which the user picked in the system's
@@ -219,7 +256,7 @@ impl Session {
             let mut response = self.download(media, MediaSize::Original).await?;
             let mut file = tokio::fs::File::from_std(file);
             let mut received = 0;
-            while let Some(chunk) = response.chunk().await.context("downloading media")? {
+            while let Some(chunk) = next_chunk(&mut response).await? {
                 file.write_all(&chunk).await?;
                 received += chunk.len() as u64;
                 progress(received);
@@ -232,14 +269,24 @@ impl Session {
             let (ended, source, part, to) = (self.ended().clone(), media.source.clone(), part.clone(), to.to_owned());
             move || {
                 downloaded?;
-                // Under the session's end lock: once signed out (and the
+                anyhow::ensure!(!*crate::session::lock_ended(&ended), "signed out");
+                // Decrypting a big file takes a while: not under the
+                // session's end lock, which token saves and sign-out wait on.
+                let decrypted = match &source {
+                    MediaSource::Encrypted(file) => Some(decrypt_file(&part, &to, file.as_ref().clone().into())?),
+                    MediaSource::Plain(_) => None,
+                };
+                let ready = decrypted.as_deref().unwrap_or(&part);
+                // Only putting it in place is: once signed out (and the
                 // private folder wiped), nothing decrypted lands again.
-                let ended = crate::session::lock_ended(&ended);
-                anyhow::ensure!(!*ended, "signed out");
-                match &source {
-                    MediaSource::Encrypted(file) => decrypt_file(&part, &to, file.as_ref().clone().into(), place)?,
-                    MediaSource::Plain(_) => place.put(&part, &to)?,
+                let placed = {
+                    let ended = crate::session::lock_ended(&ended);
+                    if *ended { Err(anyhow::anyhow!("signed out")) } else { place.put(ready, &to).map_err(Into::into) }
+                };
+                if let (Err(_), Some(decrypted)) = (&placed, &decrypted) {
+                    std::fs::remove_file(decrypted).ok();
                 }
+                placed?;
                 mark_downloaded(&to);
                 Ok(())
             }
@@ -247,6 +294,129 @@ impl Session {
         .await;
         std::fs::remove_file(&part).ok();
         finished.context("writing the file")?
+    }
+}
+
+/// The longest one media download may take. The SDK's HTTP client allows
+/// any request 30 seconds in all, body included, which no big file on an
+/// ordinary line meets; this replaces it for media.
+const DOWNLOAD_TIME: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+
+/// The longest a download may go without receiving anything before it is
+/// given up as stalled.
+const DOWNLOAD_STALL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The next piece of a media download, or an error once nothing has come for
+/// [`DOWNLOAD_STALL`].
+async fn next_chunk(response: &mut reqwest::Response) -> Result<Option<matrix_sdk::bytes::Bytes>> {
+    tokio::time::timeout(DOWNLOAD_STALL, response.chunk())
+        .await
+        .context("the download stalled")?
+        .context("downloading media")
+}
+
+/// What a decrypted picture or video holds, read from its first bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MediaKind {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    Heic,
+    Bmp,
+    Tiff,
+    Avif,
+    Mp4,
+    QuickTime,
+    ThreeGp,
+    Matroska,
+    WebM,
+    Avi,
+    Asf,
+    Mpeg,
+    MpegTs,
+    Ogg,
+}
+
+impl MediaKind {
+    const ALL: [Self; 18] = [
+        Self::Png,
+        Self::Jpeg,
+        Self::Gif,
+        Self::Webp,
+        Self::Heic,
+        Self::Bmp,
+        Self::Tiff,
+        Self::Avif,
+        Self::Mp4,
+        Self::QuickTime,
+        Self::ThreeGp,
+        Self::Matroska,
+        Self::WebM,
+        Self::Avi,
+        Self::Asf,
+        Self::Mpeg,
+        Self::MpegTs,
+        Self::Ogg,
+    ];
+
+    /// How much of a file [`Self::sniff`] reads: a transport stream shows
+    /// itself by its second packet, 188 bytes in, and a Matroska file its
+    /// kind within its header.
+    const HEAD: usize = 512;
+
+    fn sniff(head: &[u8]) -> Option<Self> {
+        const TS_PACKET: usize = 188;
+        Some(match head {
+            // Matroska, or WebM: its header names the kind ("doctype").
+            [0x1a, 0x45, 0xdf, 0xa3, rest @ ..] if rest.windows(4).take(64).any(|w| w == b"webm") => Self::WebM,
+            [0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11, ..] => Self::Asf,
+            // An MPEG program stream: a pack header, or a sequence header.
+            [0, 0, 1, 0xba | 0xb3, ..] => Self::Mpeg,
+            [0x47, ..] if head.get(TS_PACKET) == Some(&0x47) => Self::MpegTs,
+            [b'O', b'g', b'g', b'S', ..] => Self::Ogg,
+            [0x89, b'P', b'N', b'G', ..] => Self::Png,
+            [0xff, 0xd8, 0xff, ..] => Self::Jpeg,
+            [b'G', b'I', b'F', b'8', ..] => Self::Gif,
+            [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Self::Webp,
+            [b'R', b'I', b'F', b'F', _, _, _, _, b'A', b'V', b'I', b' ', ..] => Self::Avi,
+            [b'B', b'M', ..] => Self::Bmp,
+            [b'I', b'I', 42, 0, ..] | [b'M', b'M', 0, 42, ..] => Self::Tiff,
+            [0x1a, 0x45, 0xdf, 0xa3, ..] => Self::Matroska,
+            // ISO base media (MP4, QuickTime, HEIF): a box size, then "ftyp"
+            // and the major brand.
+            [_, _, _, _, b'f', b't', b'y', b'p', brand @ ..] if brand.len() >= 4 => match &brand[..4] {
+                b"qt  " => Self::QuickTime,
+                b"heic" | b"heix" | b"heim" | b"heis" | b"hevc" | b"mif1" | b"msf1" => Self::Heic,
+                b"avif" | b"avis" => Self::Avif,
+                [b'3', b'g', ..] => Self::ThreeGp,
+                _ => Self::Mp4,
+            },
+            _ => return None,
+        })
+    }
+
+    fn file_name(self) -> &'static str {
+        match self {
+            Self::Png => "media.png",
+            Self::Jpeg => "media.jpg",
+            Self::Gif => "media.gif",
+            Self::Webp => "media.webp",
+            Self::Heic => "media.heic",
+            Self::Bmp => "media.bmp",
+            Self::Tiff => "media.tiff",
+            Self::Avif => "media.avif",
+            Self::Mp4 => "media.mp4",
+            Self::QuickTime => "media.mov",
+            Self::ThreeGp => "media.3gp",
+            Self::Matroska => "media.mkv",
+            Self::WebM => "media.webm",
+            Self::Avi => "media.avi",
+            Self::Asf => "media.wmv",
+            Self::Mpeg => "media.mpg",
+            Self::MpegTs => "media.ts",
+            Self::Ogg => "media.ogv",
+        }
     }
 }
 
@@ -279,28 +449,24 @@ impl Place {
     }
 }
 
-/// Decrypt the file at `from` into a new private file at `to`. The
+/// Decrypt the file at `from` into a new private, hidden file beside `to`,
+/// and return that file's path, for the caller to put in place. The
 /// decryptor checks the file's hash at the end, so a tampered or cut-short
-/// download leaves nothing at `to`.
-fn decrypt_file(
-    from: &Path,
-    to: &Path,
-    info: matrix_sdk_base::crypto::MediaEncryptionInfo,
-    place: Place,
-) -> Result<()> {
+/// download leaves nothing behind.
+fn decrypt_file(from: &Path, to: &Path, info: matrix_sdk_base::crypto::MediaEncryptionInfo) -> Result<PathBuf> {
     let mut encrypted = std::io::BufReader::new(std::fs::File::open(from)?);
     let (tmp, mut out) = create_private_temp(to)?;
     let decrypted = (|| {
         let mut reader = matrix_sdk_base::crypto::AttachmentDecryptor::new(&mut encrypted, info)?;
         std::io::copy(&mut reader, &mut out)?;
         out.sync_all()?;
-        place.put(&tmp, to)?;
         anyhow::Ok(())
     })();
     if decrypted.is_err() {
         std::fs::remove_file(&tmp).ok();
     }
-    decrypted.context("decrypting media")
+    decrypted.context("decrypting media")?;
+    Ok(tmp)
 }
 
 /// The media cache: pictures, videos and files already shown, kept in the
@@ -471,27 +637,6 @@ mod shrink_tests {
     }
 }
 
-/// Whether a received file of this name is a plain document or media type
-/// that its default app only displays. Anything else (programs, scripts,
-/// shortcuts, installers, web pages, macro-enabled documents, archives,
-/// unknown types) could run code when opened, so the user is asked first.
-pub fn opens_safely(filename: &str) -> bool {
-    const SAFE: &[&str] = &[
-        // Documents
-        "pdf", "txt", "md", "csv", "log", "rtf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp",
-        //
-        // Images
-        "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff", //
-        // Video and audio
-        "mp4", "m4v", "mov", "webm", "mkv", "avi", "mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac",
-    ];
-    // iWork documents; elsewhere `.key` is as likely a private key or anything.
-    const SAFE_ON_MAC: &[&str] = &["pages", "numbers", "key"];
-    let Some((_, extension)) = filename.rsplit_once('.') else { return false };
-    let extension = extension.to_ascii_lowercase();
-    SAFE.contains(&extension.as_str()) || (cfg!(target_os = "macos") && SAFE_ON_MAC.contains(&extension.as_str()))
-}
-
 /// Tag a file as coming from the internet, so the OS applies its usual
 /// checks (Gatekeeper, SmartScreen) if the user opens it anyway.
 fn mark_downloaded(path: &Path) {
@@ -533,7 +678,7 @@ pub fn download_name(name: &str) -> String {
     let cleaned: String =
         name.chars()
             .map(|c| {
-                if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                if is_invisible(c) || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
                     '_'
                 } else {
                     c
@@ -552,11 +697,30 @@ pub fn download_name(name: &str) -> String {
     }
     let name = if stem.is_empty() { "file".to_owned() + extension } else { stem + extension };
     let base = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
-    let device = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || (base.len() == 4
-            && (base.starts_with("COM") || base.starts_with("LPT"))
-            && base.as_bytes()[3].is_ascii_digit());
-    if device { format!("_{name}") } else { name }
+    if is_windows_device(&base) { format!("_{name}") } else { name }
+}
+
+/// Whether Windows takes a file of this name, before its first dot and in
+/// capitals, for a device: `CON`, `NUL`, `COM1`… and also `COM¹`, `LPT²`.
+fn is_windows_device(base: &str) -> bool {
+    if matches!(base, "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
+        return true;
+    }
+    let Some(number) = base.strip_prefix("COM").or_else(|| base.strip_prefix("LPT")) else { return false };
+    let mut chars = number.chars();
+    matches!((chars.next(), chars.next()), (Some('0'..='9' | '¹' | '²' | '³'), None))
+}
+
+/// Characters that change how a name reads without showing: controls,
+/// direction overrides and isolates (`invoice\u{202E}fdp.exe` shows as
+/// `invoiceexe.pdf`), and zero-width marks and joiners.
+fn is_invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
+        )
 }
 
 /// `report.pdf` as `("report", ".pdf")`; a name with no extension, or
@@ -585,31 +749,10 @@ fn folder_name(uri: &str) -> String {
     sha2::Sha256::digest(uri.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A file name that is valid everywhere: letters, digits, `.`, `-` and `_`
-/// only (ASCII digits: Windows reads `COM¹` as a device), no leading or
-/// trailing dot, not a Windows device name, at most 120 characters.
-fn sanitize(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| if c.is_alphabetic() || c.is_ascii_digit() || matches!(c, '.' | '-' | '_') { c } else { '_' })
-        .collect();
-    let trimmed: String = cleaned.trim_matches('.').chars().take(120).collect();
-    let trimmed = trimmed.trim_end_matches('.');
-    if trimmed.is_empty() {
-        return "file".to_owned();
-    }
-    let stem = trimmed.split('.').next().unwrap_or_default().to_ascii_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit());
-    if device { format!("_{trimmed}") } else { trimmed.to_owned() }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::{MediaKind, download_name, folder_name, numbered};
     use super::{clear_media_cache, media_cache_size, set_media_cache_limit};
-    use super::{download_name, folder_name, numbered, opens_safely, sanitize};
 
     #[test]
     fn downloaded_files_keep_their_names_less_what_systems_refuse() {
@@ -701,18 +844,56 @@ mod tests {
     }
 
     #[test]
-    fn file_names_are_valid_everywhere() {
-        assert_eq!(sanitize("Report (final).pdf"), "Report__final_.pdf");
-        assert_eq!(sanitize("../../etc/passwd"), "_.._etc_passwd");
-        assert_eq!(sanitize("..."), "file");
-        assert_eq!(sanitize("notes."), "notes");
-        assert_eq!(sanitize("CON.txt"), "_CON.txt");
-        assert_eq!(sanitize("nul"), "_nul");
-        assert_eq!(sanitize("com1.log"), "_com1.log");
-        assert_eq!(sanitize("COM\u{b9}.log"), "COM_.log");
-        assert_eq!(sanitize("console.txt"), "console.txt");
-        assert_eq!(sanitize("Отчёт.pdf"), "Отчёт.pdf");
-        assert_eq!(sanitize(&"a".repeat(300)).len(), 120);
+    fn download_names_carry_no_hidden_tricks() {
+        // Shown as "invoiceexe.pdf" with the override kept.
+        assert_eq!(download_name("invoice\u{202E}fdp.exe"), "invoice_fdp.exe");
+        assert_eq!(download_name("a\u{200B}b\u{2066}c\u{FEFF}.txt"), "a_b_c_.txt");
+        // Windows devices, superscript digits included.
+        assert_eq!(download_name("COM\u{b9}.log"), "_COM\u{b9}.log");
+        assert_eq!(download_name("lpt2.txt"), "_lpt2.txt");
+        assert_eq!(download_name("COM10.txt"), "COM10.txt");
+        assert_eq!(download_name("console.txt"), "console.txt");
+    }
+
+    #[test]
+    fn opened_media_is_named_for_its_content() {
+        let mp4 = [0, 0, 0, 0x20, b'f', b't', b'y', b'p', b'i', b's', b'o', b'm', 0, 0, 2, 0];
+        assert_eq!(MediaKind::sniff(&mp4).map(MediaKind::file_name), Some("media.mp4"));
+        let mov = [0, 0, 0, 0x14, b'f', b't', b'y', b'p', b'q', b't', b' ', b' '];
+        assert_eq!(MediaKind::sniff(&mov).map(MediaKind::file_name), Some("media.mov"));
+        assert_eq!(MediaKind::sniff(&[0x1a, 0x45, 0xdf, 0xa3, 1]).map(MediaKind::file_name), Some("media.mkv"));
+        assert_eq!(MediaKind::sniff(b"\x89PNG\r\n\x1a\n").map(MediaKind::file_name), Some("media.png"));
+        let named = |head: &[u8]| MediaKind::sniff(head).map(MediaKind::file_name);
+        // A picture in an ISO box is never named as a video.
+        assert_eq!(named(b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00"), Some("media.avif"));
+        assert_eq!(named(b"\x00\x00\x00\x1cftyp3gp4\x00\x00\x00\x00"), Some("media.3gp"));
+        assert_eq!(named(b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\x82\x84webm"), Some("media.webm"));
+        assert_eq!(named(b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9"), Some("media.wmv"));
+        assert_eq!(named(b"\x00\x00\x01\xba\x44"), Some("media.mpg"));
+        assert_eq!(named(b"OggS\x00\x02"), Some("media.ogv"));
+        let mut ts = vec![0u8; 2 * 188];
+        (ts[0], ts[188]) = (0x47, 0x47);
+        assert_eq!(named(&ts), Some("media.ts"));
+        // One 0x47 byte alone is not a transport stream.
+        assert_eq!(named(b"\x47\x00\x00"), None);
+        // Whatever it is called, a document, program or page is no picture
+        // or video, and is never written to be opened.
+        for head in [
+            &b"%PDF-1.7\n"[..],
+            b"PK\x03\x04\x14\x00\x06\x00",       // docx, xlsx, zip
+            b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", // doc, xls, msi
+            b"MZ\x90\x00\x03\x00\x00\x00",       // exe
+            b"#!/bin/sh\n",
+            b"<html><script>",
+            b"{\\rtf1\\ansi",
+            b"\x00\x00\x00\x20ftyp", // a box cut short
+            b"",
+        ] {
+            assert_eq!(MediaKind::sniff(head), None, "{head:?}");
+        }
+        // Every kind has a name of its own, so a cached copy is found again.
+        let names: std::collections::HashSet<_> = MediaKind::ALL.iter().map(|kind| kind.file_name()).collect();
+        assert_eq!(names.len(), MediaKind::ALL.len());
     }
 
     #[test]
@@ -720,17 +901,5 @@ mod tests {
         let a = folder_name("mxc://example.org/abc");
         assert_eq!(a.len(), 16);
         assert_ne!(a, folder_name("mxc://example.org/abd"));
-    }
-
-    #[test]
-    fn only_plain_types_open_without_asking() {
-        for name in ["report.pdf", "Photo.JPG", "clip.mp4", "notes.txt"] {
-            assert!(opens_safely(name), "{name}");
-        }
-        for name in
-            ["setup.exe", "clip.js", "a.hta", "run.bat", "link.lnk", "x.command", "page.html", "a.docm", "noext", "pdf"]
-        {
-            assert!(!opens_safely(name), "{name}");
-        }
     }
 }

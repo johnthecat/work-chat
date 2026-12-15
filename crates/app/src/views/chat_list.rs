@@ -22,7 +22,7 @@ use gpui_component::{
 };
 use gpui_kit_assets::IconName as Lucide;
 use work_chat_core::{
-    OwnedRoomId, OwnedUserId, Session, Vector,
+    Connection, OwnedRoomId, OwnedUserId, Session, Vector,
     people::Person,
     rooms::{Delivery, LastMessage, RoomEntry, Sender, SpaceEntry},
     search::MessageHit,
@@ -157,9 +157,18 @@ pub struct ChatList {
     width_saved: bool,
     _save_width: Option<Task<()>>,
     _save_width_on_exit: [gpui::Subscription; 2],
+    /// The server has been out of reach for a moment: a strip under the
+    /// header says so, since the list can't be trusted to be current.
+    offline: bool,
+    /// Shows the strip once the connection has been down for
+    /// [`OFFLINE_GRACE`], so one failed request doesn't make it flicker.
+    _offline_later: Option<Task<()>>,
     _me_task: Option<Task<()>>,
     _feeds: Vec<Task<()>>,
 }
+
+/// How long the server must be out of reach before the list says so.
+const OFFLINE_GRACE: Duration = Duration::from_secs(2);
 
 impl EventEmitter<ChatListEvent> for ChatList {}
 
@@ -225,6 +234,30 @@ impl ChatList {
                 cx.notify();
             },
         );
+        let connection_task = runtime::follow(
+            cx,
+            || session.connection(),
+            |this, connection, cx| match connection {
+                Connection::Online => {
+                    this._offline_later = None;
+                    if this.offline {
+                        this.offline = false;
+                        cx.notify();
+                    }
+                }
+                Connection::Offline if this._offline_later.is_none() && !this.offline => {
+                    this._offline_later = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(OFFLINE_GRACE).await;
+                        this.update(cx, |this, cx| {
+                            this.offline = true;
+                            cx.notify();
+                        })
+                        .ok();
+                    }));
+                }
+                Connection::Offline => {}
+            },
+        );
         let spaces_task = runtime::follow(
             cx,
             || session.spaces(),
@@ -283,8 +316,10 @@ impl ChatList {
                 }),
                 cx.on_release(|this, cx| this.save_width(cx)),
             ],
+            offline: false,
+            _offline_later: None,
             _me_task: None,
-            _feeds: vec![rooms_task, spaces_task],
+            _feeds: vec![rooms_task, spaces_task, connection_task],
         };
         this.reload_me(cx);
         this
@@ -1194,9 +1229,24 @@ impl ChatList {
             .flex_col()
             .bg(theme::list_bg())
             .child(self.header(cx))
+            .children(self.offline.then(offline_strip))
             .child(content)
             .children(super::update::banner(cx))
     }
+}
+
+/// Under the header while the server can't be reached.
+fn offline_strip() -> gpui::Div {
+    h_flex()
+        .flex_none()
+        .px_3()
+        .py_1p5()
+        .gap_2()
+        .bg(theme::panel_bg())
+        .text_color(theme::text_muted())
+        .text_small()
+        .child(Icon::new(Lucide::WifiOff).size(px(14.)))
+        .child(div().flex_1().truncate().child(t!("list-offline")))
 }
 
 fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui::App) -> gpui::Div {

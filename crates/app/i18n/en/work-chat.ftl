@@ -233,9 +233,6 @@ main-invite-failed = Could not invite { $names }
 main-forwarded = Forwarded to { $name }
 main-forward-failed = Could not forward: { $error }
 main-start-chat-failed = Could not start the chat: { $error }
-main-open-file-title = Open “{ $name }”?
-main-open-file-description = Files of this type can run programs or change your computer. Open it only if you trust the sender and were expecting this file.
-main-open-anyway = Open anyway
 
 main-calling = { $name } is calling
 
@@ -266,6 +263,7 @@ notification-verification-user = { $user } asks to verify each other.
 
 list-search = Search
 list-search-placeholder = Search chats, people, messages
+list-offline = Waiting for network…
 list-search-public-rooms = Public rooms
 list-search-messages = Messages
 list-nothing-found = Nothing found
@@ -570,6 +568,12 @@ login-in-browser = Finish signing in in your browser, or cancel.
 login-cancelling = Cancelling…
 login-title = Sign in to Matrix
 login-description = Use your organisation's homeserver account.
+restore-failed-title = Couldn’t open your account
+restore-failed-description = Your messages are still on this computer. If you’re offline or the server is down, try again in a moment.
+common-try-again = Try again
+chat-open-failed = This chat couldn’t be opened.
+restore-failed-sign-in = Sign in again
+restore-failed-sign-in-note = Signing in again starts over on this computer: history that isn’t in key backup can’t be read any more.
 login-sign-in = Sign in
 login-browser = Sign in with browser (SSO)
 login-qr = Sign in with QR code
@@ -887,7 +891,6 @@ message-thread = { $count ->
 message-write-in-thread = Reply in thread…
 message-edited = edited
 message-not-sent = ⚠ not sent
-message-not-sent-retry = ⚠ not sent · right-click to retry
 
 message-poll-ended = { $count ->
         [one] Poll ended · { $count } vote

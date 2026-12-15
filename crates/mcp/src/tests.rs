@@ -1122,3 +1122,42 @@ async fn no_program_can_hold_every_connection() {
     tokio::time::pause();
     assert!(closed(&slow).await);
 }
+
+/// A keychain write that waits until the test lets it go, as one waiting on
+/// the user to answer a prompt does.
+struct StuckVault {
+    entered: std::sync::mpsc::Sender<()>,
+    release: Arc<Mutex<std::sync::mpsc::Receiver<()>>>,
+}
+
+impl Vault for StuckVault {
+    fn load(&self) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    fn save(&self, _: &[u8]) -> Result<()> {
+        self.entered.send(()).ok();
+        self.release.lock().unwrap().recv().ok();
+        Ok(())
+    }
+}
+
+#[test]
+fn a_slow_keychain_never_blocks_readers() {
+    let (entered, saving) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let vault = StuckVault { entered, release: Arc::new(Mutex::new(released)) };
+    let authority = Authority::new(Box::new(vault), mpsc::unbounded_channel().0);
+    let writer = std::thread::spawn({
+        let authority = authority.clone();
+        move || authority.set_files(true)
+    });
+    saving.recv().unwrap();
+    // The settings page reads these on the UI thread while the write waits.
+    let started = std::time::Instant::now();
+    assert!(authority.agents().is_empty());
+    assert!(authority.permissions().files);
+    assert_eq!(authority.save_error(), None);
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    release.send(()).unwrap();
+    writer.join().unwrap();
+}

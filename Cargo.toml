@@ -50,6 +50,14 @@ zbus-secret-service-keyring-store = { version = "1.0", features = ["crypto-rust"
 windows-native-keyring-store = "1.1"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 
+# Every crate opts in with `[lints] workspace = true`. CI denies warnings.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+# Each unsafe block and impl says why it is sound.
+undocumented_unsafe_blocks = "warn"
+
 [profile.dev]
 # Dependencies (gpui, crypto) are slow unoptimized; our own code stays debuggable.
 [profile.dev.package."*"]

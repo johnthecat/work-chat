@@ -174,8 +174,19 @@ pub(crate) async fn finish(client: Client, store: StoreLocation, result: Result<
         return Err(error);
     }
     let auth = client.session().context("signed in without a session")?;
-    let saved = SavedSession::new(client.homeserver().to_string(), &store, auth);
-    saved.save()?;
+    let mut saved = SavedSession::new(client.homeserver().to_string(), &store, auth);
+    saved.sliding_sync = crate::store::SlidingSync::of(&client);
+    if let Err(error) = saved.save() {
+        // Not kept, the session couldn't be opened again: end it on the
+        // server too, or each attempt (say, with no keychain to save to)
+        // leaves a device on the account and a store on disk.
+        if let Err(logout) = client.logout().await {
+            tracing::warn!("could not sign the unsaved session out: {logout:#}");
+        }
+        drop(client);
+        StoreLocation::delete(&store.path);
+        return Err(error).context("the sign-in could not be saved (in the system keychain and the data folder)");
+    }
     // A session that failed to restore left its store behind; this one
     // replaces it in the keychain, so the old store is unreachable now.
     StoreLocation::delete_others(&store.path);

@@ -97,13 +97,31 @@ fn verify(bytes: &[u8]) -> bool {
     base64::engine::general_purpose::STANDARD.encode(digest) == BUNDLE_SHA512
 }
 
+/// The most the call app's download may be: its hash is checked only once
+/// it is all here, so a server sending without end must not fill memory.
+const BUNDLE_MAX_BYTES: usize = 100 * 1024 * 1024;
+
 async fn download() -> Result<Vec<u8>> {
-    let response = reqwest::get(BUNDLE_URL)
+    use std::time::Duration;
+    // "Join call" waits on this: a stalled registry fails instead of hanging.
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(60))
+        .timeout(Duration::from_secs(10 * 60))
+        .build()
+        .context("downloading the call app")?;
+    let mut response = client
+        .get(BUNDLE_URL)
+        .send()
         .await
         .context("downloading the call app")?
         .error_for_status()
         .context("downloading the call app")?;
-    let bytes = response.bytes().await.context("downloading the call app")?.to_vec();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.context("downloading the call app")? {
+        anyhow::ensure!(bytes.len() + chunk.len() <= BUNDLE_MAX_BYTES, "the call app download is too big");
+        bytes.extend_from_slice(&chunk);
+    }
     if !verify(&bytes) {
         bail!("the downloaded call app doesn\u{2019}t match the expected release; not using it");
     }

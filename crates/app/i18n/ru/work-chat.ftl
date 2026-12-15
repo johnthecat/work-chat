@@ -235,9 +235,6 @@ main-invite-failed = Не удалось пригласить: { $names }
 main-forwarded = Переслано в чат { $name }
 main-forward-failed = Не удалось переслать: { $error }
 main-start-chat-failed = Не удалось начать чат: { $error }
-main-open-file-title = Открыть «{ $name }»?
-main-open-file-description = Файлы этого типа могут запускать программы или вносить изменения в компьютер. Открывайте файл, только если доверяете отправителю и ждали этот файл.
-main-open-anyway = Всё равно открыть
 
 main-calling = { $name } звонит
 
@@ -268,6 +265,7 @@ notification-verification-user = { $user } предлагает подтверд
 
 list-search = Поиск
 list-search-placeholder = Поиск чатов, людей, сообщений
+list-offline = Ожидание сети…
 list-search-public-rooms = Публичные чаты
 list-search-messages = Сообщения
 list-nothing-found = Ничего не найдено
@@ -582,6 +580,12 @@ login-in-browser = Завершите вход в браузере или отм
 login-cancelling = Отмена…
 login-title = Вход в Matrix
 login-description = Используйте аккаунт на домашнем сервере вашей организации.
+restore-failed-title = Не удалось открыть учётную запись
+restore-failed-description = Ваши сообщения по-прежнему на этом компьютере. Если нет сети или сервер недоступен, попробуйте ещё раз чуть позже.
+common-try-again = Повторить
+chat-open-failed = Не удалось открыть этот чат.
+restore-failed-sign-in = Войти заново
+restore-failed-sign-in-note = Повторный вход начнёт всё заново на этом компьютере: историю, которой нет в резервной копии ключей, прочитать больше не получится.
 login-sign-in = Войти
 login-browser = Войти через браузер (SSO)
 login-qr = Войти по QR-коду
@@ -948,7 +952,6 @@ message-thread = { $count ->
 message-write-in-thread = Ответить в ветке…
 message-edited = изменено
 message-not-sent = ⚠ не отправлено
-message-not-sent-retry = ⚠ не отправлено · нажмите правой кнопкой, чтобы повторить
 
 message-poll-ended = { $count ->
         [one] Опрос завершён · { $count } голос

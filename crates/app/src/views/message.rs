@@ -499,6 +499,7 @@ fn bubble_row(
     if let Some(summary) = &event.thread {
         bubble = bubble.child(thread_block(event, summary, thread, own, swipe, &view, cx));
     }
+    let bubble = bubble.children(failed_actions(&target, &view));
     let bubble = bubble
         .id(SharedString::from(format!("bubble-{}", event.key)))
         .relative()
@@ -691,8 +692,8 @@ fn long_press_menu(target: &Target, view: &WeakEntity<ChatView>) -> impl IntoEle
 #[derive(Clone)]
 struct MenuLink {
     url: SharedString,
-    /// The message's links whose text says something else (`hidden_links`).
-    hidden: Arc<[String]>,
+    /// The message's links that may open without asking (`trusted_links`).
+    trusted: Arc<[String]>,
 }
 
 fn show_menu(
@@ -826,7 +827,7 @@ fn message_menu(
                 move |_, window, cx| {
                     let (open, view) = (open.clone(), view.clone());
                     float::in_parent(window, cx, move |window, cx| {
-                        follow_link(&open.url, &open.hidden, &view, window, cx)
+                        follow_link(&open.url, &open.trusted, &view, window, cx)
                     });
                 },
             ))
@@ -1063,6 +1064,52 @@ fn people_menu(
 }
 
 /// Reaction pills; clicking one adds or removes our reaction.
+/// Under one's own message that couldn't be sent: send it again, or
+/// discard it, without having to find these in its menu.
+fn failed_actions(target: &Target, view: &WeakEntity<ChatView>) -> Option<AnyElement> {
+    let event = &target.event;
+    if !(event.is_own && event.send_state == SendState::Failed) {
+        return None;
+    }
+    let action = |id: &str, label: String, icon: Lucide, action: MessageAction| {
+        let (target, view) = (target.clone(), view.clone());
+        h_flex()
+            .id(SharedString::from(format!("{id}-{}", event.key)))
+            .gap_1()
+            .px_2()
+            .py_0p5()
+            .rounded_md()
+            .cursor_pointer()
+            .text_caption()
+            .font_weight(FontWeight::SEMIBOLD)
+            .hover(|this| this.bg(theme::hover()))
+            .child(Icon::new(icon).size(px(13.)))
+            .child(label)
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                let (target, view) = (target.clone(), view.clone());
+                float::in_parent(window, cx, move |window, cx| {
+                    view.update(cx, |chat, cx| chat.message_action(action, target, window, cx)).ok();
+                });
+            })
+    };
+    Some(
+        h_flex()
+            .pt_1()
+            .gap_1()
+            .justify_end()
+            .child(
+                action("send-again", t!("message-send-again"), Lucide::RotateCw, MessageAction::Retry)
+                    .text_color(theme::link()),
+            )
+            .child(
+                action("discard", t!("common-discard"), Lucide::Trash, MessageAction::Discard)
+                    .text_color(theme::danger()),
+            )
+            .into_any_element(),
+    )
+}
+
 fn reactions(target: &Target, view: &WeakEntity<ChatView>) -> Option<AnyElement> {
     let event = &target.event;
     if event.reactions.is_empty() {
@@ -1238,7 +1285,7 @@ fn thread_reply(
                         .when(event.is_own && event.send_state != SendState::Sent, |this| {
                             this.child(
                                 ui::caption(match event.send_state {
-                                    SendState::Failed => t!("message-not-sent-retry"),
+                                    SendState::Failed => t!("message-not-sent"),
                                     _ => "🕓".to_owned(),
                                 })
                                 .text_color(muted),
@@ -1246,7 +1293,8 @@ fn thread_reply(
                         }),
                 )
                 .child(body(&target, view.clone(), None, None, cx).0)
-                .children(reactions(&target, view)),
+                .children(reactions(&target, view))
+                .children(failed_actions(&target, view)),
         )
         .relative()
         .child(long_press_menu(&target, view))
@@ -1646,13 +1694,14 @@ fn text(
     let agent = target.event.agent.clone();
     let target = target.clone();
     let id = SharedString::from(format!("text-{key}"));
-    // Links whose text says something other than where they go: these
-    // show the real address before opening.
-    let hidden: Arc<[String]> = html.map_or_default(hidden_links).into();
     let html = match html {
-        Some(html) => spoilers(&linkify_html(trim_html_end(html)), key, revealed),
+        Some(html) => linkify_html(trim_html_end(html)),
         None => linkify(body.trim_end()),
     };
+    // Only links that show their own address open without asking. Read
+    // before spoilers and highlights add markup of their own.
+    let trusted: Arc<[String]> = trusted_links(&html).into();
+    let html = spoilers(&html, key, revealed);
     let html = match marks {
         Some(words) => mark_words(&html, words),
         None => html,
@@ -1682,11 +1731,11 @@ fn text(
             };
             match menu_at {
                 Some(position) => {
-                    let link =
-                        (!url.starts_with(SPOILER_LINK)).then(|| MenuLink { url: url.clone(), hidden: hidden.clone() });
+                    let link = (!url.starts_with(SPOILER_LINK))
+                        .then(|| MenuLink { url: url.clone(), trusted: trusted.clone() });
                     show_menu(target.clone(), chat.clone(), link, position, window, cx);
                 }
-                None => follow_link(url, &hidden, &chat, window, cx),
+                None => follow_link(url, &trusted, &chat, window, cx),
             }
         });
     let body = match kind {
@@ -1846,10 +1895,12 @@ fn strip_tags(html: &str) -> String {
     out
 }
 
-/// Opens a link of a message: one whose text says something else
-/// (`hidden`) only once the reader has seen where it goes.
-fn follow_link(url: &str, hidden: &[String], chat: &WeakEntity<ChatView>, window: &mut Window, cx: &mut App) {
-    if hidden.iter().any(|href| href == url) && crate::external::is_web(url) {
+/// Opens a link of a message. One that leaves the app and isn't among the
+/// message's `trusted` links (those showing their own address) opens only
+/// once the reader has seen where it goes.
+fn follow_link(url: &str, trusted: &[String], chat: &WeakEntity<ChatView>, window: &mut Window, cx: &mut App) {
+    let leaves_app = crate::external::is_web(url) && Permalink::parse(url).is_none();
+    if leaves_app && !trusted.iter().any(|href| href == url) {
         let url = url.to_owned();
         let title = t!("message-link-confirm-title");
         let text = t!("message-link-confirm-description", url = url.as_str());
@@ -1877,8 +1928,9 @@ fn open_link(url: &str, view: &WeakEntity<ChatView>, cx: &mut App) {
     }
 }
 
-/// The text of HTML as the reader sees it; each tag becomes a space so
-/// words on either side of a line break stay apart.
+/// The text of HTML as the reader sees it, character references still
+/// encoded; each tag becomes a space so words on either side of a line
+/// break stay apart.
 fn visible_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut in_tag = false;
@@ -1893,39 +1945,89 @@ fn visible_text(html: &str) -> String {
             _ => {}
         }
     }
-    unescape_html(&out)
+    out
 }
 
 fn unescape_html(text: &str) -> String {
     text.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 }
 
-/// The addresses of links in message HTML whose visible text is not that
-/// same address (`<a href="https://a.example">https://b.example</a>`).
-fn hidden_links(html: &str) -> Vec<String> {
-    let mut hidden = Vec::new();
+/// The addresses a message's links may open without asking: those whose
+/// visible text is that same address (`<a href="https://a.b">https://a.b</a>`).
+///
+/// It fails closed. Message HTML is drawn by a full HTML parser, and this is
+/// not one: so a message with any link this can't read for certain (other
+/// quoting or attributes, a character reference other than the five
+/// `escape_html` writes, a link inside a link, a link never closed) trusts
+/// none of its links, and an address that also appears behind other text
+/// isn't trusted either. Reading too little only costs a confirmation.
+fn trusted_links(html: &str) -> Vec<String> {
+    const OPEN: &str = "<a href=\"";
     let lower = html.to_ascii_lowercase();
+    let mut trusted = Vec::new();
+    let mut disguised = Vec::new();
     let mut from = 0;
-    while let Some(start) = lower[from..].find("<a ").map(|i| from + i) {
-        let Some(tag_end) = lower[start..].find('>').map(|i| start + i + 1) else { break };
-        let Some(close) = lower[tag_end..].find("</a>").map(|i| tag_end + i) else { break };
-        let tag = &html[start..tag_end];
-        let href = tag.find("href=\"").and_then(|i| {
-            let value = &tag[i + 6..];
-            value.find('"').map(|end| unescape_html(&value[..end]))
-        });
-        // Matrix links (mentions, rooms, messages) open in the app, so
-        // their text may name the person rather than the address.
-        if let Some(href) = href.filter(|href| Permalink::parse(href).is_none()) {
-            let text = visible_text(&html[tag_end..close]).trim().to_owned();
-            let mail = href.strip_prefix("mailto:");
-            if text != href && Some(text.as_str()) != mail {
-                hidden.push(href);
-            }
+    while let Some(start) = find_anchor(&lower, from) {
+        let Some(rest) = html[start..].strip_prefix(OPEN) else { return Vec::new() };
+        let Some(value_len) = rest.find('"') else { return Vec::new() };
+        if !rest[value_len..].starts_with("\">") {
+            return Vec::new();
         }
-        from = close + 4;
+        let tag_end = start + OPEN.len() + value_len + 2;
+        let Some(close) = lower[tag_end..].find("</a>").map(|i| tag_end + i) else { return Vec::new() };
+        if find_anchor(&lower, tag_end).is_some_and(|next| next < close) {
+            return Vec::new();
+        }
+        let (Some(href), Some(text)) =
+            (strict_unescape(&rest[..value_len]), strict_unescape(&visible_text(&html[tag_end..close])))
+        else {
+            return Vec::new();
+        };
+        let text = text.trim();
+        let shows_itself =
+            !href.chars().any(is_invisible) && (text == href || href.strip_prefix("mailto:") == Some(text));
+        if shows_itself {
+            trusted.push(href)
+        } else {
+            disguised.push(href)
+        }
+        from = close + "</a>".len();
     }
-    hidden
+    trusted.retain(|href| !disguised.contains(href));
+    trusted
+}
+
+/// Where the next `<a` tag starts in lower-cased HTML, at or after `from`.
+fn find_anchor(lower: &str, from: usize) -> Option<usize> {
+    let mut at = from;
+    while let Some(found) = lower[at..].find("<a").map(|i| at + i) {
+        match lower.as_bytes().get(found + 2) {
+            Some(b) if b.is_ascii_whitespace() || *b == b'>' || *b == b'/' => return Some(found),
+            None => return Some(found),
+            _ => at = found + 2,
+        }
+    }
+    None
+}
+
+/// HTML text with the five references `escape_html` writes turned back,
+/// or none if it holds any other: a full parser would decode those too.
+fn strict_unescape(text: &str) -> Option<String> {
+    const KNOWN: [&str; 5] = ["&amp;", "&lt;", "&gt;", "&quot;", "&#39;"];
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        let tail = &rest[at..];
+        let known = KNOWN.iter().find(|reference| tail.starts_with(**reference))?;
+        rest = &tail[known.len()..];
+    }
+    Some(unescape_html(text))
+}
+
+/// Characters that change how an address reads without showing: direction
+/// overrides and isolates, zero-width marks and joiners, and controls.
+fn is_invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{061C}')
 }
 
 /// The searched words, marked in HTML. Only text is touched: never tags,
@@ -2130,14 +2232,19 @@ fn link_preview_card(key: &str, url: &str, chat: WeakEntity<ChatView>, cx: &mut 
 
 /// Where a web address that starts `candidate` ends: trailing punctuation
 /// usually ends the sentence, not the address.
+///
+/// Linear in the address's length: message text comes from anyone in the
+/// room, and this runs as messages are drawn.
 fn url_end(candidate: &str) -> usize {
     let mut end =
         candidate.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"')).unwrap_or(candidate.len());
-    while end > 0 {
-        let last = candidate[..end].chars().next_back().unwrap_or(' ');
-        let unbalanced_paren =
-            last == ')' && candidate[..end].matches('(').count() < candidate[..end].matches(')').count();
+    let address = &candidate.as_bytes()[..end];
+    let opened = address.iter().filter(|b| **b == b'(').count();
+    let mut closed = address.iter().filter(|b| **b == b')').count();
+    while let Some(last) = candidate[..end].chars().next_back() {
+        let unbalanced_paren = last == ')' && opened < closed;
         if matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | '\'') || unbalanced_paren {
+            closed -= usize::from(last == ')');
             end -= last.len_utf8();
         } else {
             break;
@@ -2146,21 +2253,21 @@ fn url_end(candidate: &str) -> usize {
     end
 }
 
-/// Where the next http(s) address starts, at the start of a word.
+/// Where the next http(s) address starts, at the start of a word. Reads
+/// `text` once, without copying it: `link_urls` calls it once per address.
 fn find_url(text: &str) -> Option<usize> {
-    let lower = text.to_ascii_lowercase();
+    let bytes = text.as_bytes();
     let mut from = 0;
-    while let Some(found) = lower[from..].find("http") {
-        let at = from + found;
-        let tail = &lower[at..];
+    while let Some(at) = text[from..].find(['h', 'H']).map(|i| from + i) {
+        let tail = &bytes[at..];
+        let scheme = [&b"https://"[..], &b"http://"[..]]
+            .into_iter()
+            .find(|scheme| tail.len() > scheme.len() && tail[..scheme.len()].eq_ignore_ascii_case(scheme));
         let word_start = text[..at].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-        if word_start
-            && (tail.starts_with("https://") || tail.starts_with("http://"))
-            && tail.len() > tail.find("//").unwrap_or(0) + 2
-        {
+        if word_start && scheme.is_some() {
             return Some(at);
         }
-        from = at + 4;
+        from = at + 1;
     }
     None
 }
@@ -2521,20 +2628,77 @@ mod tests {
     }
 
     #[test]
-    fn links_with_other_text_are_hidden() {
+    fn only_links_showing_their_address_are_trusted() {
         let html = r#"<a href="https://evil.example/x?a=1&amp;b=2">https://intranet.corp/login</a> \
-            <a href="https://ok.example">https://ok.example</a> <a href="mailto:a@b.c">a@b.c</a> \
+            <a href="https://ok.example/?a=1&amp;b=2">https://ok.example/?a=1&amp;b=2</a> <a href="mailto:a@b.c">a@b.c</a> \
             <a href="https://bold.example"><b>https://bold.example</b></a>"#;
-        assert_eq!(super::hidden_links(html), vec!["https://evil.example/x?a=1&b=2".to_owned()]);
+        assert_eq!(
+            super::trusted_links(html),
+            vec![
+                "https://ok.example/?a=1&b=2".to_owned(),
+                "mailto:a@b.c".to_owned(),
+                "https://bold.example".to_owned()
+            ]
+        );
+        // What the app links itself, in plain text and in HTML.
+        assert_eq!(
+            super::trusted_links(&linkify("see https://a.b/c?d=1&e=2.")),
+            vec!["https://a.b/c?d=1&e=2".to_owned()]
+        );
+        assert_eq!(super::trusted_links(&linkify_html("<p>see https://a.b</p>")), vec!["https://a.b".to_owned()]);
     }
 
     #[test]
-    fn mentions_are_not_hidden_links() {
-        // A mention names the person, not the address; it opens in the app.
+    fn mentions_are_not_trusted_but_stay_readable() {
+        // A mention names the person, not the address; it opens in the app
+        // (`follow_link` asks only for links that leave it), and it doesn't
+        // make the message's other links untrusted.
         let html = r#"<a href="https://matrix.to/#/@alice:example.org">Alice</a> \
-            <a href="https://matrix.to/#/%40bob%3Aexample.org">Bob</a> \
-            <a href="https://matrix.to/#/!room:example.org/$event">this message</a>"#;
-        assert!(super::hidden_links(html).is_empty());
+            <a href="https://matrix.to/#/!room:example.org/$event">this message</a> https://x.y \
+            <a href="https://x.y">https://x.y</a>"#;
+        assert_eq!(super::trusted_links(html), vec!["https://x.y".to_owned()]);
+    }
+
+    #[test]
+    fn hostile_text_links_in_linear_time() {
+        // Anyone in a room can send these; each used to take quadratic time
+        // on every redraw. A message body is at most 64 KiB.
+        let parens = format!("https://a.example/{}", ")".repeat(60_000));
+        let many = "http://a.b ".repeat(6_000);
+        let started = std::time::Instant::now();
+        assert_eq!(linkify(&parens).matches("<a ").count(), 1);
+        assert_eq!(linkify(&many).matches("<a ").count(), 6_000);
+        assert!(super::trusted_links(&linkify_html(&many)).len() == 6_000);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn links_it_cant_read_for_certain_trust_nothing() {
+        // Each of these is drawn as a link to evil.example that shows a
+        // different address, or could be: none may open without asking.
+        for html in [
+            r#"<a href='https://evil.example'>https://bank.example</a>"#,
+            r#"<a href=https://evil.example>https://bank.example</a>"#,
+            r#"<A HREF="https://evil.example">https://bank.example</A>"#,
+            "<a\nhref=\"https://evil.example\">https://bank.example</a>",
+            r#"<a href="https://evil.example" title="x">https://evil.example</a>"#,
+            r#"<a href="&#104;ttps://evil.example">&#104;ttps://evil.example</a>"#,
+            r#"<a href="https://evil.example">https://evil.example"#,
+            r#"<a href="https://evil.example">https://evil.example<a href="https://x.y">https://x.y</a></a>"#,
+        ] {
+            assert!(super::trusted_links(html).is_empty(), "{html}");
+        }
+        // The same address behind other text elsewhere in the message.
+        let html = r#"<a href="https://evil.example">https://evil.example</a> <a href="https://evil.example">https://bank.example</a>"#;
+        assert!(super::trusted_links(html).is_empty());
+        // Direction overrides in the address make it read as another.
+        let html = "<a href=\"https://evil.example/\u{202E}moc.knab\">https://evil.example/\u{202E}moc.knab</a>";
+        assert!(super::trusted_links(html).is_empty());
+        // Other elements starting with "a" are not links.
+        assert_eq!(
+            super::trusted_links("<abbr>x</abbr> <a href=\"https://x.y\">https://x.y</a>"),
+            vec!["https://x.y".to_owned()]
+        );
     }
 
     use super::{Fold, NoticeRun, first_url, linkify, linkify_html, mark_words, runs_of, spoilers, trim_html_end};

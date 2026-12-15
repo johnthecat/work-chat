@@ -247,6 +247,22 @@ struct State {
     account: Option<String>,
     /// Why the list could not be saved last time.
     save_error: Option<String>,
+    /// Counts snapshots of the list, so an older one is never written over
+    /// a newer one.
+    generation: u64,
+}
+
+/// The saved list at one moment, to write once the state is unlocked.
+struct Snapshot {
+    generation: u64,
+    bytes: serde_json::Result<Vec<u8>>,
+}
+
+/// A lock's data even if a thread panicked holding it: every change to it
+/// is complete or not made, so none is half-done, and one panic mustn't
+/// take every later request and the settings page with it.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl State {
@@ -269,6 +285,10 @@ impl State {
 pub struct Authority {
     state: Mutex<State>,
     vault: Box<dyn Vault>,
+    /// Held while writing to the vault, with the generation last written.
+    /// Never held with `state`, which the settings page reads on the UI
+    /// thread: a keychain write can wait on the user answering a prompt.
+    written: Mutex<u64>,
     consent: Mutex<mpsc::UnboundedSender<ConsentRequest>>,
     changed: watch::Sender<u64>,
 }
@@ -290,6 +310,7 @@ impl Authority {
         Arc::new(Self {
             state: Mutex::new(State { saved, ..State::default() }),
             vault,
+            written: Mutex::new(0),
             consent: Mutex::new(consent),
             changed: watch::Sender::new(0),
         })
@@ -297,7 +318,7 @@ impl Authority {
 
     /// Where approvals go from now on (a server started again).
     pub fn set_consent(&self, consent: mpsc::UnboundedSender<ConsentRequest>) {
-        *self.consent.lock().unwrap() = consent;
+        *lock(&self.consent) = consent;
     }
 
     /// Ticks when the list of agents changes.
@@ -308,14 +329,14 @@ impl Authority {
     /// The Matrix account signed in (`None` while signed out): agents
     /// let in for another one get nothing until it is back.
     pub fn set_account(&self, account: Option<String>) {
-        self.state.lock().unwrap().account = account;
+        self.lock_state().account = account;
         self.changed.send_modify(|tick| *tick += 1);
     }
 
     /// The agents let in for the account signed in, most recently used
     /// first.
     pub fn agents(&self) -> Vec<Agent> {
-        let state = self.state.lock().unwrap();
+        let state = self.lock_state();
         let mut agents: Vec<Agent> = state
             .saved
             .agents
@@ -330,16 +351,18 @@ impl Authority {
     /// Let an agent go: its tokens stop working at once.
     pub fn forget(&self, agent: &str) {
         tracing::info!(target: "action", "AI agents: disconnect an agent");
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         state.saved.agents.retain(|grant| grant.id != agent);
         state.access.retain(|_, access| access.agent != agent);
-        self.save(&mut state).ok();
+        let snapshot = self.snapshot(&mut state);
+        drop(state);
+        self.persist(snapshot).ok();
     }
 
     /// What agents may do beyond reading messages: download files, where
     /// they may send, and which rooms they may not touch.
     pub fn permissions(&self) -> crate::Permissions {
-        let state = self.state.lock().unwrap();
+        let state = self.lock_state();
         crate::Permissions {
             files: state.saved.files,
             sending: state.saved.sending,
@@ -349,26 +372,30 @@ impl Authority {
 
     pub fn set_files(&self, files: bool) {
         tracing::info!(target: "action", "AI agents: may download files {files}");
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         state.saved.files = files;
-        self.save(&mut state).ok();
+        let snapshot = self.snapshot(&mut state);
+        drop(state);
+        self.persist(snapshot).ok();
     }
 
     pub fn set_sending(&self, sending: Sending) {
         tracing::info!(target: "action", "AI agents: may send {sending:?}");
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         state.saved.sending = sending;
-        self.save(&mut state).ok();
+        let snapshot = self.snapshot(&mut state);
+        drop(state);
+        self.persist(snapshot).ok();
     }
 
     /// The rooms (IDs) hidden from agents, in the order they were hidden.
     pub fn hidden_rooms(&self) -> Vec<String> {
-        self.state.lock().unwrap().saved.hidden_rooms.clone()
+        self.lock_state().saved.hidden_rooms.clone()
     }
 
     /// Hide rooms from agents (saved once for them all).
     pub fn hide_rooms<'a>(&self, room_ids: impl IntoIterator<Item = &'a str>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         tracing::info!(target: "action", "AI agents: hide rooms");
         let rooms = &mut state.saved.hidden_rooms;
         for room_id in room_ids {
@@ -376,27 +403,31 @@ impl Authority {
                 rooms.push(room_id.to_owned());
             }
         }
-        self.save(&mut state).ok();
+        let snapshot = self.snapshot(&mut state);
+        drop(state);
+        self.persist(snapshot).ok();
     }
 
     /// Show a hidden room to agents again.
     pub fn show_room(&self, room_id: &str) {
         tracing::info!(target: "action", "AI agents: show room {room_id}");
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         state.saved.hidden_rooms.retain(|room| room != room_id);
-        self.save(&mut state).ok();
+        let snapshot = self.snapshot(&mut state);
+        drop(state);
+        self.persist(snapshot).ok();
     }
 
     /// Why the list of agents could not be saved, if it couldn't: then
     /// what changed is lost when the app quits.
     pub fn save_error(&self) -> Option<String> {
-        self.state.lock().unwrap().save_error.clone()
+        self.lock_state().save_error.clone()
     }
 
     /// The agent `token` is a live access token of, if it is one, for
     /// one of `resources` (the addresses of this server).
     pub fn check(&self, token: &str, resources: &[String]) -> Option<Agent> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let now = Instant::now();
         state.access.retain(|_, access| access.expires > now);
         let agent = state.access.get(&hash(token))?.agent.clone();
@@ -407,8 +438,10 @@ impl Authority {
         grant.last_used_at = unix_now();
         let due = grant.last_used_at >= grant.saved_used_at + SAVE_USED_EVERY;
         let agent = Agent::from(&*grant);
-        if due {
-            self.save(&mut state).ok();
+        let snapshot = due.then(|| self.snapshot(&mut state));
+        drop(state);
+        if let Some(snapshot) = snapshot {
+            self.persist(snapshot).ok();
         }
         Some(agent)
     }
@@ -442,7 +475,7 @@ impl Authority {
             redirect_uris,
             registered_at: unix_now(),
         };
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         if state.saved.clients.len() >= MAX_CLIENTS {
             // The oldest registration no agent uses.
             let agents = &state.saved.agents;
@@ -479,7 +512,7 @@ impl Authority {
     ) -> Result<String, AuthorizeError> {
         let busy = || AuthorizeError::Page("Another agent is waiting for approval in Work Chat.".into());
         // Before anything is fetched for it.
-        if self.state.lock().unwrap().waiting() >= MAX_PENDING {
+        if self.lock_state().waiting() >= MAX_PENDING {
             return Err(busy());
         }
         let approval = self.check_client(params).await?;
@@ -514,7 +547,7 @@ impl Authority {
 
         let id = random_token();
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.lock_state();
             if state.waiting() >= MAX_PENDING {
                 return Err(back("temporarily_unavailable", "another agent is waiting for approval"));
             }
@@ -538,13 +571,13 @@ impl Authority {
             local: is_loopback(&redirect),
             reply,
         };
-        let allowed = self.consent.lock().unwrap().send(request).is_ok();
+        let allowed = lock(&self.consent).send(request).is_ok();
         let this = self.clone();
         let (id_now, challenge) = (id.clone(), challenge.to_owned());
         tokio::spawn(async move {
             let allowed = allowed && matches!(tokio::time::timeout(CONSENT_TTL, answer).await, Ok(Ok(true)));
             tracing::info!(target: "action", "AI agents: connection allowed {allowed}");
-            let mut state = this.state.lock().unwrap();
+            let mut state = this.lock_state();
             let outcome = if allowed {
                 let code = random_token();
                 state.codes.insert(
@@ -573,7 +606,7 @@ impl Authority {
     /// Whether the user has answered request `id`; `None` for no such
     /// request (or one already answered and collected).
     pub fn wait(&self, id: &str) -> Option<Wait> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         let pending = state.pending.get(id)?;
         let Some(outcome) = &pending.outcome else { return Some(Wait::Waiting) };
         let url = match outcome {
@@ -599,7 +632,7 @@ impl Authority {
                 let code = required("code")?;
                 let verifier = required("code_verifier")?;
                 let client_id = required("client_id")?;
-                let mut state = self.state.lock().unwrap();
+                let mut state = self.lock_state();
                 // A code works once, whatever happens next.
                 let code = state.codes.remove(&hash(code)).filter(|code| code.expires > Instant::now());
                 let invalid = || OAuthError::bad("invalid_grant", "the code is wrong, used or expired");
@@ -643,7 +676,11 @@ impl Authority {
                 let reply = self.issue(&mut state, &id, refresh);
                 state.saved.agents.push(grant);
                 // Not let in unless it can be let go again after a restart.
-                if let Err(error) = self.save(&mut state) {
+                // Nobody has the tokens until this returns.
+                let snapshot = self.snapshot(&mut state);
+                drop(state);
+                if let Err(error) = self.persist(snapshot) {
+                    let mut state = self.lock_state();
                     state.saved.agents.retain(|grant| grant.id != id);
                     state.access.retain(|_, access| access.agent != id);
                     return Err(OAuthError::new(503, "temporarily_unavailable", error));
@@ -653,7 +690,7 @@ impl Authority {
             Some("refresh_token") => {
                 let token = hash(required("refresh_token")?);
                 let client_id = required("client_id")?;
-                let mut state = self.state.lock().unwrap();
+                let mut state = self.lock_state();
                 let invalid = || OAuthError::bad("invalid_grant", "the refresh token is wrong or revoked");
                 if let Some(copied) =
                     state.saved.agents.iter().position(|g| g.previous_refresh.as_ref() == Some(&token))
@@ -661,7 +698,9 @@ impl Authority {
                     // Used before: someone else has it too. Nobody keeps it.
                     let gone = state.saved.agents.remove(copied);
                     state.access.retain(|_, access| access.agent != gone.id);
-                    self.save(&mut state).ok();
+                    let snapshot = self.snapshot(&mut state);
+                    drop(state);
+                    self.persist(snapshot).ok();
                     tracing::warn!("an AI agent's refresh token was used twice; it has to be approved again");
                     return Err(invalid());
                 }
@@ -679,7 +718,9 @@ impl Authority {
                 let id = grant.id.clone();
                 let reply = self.issue(&mut state, &id, refresh);
                 // Unsaved, the agent has to be let in again after a restart.
-                self.save(&mut state).ok();
+                let snapshot = self.snapshot(&mut state);
+                drop(state);
+                self.persist(snapshot).ok();
                 Ok(reply)
             }
             Some(_) => Err(OAuthError::bad("unsupported_grant_type", "use authorization_code or refresh_token")),
@@ -690,7 +731,7 @@ impl Authority {
     /// Token revocation (RFC 7009): either token ends the agent's access.
     pub fn revoke(&self, token: &str) {
         let token = hash(token);
-        let state = self.state.lock().unwrap();
+        let state = self.lock_state();
         let agent = match state.access.get(&token) {
             Some(access) => Some(access.agent.clone()),
             None => state.saved.agents.iter().find(|g| g.refresh == token).map(|g| g.id.clone()),
@@ -726,7 +767,7 @@ impl Authority {
             let host = Url::parse(client_id).ok().and_then(|url| url.host_str().map(ToOwned::to_owned));
             (clean_name(&document.client_name), host, document.redirect_uris)
         } else {
-            let state = self.state.lock().unwrap();
+            let state = self.lock_state();
             let client = state.saved.clients.iter().find(|client| client.id == client_id);
             let client = client.ok_or_else(|| page("This agent is not registered. Connect it again."))?;
             (client.name.clone(), None, client.redirect_uris.clone())
@@ -746,14 +787,14 @@ impl Authority {
 
     async fn document(&self, client_id: &str) -> anyhow::Result<cimd::Document> {
         let cached = {
-            let state = self.state.lock().unwrap();
+            let state = self.lock_state();
             state.documents.get(client_id).filter(|(_, at)| at.elapsed() < DOCUMENT_TTL).map(|(doc, _)| doc.clone())
         };
         if let Some(document) = cached {
             return Ok(document);
         }
         let document = cimd::fetch(client_id).await?;
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock_state();
         state.documents.retain(|_, (_, at)| at.elapsed() < DOCUMENT_TTL);
         if state.documents.len() >= MAX_DOCUMENTS {
             state.documents.clear();
@@ -762,9 +803,14 @@ impl Authority {
         Ok(document)
     }
 
-    /// Save the list: the clients agents were let in by, the agents, and
-    /// what they may do.
-    fn save(&self, state: &mut State) -> Result<(), String> {
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, State> {
+        lock(&self.state)
+    }
+
+    /// The list as it is now: the clients agents were let in by, the
+    /// agents, and what they may do. Taken under the state's lock; written
+    /// by [`Self::persist`] after it is let go.
+    fn snapshot(&self, state: &mut State) -> Snapshot {
         for grant in &mut state.saved.agents {
             grant.saved_used_at = grant.last_used_at;
         }
@@ -781,14 +827,40 @@ impl Authority {
             sending: saved.sending,
             hidden_rooms: saved.hidden_rooms.clone(),
         };
-        let saved = serde_json::to_vec(&kept)
-            .map_err(anyhow::Error::from)
-            .and_then(|bytes| self.vault.save(&bytes))
-            .map_err(|error| format!("Could not save the AI agents: {error:#}"));
+        state.generation += 1;
+        Snapshot { generation: state.generation, bytes: serde_json::to_vec(&kept) }
+    }
+
+    /// Write the list to the vault, unless a newer one is there already.
+    /// Always the newest: if another snapshot was taken after this one,
+    /// a fresh one is written instead, so an older list never replaces a
+    /// newer one whose write failed. Called without the state's lock held;
+    /// takes it only inside the writer's lock, never the other way round.
+    fn persist(&self, snapshot: Snapshot) -> Result<(), String> {
+        let saved = {
+            let mut written = lock(&self.written);
+            let snapshot = {
+                let mut state = self.lock_state();
+                if state.generation > snapshot.generation { self.snapshot(&mut state) } else { snapshot }
+            };
+            if snapshot.generation <= *written {
+                Ok(())
+            } else {
+                let saved = snapshot
+                    .bytes
+                    .map_err(anyhow::Error::from)
+                    .and_then(|bytes| self.vault.save(&bytes))
+                    .map_err(|error| format!("Could not save the AI agents: {error:#}"));
+                if saved.is_ok() {
+                    *written = snapshot.generation;
+                }
+                saved
+            }
+        };
         if let Err(error) = &saved {
             tracing::warn!("{error}");
         }
-        state.save_error = saved.as_ref().err().cloned();
+        self.lock_state().save_error = saved.as_ref().err().cloned();
         self.changed.send_modify(|tick| *tick += 1);
         saved
     }
@@ -889,6 +961,54 @@ fn unix_now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Refuses to save while `failing` is set; keeps what it saved last.
+    struct FlakyVault {
+        failing: Arc<std::sync::atomic::AtomicBool>,
+        saved: Arc<Mutex<Option<Vec<u8>>>>,
+    }
+
+    impl Vault for FlakyVault {
+        fn load(&self) -> anyhow::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn save(&self, bytes: &[u8]) -> anyhow::Result<()> {
+            anyhow::ensure!(!self.failing.load(std::sync::atomic::Ordering::SeqCst), "the keychain is locked");
+            *self.saved.lock().unwrap() = Some(bytes.to_vec());
+            Ok(())
+        }
+    }
+
+    /// Two changes saved from two threads, the newer one's write failing:
+    /// the older one's write, coming last, saves the newer list, not its
+    /// own, and the error clears only because the newest list is saved.
+    #[test]
+    fn an_older_list_never_replaces_a_newer_one() {
+        let failing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saved = Arc::new(Mutex::new(None));
+        let vault = FlakyVault { failing: failing.clone(), saved: saved.clone() };
+        let authority = Authority::new(Box::new(vault), tokio::sync::mpsc::unbounded_channel().0);
+        let older = {
+            let mut state = authority.lock_state();
+            state.saved.files = true;
+            authority.snapshot(&mut state)
+        };
+        let newer = {
+            let mut state = authority.lock_state();
+            state.saved.sending = Sending::DirectChats;
+            authority.snapshot(&mut state)
+        };
+        failing.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(authority.persist(newer).is_err());
+        assert!(authority.save_error().is_some());
+        failing.store(false, std::sync::atomic::Ordering::SeqCst);
+        authority.persist(older).unwrap();
+        let bytes = saved.lock().unwrap().clone().unwrap();
+        let written: Saved = serde_json::from_slice(&bytes).unwrap();
+        assert!(written.files);
+        assert_eq!(written.sending, Sending::DirectChats);
+        assert_eq!(authority.save_error(), None);
+    }
 
     #[test]
     fn redirect_rules() {

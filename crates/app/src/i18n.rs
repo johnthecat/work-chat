@@ -192,6 +192,31 @@ mod tests {
         }
     }
 
+    /// Every English message is used: named in the code, or by another
+    /// message. A string left behind would still cost every translator.
+    #[test]
+    fn every_message_is_used() {
+        fn sources(dir: &std::path::Path, text: &mut String) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, text);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    text.push_str(&std::fs::read_to_string(&path).unwrap());
+                }
+            }
+        }
+        let mut code = String::new();
+        sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut code);
+        let english = messages("en");
+        let referenced: BTreeSet<&String> = english.values().flatten().collect();
+        let unused: Vec<_> = english
+            .keys()
+            .filter(|id| !id.starts_with('-') && !referenced.contains(id) && !code.contains(&format!("\"{id}\"")))
+            .collect();
+        assert!(unused.is_empty(), "no code uses {unused:?}: remove them from every language");
+    }
+
     /// The list and the folders agree.
     #[test]
     fn every_language_is_listed() {
