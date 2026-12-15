@@ -185,16 +185,22 @@ impl Session {
         self.decrypt_media_into(open_dir()?.join(folder_name(media.uri())), media).await
     }
 
-    /// Download a video for the built-in player, decrypting it into a
-    /// folder of the player's own as it arrives, for playing while it
-    /// does; the player deletes the folder when it is done with it. A copy
-    /// on the clipboard, or one opened in another app, is never in it.
+    /// A video for the built-in player: from the media cache, in memory, if
+    /// it is there; else downloaded and decrypted into a folder of the
+    /// player's own as it arrives, for playing while it does, and put in
+    /// the cache once it is all there and checked. The player deletes the
+    /// folder when it is done with it. A copy on the clipboard, or one
+    /// opened in another app, is never in it.
     ///
     /// Only a video the player can play is written past its first bytes.
     /// An encrypted file's hash covers all of it, so what plays before the
     /// end is not yet checked: a failed check ends the stream with an error
     /// and deletes the file. Dropping the stream stops the download.
     pub async fn stream_media_for_player(&self, media: &Media) -> Result<MediaStream> {
+        let request = MediaRequestParameters { source: media.source.clone(), format: MediaFormat::File };
+        if let Some(video) = self.client().media_store().lock().await?.get_media_content(&request).await? {
+            return MediaStream::cached(video);
+        }
         let dir = open_dir()?.join("player").join(folder_name(media.uri()));
         create_private_dir(&dir)?;
         let mut response = self.download(media, MediaSize::Original).await?;
@@ -221,7 +227,7 @@ impl Session {
             };
             chunks.send(last).await.ok();
         });
-        tokio::task::spawn_blocking({
+        let written = tokio::task::spawn_blocking({
             let (state, path, source) = (state.clone(), path.clone(), media.source.clone());
             move || {
                 let written =
@@ -231,10 +237,20 @@ impl Session {
                 }
                 let mut state = lock(&state);
                 state.total = written.is_ok().then_some(state.written).or(state.total);
-                state.end = Some(written.map_err(|error| format!("{error:#}")));
+                state.end = Some(written.as_ref().map(drop).map_err(|error| format!("{error:#}")));
+                written.is_ok().then_some(state.written)
             }
         });
-        Ok(MediaStream { path, state, download: download.abort_handle() })
+        let (client, path_to_cache) = (self.client().clone(), path.clone());
+        tokio::spawn(async move {
+            if let Ok(Some(size)) = written.await
+                && let Err(error) = cache_video(&client, &request, &path_to_cache, size).await
+            {
+                tracing::warn!("could not keep the video in the media cache: {error:#}");
+            }
+        });
+        let source = Source::File { path, file: Mutex::default() };
+        Ok(MediaStream { source, state, download: Some(download.abort_handle()) })
     }
 
     async fn decrypt_media_into(&self, dir: PathBuf, media: &Media) -> Result<PathBuf> {
@@ -359,12 +375,37 @@ async fn next_chunk(response: &mut reqwest::Response) -> Result<Option<matrix_sd
         .context("downloading media")
 }
 
-/// A video decrypting into the player's private folder as it downloads
-/// ([`Session::stream_media_for_player`]). Dropping it stops the download.
+/// Put a streamed video, all there and checked, in the media cache: read
+/// whole, as the SDK keeps media, unless it is over the cache's limit for
+/// one file. The player may have deleted it already: then it isn't kept.
+async fn cache_video(
+    client: &matrix_sdk::Client,
+    request: &MediaRequestParameters,
+    path: &Path,
+    size: u64,
+) -> Result<()> {
+    let limit = client.media().media_retention_policy().await?.computed_max_file_size();
+    if limit.is_some_and(|limit| size > limit) {
+        return Ok(());
+    }
+    let Ok(video) = tokio::fs::read(path).await else { return Ok(()) };
+    let store = client.media_store().lock().await?;
+    store.add_media_content(request, video, matrix_sdk_base::media::store::IgnoreMediaRetentionPolicy::No).await?;
+    Ok(())
+}
+
+/// A video for the player ([`Session::stream_media_for_player`]):
+/// decrypting into the player's private folder as it downloads, or whole
+/// from the media cache. Dropping it stops the download.
 pub struct MediaStream {
-    path: PathBuf,
+    source: Source,
     state: Arc<Mutex<StreamState>>,
-    download: tokio::task::AbortHandle,
+    download: Option<tokio::task::AbortHandle>,
+}
+
+enum Source {
+    File { path: PathBuf, file: Mutex<Option<std::fs::File>> },
+    Memory(Vec<u8>),
 }
 
 /// How far a [`MediaStream`] got.
@@ -382,19 +423,58 @@ pub struct StreamState {
 }
 
 impl MediaStream {
-    /// The decrypted file, growing from its start.
-    pub fn path(&self) -> &Path {
-        &self.path
+    /// A video from the media cache, all there: refused unless it is one
+    /// the player plays.
+    fn cached(video: Vec<u8>) -> Result<Self> {
+        let head = &video[..video.len().min(MediaKind::HEAD)];
+        let kind = MediaKind::sniff(head).and_then(MediaKind::video_type);
+        let video_type = Some(kind.context("not a video the player can play")?);
+        let size = Some(video.len() as u64);
+        let state = StreamState { written: video.len() as u64, total: size, video_type, end: Some(Ok(())) };
+        Ok(Self { source: Source::Memory(video), state: Arc::new(Mutex::new(state)), download: None })
+    }
+
+    /// The decrypted file, growing from its start; none for a video from
+    /// the media cache, which stays in memory.
+    pub fn path(&self) -> Option<&Path> {
+        match &self.source {
+            Source::File { path, .. } => Some(path),
+            Source::Memory(_) => None,
+        }
     }
 
     pub fn state(&self) -> StreamState {
         lock(&self.state).clone()
     }
+
+    /// Fill `bytes` from `offset`, within what [`StreamState::written`] says is there.
+    pub fn read_at(&self, bytes: &mut [u8], offset: u64) -> std::io::Result<()> {
+        match &self.source {
+            Source::File { path, file } => {
+                use std::io::{Read as _, Seek as _};
+                let mut file = file.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let file = match &mut *file {
+                    Some(file) => file,
+                    none => none.insert(std::fs::File::open(path)?),
+                };
+                file.seek(std::io::SeekFrom::Start(offset))?;
+                file.read_exact(bytes)
+            }
+            Source::Memory(video) => {
+                let start = usize::try_from(offset).ok().filter(|start| start + bytes.len() <= video.len());
+                let start = start.ok_or(std::io::ErrorKind::UnexpectedEof)?;
+                bytes.copy_from_slice(&video[start..start + bytes.len()]);
+                Ok(())
+            }
+        }
+    }
 }
 
 impl Drop for MediaStream {
     fn drop(&mut self) {
-        self.download.abort();
+        if let Some(download) = &self.download {
+            download.abort();
+        }
     }
 }
 
@@ -644,7 +724,7 @@ fn decrypt_file(from: &Path, to: &Path, info: matrix_sdk_base::crypto::MediaEncr
 /// The media cache: pictures, videos and files already shown, kept in the
 /// encrypted store so they show again without downloading. Over its limit
 /// (Settings → Storage), the media unused longest go, as do any unused for
-/// 60 days, and any one over 20 MB is not kept (the SDK's defaults).
+/// 60 days (the SDK's default), and one file may fill it.
 impl Session {
     /// How much room the media cache takes on disk, in bytes.
     pub async fn media_cache_size(&self) -> Result<u64> {
@@ -684,7 +764,8 @@ async fn clear_media_cache(client: &matrix_sdk::Client) -> Result<()> {
 /// Keep `client`'s media cache within `limit` bytes (`None`: no limit),
 /// from now on. Without it, the SDK keeps every media it shows, forever.
 pub(crate) async fn set_media_cache_limit(client: &matrix_sdk::Client, limit: Option<u64>) -> Result<()> {
-    let policy = matrix_sdk::media::MediaRetentionPolicy::new().with_max_cache_size(limit);
+    // One file may take up to the whole limit: a video, as big as the cache allows.
+    let policy = matrix_sdk::media::MediaRetentionPolicy::new().with_max_cache_size(limit).with_max_file_size(None);
     client.media().set_media_retention_policy(policy).await?;
     Ok(())
 }
@@ -1073,6 +1154,15 @@ mod tests {
         // The download failing or stopping short is never taken for the end.
         assert!(streamed(&bytes[..50_000], Some(Chunk::Failed("lost".into())), &source).0.is_err());
         assert!(streamed(&bytes[..50_000], None, &source).0.is_err());
+
+        // From the media cache: read from memory, all there; a picture is refused.
+        let cached = super::MediaStream::cached(video.clone()).unwrap();
+        assert!(cached.path().is_none() && matches!(cached.state().end, Some(Ok(()))));
+        let mut middle = [0; 16];
+        cached.read_at(&mut middle, 1_000).unwrap();
+        assert_eq!(middle, video[1_000..1_016]);
+        assert!(cached.read_at(&mut middle, video.len() as u64 - 8).is_err());
+        assert!(super::MediaStream::cached(b"\x89PNG\r\n\x1a\n".repeat(100)).is_err());
 
         // Not a video: refused before anything is written.
         let mut picture = b"\x89PNG\r\n\x1a\n".to_vec();

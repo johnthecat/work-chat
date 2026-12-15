@@ -222,7 +222,7 @@ impl MediaViewer {
     #[cfg(target_os = "macos")]
     fn video_ready(&mut self, stream: anyhow::Result<MediaStream>, _: MediaItem, _: &mut Context<Self>) {
         if let Ok(stream) = &stream {
-            self.played_file = Some(stream.path().to_owned());
+            self.played_file = stream.path().map(PathBuf::from);
         }
         self.video = match stream.and_then(VideoPlayer::stream) {
             Ok(player) => {

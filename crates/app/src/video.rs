@@ -13,7 +13,7 @@ pub use macos::VideoPlayer;
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::{cell::RefCell, fs::File, os::unix::fs::FileExt as _, ptr::NonNull};
+    use std::{cell::RefCell, ptr::NonNull};
 
     use anyhow::{Result, bail};
     use dispatch2::DispatchQueue;
@@ -73,7 +73,6 @@ mod macos {
         /// Held here: the asset holds its delegate weakly.
         loader: Retained<Loader>,
         stream: MediaStream,
-        file: RefCell<Option<File>>,
     }
 
     impl VideoPlayer {
@@ -113,7 +112,7 @@ mod macos {
                 // As AVFoundation asks of a loader that feeds the media: its
                 // guesses of when data comes don't hold for one.
                 player.setAutomaticallyWaitsToMinimizeStalling(false);
-                Ok(Self { player, item, output, frame: None, loader, stream, file: RefCell::default() })
+                Ok(Self { player, item, output, frame: None, loader, stream })
             }
         }
 
@@ -154,7 +153,7 @@ mod macos {
                 let until = end.min(state.written).min(from + SLICE);
                 if until > from {
                     let mut bytes = vec![0; (until - from) as usize];
-                    if let Err(error) = self.read_at(&mut bytes, from) {
+                    if let Err(error) = self.stream.read_at(&mut bytes, from) {
                         tracing::warn!("could not read the video for the player: {error}");
                         request.finishLoadingWithError(Some(&NSError::new(-1, &NSString::from_str("WorkChatVideo"))));
                         return true;
@@ -167,15 +166,6 @@ mod macos {
                 }
                 false
             }
-        }
-
-        fn read_at(&self, bytes: &mut [u8], offset: u64) -> std::io::Result<()> {
-            let mut file = self.file.borrow_mut();
-            let file = match &mut *file {
-                Some(file) => file,
-                none => none.insert(File::open(self.stream.path())?),
-            };
-            file.read_exact_at(bytes, offset)
         }
 
         /// How much of the video has downloaded, from 0 to 1.

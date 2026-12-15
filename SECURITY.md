@@ -39,7 +39,10 @@ A stolen backup, a synced home folder, a laptop sold without wiping it.
   unless they show a video the player can play. An encrypted file's hash
   covers all of it, so what plays before the end is not yet checked against
   the sender's upload. If the check fails at the end, playback stops, the
-  file is deleted and the viewer says it can't play the video.
+  file is deleted and the viewer says it can't play the video. Once a video
+  is all there and checked, it goes into the media cache, inside the
+  encrypted store. From then on it plays from memory and is never written
+  out decrypted.
 - A file you download (**any** file other than a picture or video) is saved
   in your downloads folder, decrypted, because that is what you asked for.
   It is yours from then on.
