@@ -5,6 +5,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{
     Icon, IconName,
     button::{Button, ButtonVariants as _},
@@ -49,7 +50,7 @@ pub fn render(list: &ChatList, _: &mut Window, cx: &mut Context<ChatList>) -> im
         .border_r_1()
         .border_color(theme::divider())
         .pt(px(super::window::BUTTONS_INSET))
-        .child(v_flex().id("rail-scroll").flex_1().overflow_y_scroll().gap_1().children(items))
+        .child(v_flex().flex_1().gap_1().children(items).overflow_y_scrollbar().id("rail-scroll"))
         .child(account_button(list, cx))
         .child(
             entry("rail-settings", Icon::new(Lucide::Settings).size(px(22.)), t!("common-settings"))

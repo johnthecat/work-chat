@@ -20,9 +20,10 @@ use std::{
 
 use gpui::{
     AnyElement, App, Context, DefiniteLength, ElementId, Entity, EventEmitter, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, SharedString, StyleRefinement, Styled, WeakEntity,
+    Window, div, prelude::FluentBuilder as _, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{Icon, StyledExt as _, h_flex, v_flex};
 use gpui_kit_assets::IconName as Lucide;
 
@@ -254,19 +255,22 @@ impl Modal {
         // and the content would spill out of a card sized by it.
         let list = self
             .list
-            .map(|rows| div().id(part(&self.id, "list")).flex_auto().min_h_0().overflow_y_scroll().child(rows));
+            .map(|rows| div().flex_auto().min_h_0().child(rows).overflow_y_scrollbar().id(part(&self.id, "list")));
         let mut body = v_flex().id(part(&self.id, "body"));
         body = match &list {
             Some(_) => body.flex_none(),
             None => body.flex_auto().min_h_0(),
         };
-        if self.scroll {
-            body = body.overflow_y_scroll();
-        }
         let followed = list.is_some() || self.footer.is_some();
         // A dialog that is only a list has no body above it.
         let body = (!self.children.is_empty()).then(|| {
-            body.pb(if followed { px(12.) } else { px(16.) }).children(self.children).refine_style(&self.style)
+            let body =
+                body.pb(if followed { px(12.) } else { px(16.) }).children(self.children).refine_style(&self.style);
+            if self.scroll {
+                body.overflow_y_scrollbar().id(part(&self.id, "body")).into_any_element()
+            } else {
+                body.into_any_element()
+            }
         });
         let footer = self
             .footer

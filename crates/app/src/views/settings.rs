@@ -11,6 +11,7 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Task, Window, WindowOptions, div, prelude::FluentBuilder as _, px,
     relative, size,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{
     Disableable as _, Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -525,7 +526,7 @@ impl SettingsView {
         for group in Section::GROUPS {
             nav = nav.child(div().h_3()).children(group.iter().map(|&section| self.nav_item(section, cx)));
         }
-        let scroll = div().id("settings-nav").flex_1().overflow_y_scroll().px_2().pb_3();
+        let scroll = div().flex_1().px_2().pb_3();
         v_flex()
             .relative()
             .w(px(SIDEBAR_WIDTH))
@@ -539,7 +540,13 @@ impl SettingsView {
             .when(cfg!(target_os = "macos"), |this| {
                 this.child(div().relative().h(px(HEADER_HEIGHT)).flex_none().child(window::drag::area()))
             })
-            .child(scroll.when(!cfg!(target_os = "macos"), |this| this.pt_2()).child(nav))
+            .child(
+                scroll
+                    .when(!cfg!(target_os = "macos"), |this| this.pt_2())
+                    .child(nav)
+                    .overflow_y_scrollbar()
+                    .id("settings-nav"),
+            )
     }
 
     fn nav_row(&self, section: Section, cx: &mut Context<Self>) -> ListItem {
@@ -1112,8 +1119,7 @@ impl Render for SettingsView {
         let page = self.page(window, cx);
         let title = div().text_title().font_weight(FontWeight::SEMIBOLD).child(section.title());
         // Its own scroll for each section, starting at the top.
-        let scroll =
-            v_flex().id(("settings-page", section as usize)).flex_1().overflow_y_scroll().px_6().py_5().gap_5();
+        let scroll = v_flex().flex_1().px_6().py_5().gap_5();
         let content = v_flex()
             .relative()
             .flex_1()
@@ -1122,7 +1128,12 @@ impl Render for SettingsView {
             .child(ui::header_bar().h(px(HEADER_HEIGHT)).px_6().child(title))
             // At their own height: a page taller than the window scrolls
             // rather than squeezing them.
-            .child(scroll.children(page.into_iter().map(|block| div().flex_none().child(block))));
+            .child(
+                scroll
+                    .children(page.into_iter().map(|block| div().flex_none().child(block)))
+                    .overflow_y_scrollbar()
+                    .id(("settings-page", section as usize)),
+            );
         let body = h_flex()
             .size_full()
             .key_context(KEY_CONTEXT)

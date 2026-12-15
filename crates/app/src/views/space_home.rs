@@ -8,6 +8,7 @@ use gpui::{
     Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, point,
     prelude::FluentBuilder as _, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{
     Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -357,21 +358,16 @@ impl Render for SpaceHome {
         let empty = data.children.is_empty();
 
         let page = v_flex().w_full().max_w(px(720.)).mx_auto().px_6().py_8().gap_6();
-        div()
-            .id("space-home")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .child(
-                page.child(header).children(focus_card).child(
-                    v_flex()
-                        .gap_0p5()
-                        .child(ui::section_title(t!("space-rooms")))
-                        .when(empty, |this| this.child(ui::muted(t!("space-no-rooms")).py_2()))
-                        .children(rows),
-                ),
-            )
-            .into_any_element()
+        let page = div().id("space-home").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(
+            page.child(header).children(focus_card).child(
+                v_flex()
+                    .gap_0p5()
+                    .child(ui::section_title(t!("space-rooms")))
+                    .when(empty, |this| this.child(ui::muted(t!("space-no-rooms")).py_2()))
+                    .children(rows),
+            ),
+        );
+        div().relative().size_full().child(page).vertical_scrollbar(&self.scroll).into_any_element()
     }
 }
 

@@ -12,6 +12,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, StatefulInteractiveElement as _,
     Styled as _, Task, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{
     Icon, WindowExt as _, h_flex,
     input::{Input, InputEvent, InputState},
@@ -540,9 +541,7 @@ impl ChatList {
             && results.messages.is_empty()
             && !results.loading;
         v_flex()
-            .id("search-results")
             .flex_1()
-            .overflow_y_scroll()
             .pb_2()
             .when(!rooms.is_empty(), |this| {
                 this.child(section(t!("common-chats"))).children(rooms.iter().take(SEARCH_CHATS_SHOWN).enumerate().map(
@@ -619,6 +618,8 @@ impl ChatList {
             })
             .when(results.loading, |this| this.child(ui::spinner_row()))
             .when(nothing, |this| this.child(ui::empty(t!("list-nothing-found")).p_6()))
+            .overflow_y_scrollbar()
+            .id("search-results")
     }
 
     /// The rooms of the current folder that match the search: pinned first,
@@ -1016,10 +1017,12 @@ impl Render for ChatList {
             _ => None,
         };
         let content = v_flex()
+            .relative()
             .flex_1()
             .min_h_0()
             .when_some(empty, |this, text| this.child(ui::empty(text).p_6()))
             .child(list)
+            .vertical_scrollbar(&self.scroll)
             .into_any_element();
         self.frame(content, window, cx)
     }

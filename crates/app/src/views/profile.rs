@@ -1,10 +1,10 @@
 //! Right-hand panel with a user's or a room's profile.
 
 use gpui::{
-    Context, Div, EventEmitter, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
-    uniform_list,
+    Context, Div, EventEmitter, FontWeight, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{
     Icon,
     button::{Button, ButtonVariants as _},
@@ -80,6 +80,8 @@ pub struct ProfilePanel {
     members: Option<Vec<Person>>,
     /// The panel shows the room's members alone, all of them.
     show_all_members: bool,
+    /// Where the list of all members is scrolled to.
+    members_scroll: UniformListScrollHandle,
     /// It takes the window, in place of the chat, which doesn't fit beside
     /// it: closing it goes back to the chat.
     fills: bool,
@@ -320,6 +322,7 @@ impl ProfilePanel {
             direct_chat: None,
             members: None,
             show_all_members: false,
+            members_scroll: UniformListScrollHandle::new(),
             fills: false,
             _task: task,
             _members_task: members_task,
@@ -348,7 +351,7 @@ impl ProfilePanel {
     /// screen are built.
     fn all_members(&self, room_id: &OwnedRoomId, cx: &mut Context<Self>) -> impl IntoElement {
         let room_id = room_id.clone();
-        uniform_list(
+        let list = uniform_list(
             "all-members",
             self.members.as_ref().map_or(0, Vec::len),
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
@@ -356,9 +359,11 @@ impl ProfilePanel {
                 range.filter_map(|ix| Some(member_row(members.get(ix)?, &room_id, ix, cx))).collect::<Vec<_>>()
             }),
         )
-        .flex_1()
+        .track_scroll(&self.members_scroll)
+        .size_full()
         .px_4()
-        .py_2()
+        .py_2();
+        div().relative().flex_1().min_h_0().child(list).vertical_scrollbar(&self.members_scroll)
     }
 }
 
@@ -519,10 +524,10 @@ impl Render for ProfilePanel {
             };
             // Filling the window, the content keeps to a readable width.
             div()
-                .id("profile-scroll")
                 .flex_1()
-                .overflow_y_scroll()
                 .child(div().w_full().when(self.fills, |this| this.max_w(px(560.)).mx_auto()).child(content))
+                .overflow_y_scrollbar()
+                .id("profile-scroll")
                 .into_any_element()
         };
         v_flex()

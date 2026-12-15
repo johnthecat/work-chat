@@ -16,6 +16,7 @@ use gpui::{
     Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _,
     StyledImage as _, Task, TouchPhase, Window, canvas, div, img, prelude::FluentBuilder as _, px,
 };
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{
     Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -1413,10 +1414,8 @@ impl ChatView {
                 )
                 .child(
                     v_flex()
-                        .id("thread-list-rows")
                         .flex_auto()
                         .min_h_0()
-                        .overflow_y_scroll()
                         .p_1()
                         .children(rows)
                         .when(empty, |this| this.child(ui::empty(t!("chat-no-threads"))))
@@ -1432,7 +1431,9 @@ impl ChatView {
                                         .on_click(cx.listener(|this, _, _, cx| this.load_threads(cx))),
                                 ),
                             )
-                        }),
+                        })
+                        .overflow_y_scrollbar()
+                        .id("thread-list-rows"),
                 ),
         )
     }
