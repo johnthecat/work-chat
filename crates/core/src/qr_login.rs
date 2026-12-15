@@ -12,15 +12,12 @@
 
 use std::{future::IntoFuture as _, path::PathBuf, sync::Arc};
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use futures_util::{Stream, StreamExt as _};
 use matrix_sdk::{
     Client,
     authentication::oauth::{
-        qrcode::{
-            CheckCodeSender, GeneratedQrProgress, GrantLoginProgress, LoginProgress, QRCodeGrantLoginError,
-            QRCodeLoginError,
-        },
+        qrcode::{CheckCodeSender, GeneratedQrProgress, GrantLoginProgress, LoginProgress, QRCodeLoginError},
         registration::OAuthGrantType,
     },
 };
@@ -79,12 +76,11 @@ async fn login_inner(
     let (client, store) = crate::login::new_client(homeserver).await?;
     let mut unused_store = DeleteOnDrop(Some(store.path.clone()));
     ensure_supported(&client).await?;
-    if client.oauth().server_metadata().await.is_err() {
-        bail!(
-            "Your homeserver doesn\u{2019}t sign in through an OAuth 2.0 provider, which QR \
-             sign-in needs. Use your password or the browser."
-        );
-    }
+    ensure!(
+        client.oauth().server_metadata().await.is_ok(),
+        "Your homeserver doesn\u{2019}t sign in through an OAuth 2.0 provider, which QR sign-in needs. Use your \
+         password or the browser."
+    );
     let registration = crate::login::registration(vec![OAuthGrantType::DeviceCode])?;
     let oauth = client.oauth();
     let login = oauth.login_with_qr_code(Some(&registration)).generate();
@@ -119,12 +115,11 @@ impl Session {
 async fn link_inner(client: &Client, updates: &tokio::sync::mpsc::UnboundedSender<QrEvent<()>>) -> Result<()> {
     let _ = updates.send(QrEvent::Step(QrStep::Preparing));
     ensure_supported(client).await?;
-    if client.oauth().user_session().is_none() {
-        bail!(
-            "This account signed in with a password, so it can\u{2019}t approve QR sign-ins. \
-             Sign in on the new device with your password or the browser."
-        );
-    }
+    ensure!(
+        client.oauth().user_session().is_some(),
+        "This account signed in with a password, so it can\u{2019}t approve QR sign-ins. Sign in on the new \
+         device with your password or the browser."
+    );
     let grant = client.oauth().grant_login_with_qr_code().generate();
     let progress = forward(grant.subscribe_to_progress(), updates.clone(), |progress| match progress {
         GrantLoginProgress::Starting => Some(QrStep::Preparing),
@@ -144,30 +139,25 @@ async fn link_inner(client: &Client, updates: &tokio::sync::mpsc::UnboundedSende
     });
     let result = grant.into_future().await;
     progress.abort();
-    result.map_err(grant_error)
+    result.map_err(|error| anyhow!(error).context("linking the device failed"))
 }
 
 /// The homeserver must relay the two devices' messages (MSC4108).
 async fn ensure_supported(client: &Client) -> Result<()> {
     let features = client.unstable_features().await.context("could not reach the homeserver")?;
-    if !features.iter().any(|feature| feature.as_str() == "org.matrix.msc4108") {
-        bail!(
-            "Your homeserver doesn\u{2019}t support signing in with a QR code. Its admins can \
-             turn it on (MSC4108); until then, use your password or the browser."
-        );
-    }
+    ensure!(
+        features.iter().any(|feature| feature.as_str() == "org.matrix.msc4108"),
+        "Your homeserver doesn\u{2019}t support signing in with a QR code. Its admins can turn it on (MSC4108); \
+         until then, use your password or the browser."
+    );
     Ok(())
 }
 
 fn generated(step: GeneratedQrProgress) -> QrStep {
     match step {
-        GeneratedQrProgress::QrReady(data) => match qr_svg(data.to_bytes()) {
-            Ok(svg) => QrStep::ShowCode(svg),
-            Err(error) => {
-                tracing::error!("could not draw the QR code: {error:#}");
-                QrStep::Preparing
-            }
-        },
+        GeneratedQrProgress::QrReady(data) => qr_svg(data.to_bytes())
+            .inspect_err(|error| tracing::error!("could not draw the QR code: {error:#}"))
+            .map_or(QrStep::Preparing, QrStep::ShowCode),
         GeneratedQrProgress::QrScanned(sender) => QrStep::EnterCheckCode(CheckCode(sender)),
     }
 }
@@ -219,10 +209,6 @@ fn login_error(error: QRCodeLoginError) -> anyhow::Error {
         }
         other => anyhow!(other).context("QR sign-in failed"),
     }
-}
-
-fn grant_error(error: QRCodeGrantLoginError) -> anyhow::Error {
-    anyhow!(error).context("linking the device failed")
 }
 
 /// Deletes a store folder unless disarmed (set to `None`).

@@ -6,7 +6,11 @@
 //! decides how much of an alert to show: by default no message text leaves
 //! the app, because desktop notification centers store what they display.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use matrix_sdk::{
     Client, Room,
@@ -56,21 +60,17 @@ pub(crate) async fn register(client: &Client, alerts: tokio::sync::broadcast::Se
     // Invitations carry no time, and every start's first sync reports them
     // again. Those already in the store were seen in an earlier run; the
     // rest alert once.
-    let seen_invites: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<matrix_sdk::ruma::OwnedRoomId>>> =
-        std::sync::Arc::new(std::sync::Mutex::new(
-            client.invited_rooms().iter().map(|room| room.room_id().to_owned()).collect(),
-        ));
+    let seen: HashSet<OwnedRoomId> = client.invited_rooms().iter().map(|room| room.room_id().to_owned()).collect();
+    let seen_invites = Arc::new(Mutex::new(seen));
     client
         .register_notification_handler(move |notification, room, client| {
             let alerts = alerts.clone();
             let seen_invites = seen_invites.clone();
             async move {
-                let is_invite = matches!(notification.event, RawAnySyncOrStrippedTimelineEvent::Stripped(_));
-                if is_invite {
-                    let mut seen = seen_invites.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if !seen.insert(room.room_id().to_owned()) {
-                        return;
-                    }
+                if matches!(notification.event, RawAnySyncOrStrippedTimelineEvent::Stripped(_))
+                    && !seen_invites.lock().unwrap_or_else(PoisonError::into_inner).insert(room.room_id().to_owned())
+                {
+                    return;
                 }
                 if let Some(alert) = to_alert(notification, room, &client).await {
                     let _ = alerts.send(alert);
@@ -116,19 +116,18 @@ async fn to_alert(notification: Notification, room: Room, client: &Client) -> Op
     if sender == own_user {
         return None;
     }
-    if let Some(timestamp) = timestamp {
-        let sent = UNIX_EPOCH + Duration::from_millis(timestamp.get().into());
-        if SystemTime::now().duration_since(sent).is_ok_and(|age| age > MAX_AGE) {
-            return None;
-        }
+    if let Some(timestamp) = timestamp
+        && SystemTime::now()
+            .duration_since(UNIX_EPOCH + Duration::from_millis(timestamp.get().into()))
+            .is_ok_and(|age| age > MAX_AGE)
+    {
+        return None;
     }
-    let sender_name = crate::rooms::name_in(&room, &sender).await;
-
     Some(Alert {
         room_id: room.room_id().to_owned(),
         event_id,
         room_name,
-        sender_name,
+        sender_name: crate::rooms::name_in(&room, &sender).await,
         is_direct,
         is_highlight,
         text,

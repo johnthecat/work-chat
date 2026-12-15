@@ -43,8 +43,7 @@ fn main() -> Result<()> {
         }
     }
     let version = semver::Version::parse(version.context("--version")?.trim_start_matches('v'))?;
-    let base_url = base_url.context("--base-url")?;
-    let base_url = base_url.trim_end_matches('/');
+    let base_url = base_url.context("--base-url")?.trim_end_matches('/').to_owned();
     let out = std::path::PathBuf::from(out.context("--out")?);
     ensure!(!files.is_empty(), "no files: give platform=path pairs");
 
@@ -65,13 +64,11 @@ fn main() -> Result<()> {
         },
     };
     // WORK_CHAT_UPDATE_KEY overrides the file, as it does for the build (a test key).
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/update/minisign.pub");
     let public = match std::env::var("WORK_CHAT_UPDATE_KEY") {
         Ok(key) => key,
-        Err(_) => {
-            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/update/minisign.pub");
-            std::fs::read_to_string(&file)
-                .context("packaging/update/minisign.pub: make the key first (update-keygen)")?
-        }
+        Err(_) => std::fs::read_to_string(&file)
+            .context("packaging/update/minisign.pub: make the key first (update-keygen)")?,
     };
     let public = public
         .lines()

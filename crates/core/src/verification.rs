@@ -8,7 +8,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use futures_util::{Stream, StreamExt as _};
 use matrix_sdk::{
     Client,
@@ -28,7 +28,7 @@ use matrix_sdk::{
     },
 };
 
-use crate::{Feed, Session};
+use crate::{Feed, Session, session::watch};
 
 /// One verification flow. Cheap to clone.
 #[derive(Clone)]
@@ -122,45 +122,36 @@ fn methods() -> Vec<VerificationMethod> {
 /// emoji comparison after this long, we start it ourselves.
 const START_GRACE: Duration = Duration::from_secs(2);
 
-pub(crate) fn channel() -> tokio::sync::broadcast::Sender<Verification> {
+pub(crate) fn channel() -> Incoming {
     tokio::sync::broadcast::channel(8).0
 }
 
+type Incoming = tokio::sync::broadcast::Sender<Verification>;
+
 /// Forward verification requests from other devices and people.
-pub(crate) fn register(client: &Client, incoming: tokio::sync::broadcast::Sender<Verification>) {
+pub(crate) fn register(client: &Client, incoming: Incoming) {
     let to_device = incoming.clone();
     client.add_event_handler(move |event: ToDeviceKeyVerificationRequestEvent, client: Client| {
-        let incoming = to_device.clone();
-        async move {
-            let request =
-                client.encryption().get_verification_request(&event.sender, &event.content.transaction_id).await;
-            forward(request, client, &incoming);
-        }
+        forward(client, event.sender, event.content.transaction_id.to_string(), to_device.clone())
     });
     client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, client: Client| {
+        let request = matches!(event.content.msgtype, MessageType::VerificationRequest(_));
         let incoming = incoming.clone();
         async move {
-            if !matches!(event.content.msgtype, MessageType::VerificationRequest(_)) {
-                return;
+            if request {
+                forward(client, event.sender, event.event_id.to_string(), incoming).await;
             }
-            let request = client.encryption().get_verification_request(&event.sender, &event.event_id).await;
-            forward(request, client, &incoming);
         }
     });
 }
 
-fn forward(
-    request: Option<VerificationRequest>,
-    client: Client,
-    incoming: &tokio::sync::broadcast::Sender<Verification>,
-) {
-    let Some(request) = request else { return };
+async fn forward(client: Client, sender: OwnedUserId, flow_id: String, incoming: Incoming) {
+    let Some(request) = client.encryption().get_verification_request(&sender, flow_id).await else { return };
     // In-room requests replay when a room's history loads; only live,
     // unanswered requests from others matter.
-    if request.we_started() || !matches!(request.state(), VerificationRequestState::Requested { .. }) {
-        return;
+    if !request.we_started() && matches!(request.state(), VerificationRequestState::Requested { .. }) {
+        let _ = incoming.send(Verification { request, client });
     }
-    let _ = incoming.send(Verification { request, client });
 }
 
 impl Session {
@@ -174,40 +165,28 @@ impl Session {
     pub fn device_verified(&self) -> Feed<Option<bool>> {
         // The demo account has no keys to verify; it shows as a verified one.
         if cfg!(feature = "demo") {
-            return Feed::spawn(|sender| async move {
-                let _ = sender.send(Some(true));
-            });
+            return watch(Some(true), futures_util::stream::empty());
         }
-        let mut state = self.client().encryption().verification_state();
-        Feed::spawn(move |sender| async move {
-            let convert = |state: VerificationState| match state {
-                VerificationState::Unknown => None,
-                VerificationState::Verified => Some(true),
-                VerificationState::Unverified => Some(false),
-            };
-            let _ = sender.send(convert(state.get()));
-            while let Some(next) = state.next().await {
-                if sender.send(convert(next)).is_err() {
-                    break;
-                }
-            }
-        })
+        let convert = |state| match state {
+            VerificationState::Unknown => None,
+            VerificationState::Verified => Some(true),
+            VerificationState::Unverified => Some(false),
+        };
+        let state = self.client().encryption().verification_state();
+        watch(convert(state.get()), state.map(convert))
     }
 
     /// Ask the user's other devices to verify this one.
     pub async fn verify_this_device(&self) -> Result<Verification> {
         crate::activity::act("verify this session".to_owned(), async move {
-            let encryption = self.client().encryption();
-            let identity = encryption
+            let identity = self
+                .client()
+                .encryption()
                 .get_user_identity(&self.user_id())
                 .await
                 .context("reading the account's identity")?
                 .context("this account has no cross-signing identity yet; set it up on another device first")?;
-            let request = identity
-                .request_verification_with_methods(methods())
-                .await
-                .context("sending the verification request")?;
-            Ok(Verification { request, client: self.client().clone() })
+            self.request_verification(identity).await
         })
         .await
     }
@@ -226,13 +205,18 @@ impl Session {
                 .await
                 .context("fetching their identity")?
                 .context("this person has not set up secure messaging yet")?;
-            let request = identity
-                .request_verification_with_methods(methods())
-                .await
-                .context("sending the verification request")?;
-            Ok(Verification { request, client: self.client().clone() })
+            self.request_verification(identity).await
         })
         .await
+    }
+
+    async fn request_verification(
+        &self,
+        identity: matrix_sdk::encryption::identities::UserIdentity,
+    ) -> Result<Verification> {
+        let request =
+            identity.request_verification_with_methods(methods()).await.context("sending the verification request")?;
+        Ok(Verification { request, client: self.client().clone() })
     }
 }
 
@@ -272,13 +256,12 @@ impl Verification {
                             && our_methods.contains(&VerificationMethod::QrCodeShowV1)
                         {
                             offered_qr = true;
-                            match request.generate_qr_code().await {
-                                Ok(Some(_)) => {
-                                    state = changes.next().await;
-                                    continue;
-                                }
-                                Ok(None) => {}
-                                Err(error) => tracing::warn!(%error, "could not make the QR code"),
+                            let qr = request.generate_qr_code().await;
+                            if let Ok(Some(_)) =
+                                qr.inspect_err(|error| tracing::warn!(%error, "could not make the QR code"))
+                            {
+                                state = changes.next().await;
+                                continue;
                             }
                         }
                         if !request.we_started() {
@@ -314,8 +297,7 @@ impl Verification {
                     VerificationRequestState::Done => VerificationStep::Done,
                     VerificationRequestState::Cancelled(info) => VerificationStep::cancelled(&info),
                 };
-                let finished = step.is_final();
-                if sender.send(step).is_err() || finished {
+                if !report(&sender, step) {
                     return;
                 }
                 state = changes.next().await;
@@ -379,10 +361,7 @@ impl Verification {
     }
 
     async fn sas(&self) -> Result<SasVerification> {
-        match self.current().await.and_then(|v| v.sas()) {
-            Some(sas) => Ok(sas),
-            None => bail!("the emoji comparison has not started"),
-        }
+        self.current().await.and_then(|v| v.sas()).context("the emoji comparison has not started")
     }
 
     async fn qr(&self) -> Option<QrVerification> {
@@ -406,47 +385,37 @@ async fn follow_qr(
     loop {
         if let Some(state) = current.take() {
             let step = match state {
-                QrVerificationState::Started => match qr.to_bytes() {
-                    Ok(bytes) => match crate::qr_login::qr_svg(bytes) {
-                        Ok(svg) => Some(VerificationStep::ShowQr(svg)),
-                        Err(error) => {
-                            tracing::warn!("could not draw the QR code: {error:#}");
-                            None
-                        }
-                    },
-                    Err(error) => {
-                        tracing::warn!(%error, "could not encode the QR code");
-                        None
-                    }
-                },
+                QrVerificationState::Started => (qr.to_bytes().context("encoding the QR code"))
+                    .and_then(crate::qr_login::qr_svg)
+                    .inspect_err(|error| tracing::warn!("could not draw the QR code: {error:#}"))
+                    .ok()
+                    .map(VerificationStep::ShowQr),
                 QrVerificationState::Scanned => Some(VerificationStep::QrScanned),
                 QrVerificationState::Confirmed => Some(VerificationStep::Confirmed),
                 QrVerificationState::Reciprocated => Some(VerificationStep::Starting),
                 QrVerificationState::Done { .. } => Some(VerificationStep::Done),
                 QrVerificationState::Cancelled(info) => Some(VerificationStep::cancelled(&info)),
             };
-            if let Some(step) = step {
-                let finished = step.is_final();
-                if sender.send(step).is_err() || finished {
-                    return None;
-                }
+            if let Some(step) = step
+                && !report(sender, step)
+            {
+                return None;
             }
         }
         tokio::select! {
             next = qr_changes.next() => current = Some(next?),
-            next = request_changes.next() => match next? {
-                // Someone switched to emoji.
-                state @ VerificationRequestState::Transitioned { .. } => {
-                    let is_sas = matches!(&state, VerificationRequestState::Transitioned { verification } if verification.clone().sas().is_some());
-                    if is_sas {
-                        return Some(state);
-                    }
-                }
-                state @ (VerificationRequestState::Cancelled(_) | VerificationRequestState::Done) => {
+            next = request_changes.next() => {
+                let state = next?;
+                let moves_on = match &state {
+                    // Someone switched to emoji.
+                    VerificationRequestState::Transitioned { verification } => verification.clone().sas().is_some(),
+                    VerificationRequestState::Cancelled(_) | VerificationRequestState::Done => true,
+                    _ => false,
+                };
+                if moves_on {
                     return Some(state);
                 }
-                _ => {}
-            },
+            }
         }
     }
 }
@@ -479,14 +448,19 @@ async fn follow_sas(sas: SasVerification, sender: &tokio::sync::mpsc::UnboundedS
             SasState::Done { .. } => Some(VerificationStep::Done),
             SasState::Cancelled(info) => Some(VerificationStep::cancelled(&info)),
         };
-        if let Some(step) = step {
-            let finished = step.is_final();
-            if sender.send(step).is_err() || finished {
-                return;
-            }
+        if let Some(step) = step
+            && !report(sender, step)
+        {
+            return;
         }
         state = changes.next().await;
     }
+}
+
+/// Send `step`; whether more may follow (it isn't final, and someone listens).
+fn report(sender: &tokio::sync::mpsc::UnboundedSender<VerificationStep>, step: VerificationStep) -> bool {
+    let finished = step.is_final();
+    sender.send(step).is_ok() && !finished
 }
 
 /// A person in a room whose cryptographic identity changed since this device
@@ -507,12 +481,10 @@ impl Session {
         let room = self.client().get_room(room_id);
         Feed::spawn(move |sender| async move {
             let Some(room) = room else { return };
-            let stream = match room.subscribe_to_identity_status_changes().await {
-                Ok(stream) => stream,
-                Err(error) => {
-                    tracing::debug!("no identity changes for this room: {error:#}");
-                    return;
-                }
+            let Ok(stream) = (room.subscribe_to_identity_status_changes().await)
+                .inspect_err(|error| tracing::debug!("no identity changes for this room: {error:#}"))
+            else {
+                return;
             };
             let mut stream = std::pin::pin!(stream);
             let mut warnings: Vec<IdentityWarning> = Vec::new();

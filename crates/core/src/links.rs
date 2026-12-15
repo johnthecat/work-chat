@@ -19,13 +19,10 @@ pub enum Permalink {
 impl Permalink {
     /// `None` for links that are not Matrix links.
     pub fn parse(url: &str) -> Option<Self> {
-        let (id, via) = if let Ok(uri) = MatrixToUri::parse(url) {
-            (uri.id().clone(), uri.via().to_vec())
-        } else if let Ok(uri) = MatrixUri::parse(url) {
-            (uri.id().clone(), uri.via().to_vec())
-        } else {
-            return None;
-        };
+        let (id, via) = MatrixToUri::parse(url)
+            .map(|uri| (uri.id().clone(), uri.via().to_vec()))
+            .or_else(|_| MatrixUri::parse(url).map(|uri| (uri.id().clone(), uri.via().to_vec())))
+            .ok()?;
         Some(match id {
             MatrixId::User(user) => Self::User(user),
             MatrixId::Room(room) => Self::Room { room: room.into(), event: None, via },
@@ -71,8 +68,7 @@ impl Session {
     pub fn successor(&self, room_id: &matrix_sdk::ruma::RoomId) -> Option<(Permalink, Option<String>)> {
         let room = self.client().get_room(room_id)?;
         let successor = room.successor_room()?;
-        let mut via: Vec<OwnedServerName> = Vec::new();
-        via.extend(room_id.server_name().map(ToOwned::to_owned));
+        let mut via: Vec<OwnedServerName> = room_id.server_name().map(ToOwned::to_owned).into_iter().collect();
         via.push(self.user_id().server_name().to_owned());
         via.dedup();
         let link = Permalink::Room { room: successor.room_id.into(), event: None, via };
@@ -189,9 +185,7 @@ mod tests {
     #[test]
     fn room_and_message_links() {
         match Permalink::parse("https://matrix.to/#/#general:example.org") {
-            Some(Permalink::Room { room, event: None, .. }) => {
-                assert_eq!(room, "#general:example.org")
-            }
+            Some(Permalink::Room { room, event: None, .. }) => assert_eq!(room, "#general:example.org"),
             other => panic!("{other:?}"),
         }
         match Permalink::parse("https://matrix.to/#/!abc:example.org/$ev1?via=example.org") {

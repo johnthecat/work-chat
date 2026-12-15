@@ -39,7 +39,7 @@ use semver::Version;
 use serde::Deserialize;
 use url::Url;
 
-use crate::store::{create_private_dir, data_dir};
+use crate::store::{create_private_dir, data_dir, remove_path};
 
 /// Passed to the new copy when the app restarts itself, to finish an update
 /// or to show another language: it waits for this one to let go of the
@@ -86,17 +86,11 @@ impl UpdateConfig {
             };
             (urls.0, Some(urls.1))
         };
-        let result = feed
-            .parse()
+        feed.parse()
             .context("the update feed")
-            .and_then(|feed| Self::new(feed, key, current_version, page.and_then(|page| page.parse().ok())));
-        match result {
-            Ok(config) => Some(config),
-            Err(error) => {
-                tracing::warn!("updates are off: {error:#}");
-                None
-            }
-        }
+            .and_then(|feed| Self::new(feed, key, current_version, page.and_then(|page| page.parse().ok())))
+            .inspect_err(|error| tracing::warn!("updates are off: {error:#}"))
+            .ok()
     }
 
     /// `key` is the public key in base64: the last line of a minisign `.pub`.
@@ -142,14 +136,11 @@ impl UpdateConfig {
         if version <= self.current {
             return Ok(None);
         }
-        let asset = match manifest.platforms.get(platform()) {
-            Some(asset) => {
-                ensure_safe_url(&asset.url).context("the update's address")?;
-                ensure!(asset.size > 0 && asset.size <= MAX_SIZE, "the update's size is implausible");
-                Some(asset.clone())
-            }
-            None => None,
-        };
+        let asset = manifest.platforms.get(platform()).cloned();
+        if let Some(asset) = &asset {
+            ensure_safe_url(&asset.url).context("the update's address")?;
+            ensure!(asset.size > 0 && asset.size <= MAX_SIZE, "the update's size is implausible");
+        }
         let page = manifest.page.filter(|page| page.scheme() == "https").or_else(|| self.releases_page.clone());
         Ok(Some(Release { version, page, asset }))
     }
@@ -401,12 +392,7 @@ impl Installed {
     /// Remove what an earlier update left: a staged copy never installed,
     /// the replaced executable, downloads. Call at start.
     pub fn clean_up(&self) {
-        let staging = self.staging();
-        if staging.is_dir() {
-            let _ = std::fs::remove_dir_all(&staging);
-        } else {
-            let _ = std::fs::remove_file(&staging);
-        }
+        let _ = remove_path(&self.staging());
         let _ = std::fs::remove_file(self.retired());
         if let Ok(dir) = data_dir() {
             let _ = std::fs::remove_dir_all(dir.join("updates"));
@@ -420,8 +406,7 @@ impl Installed {
         let result = self.stage_into(&downloaded.path, &staging);
         let _ = std::fs::remove_file(&downloaded.path);
         if let Err(error) = result {
-            let _ = std::fs::remove_dir_all(&staging);
-            let _ = std::fs::remove_file(&staging);
+            let _ = remove_path(&staging);
             return Err(error);
         }
         Ok(Staged { new: staging, installed: self.clone(), version: downloaded.version })
@@ -429,10 +414,8 @@ impl Installed {
 
     fn stage_into(&self, download: &Path, staging: &Path) -> Result<()> {
         let name = download.file_name().unwrap_or_default().to_string_lossy();
-        if staging.is_dir() {
-            std::fs::remove_dir_all(staging)?;
-        } else if staging.exists() {
-            std::fs::remove_file(staging)?;
+        if staging.exists() {
+            remove_path(staging)?;
         }
         if name.ends_with(".app.tar.gz") {
             ensure!(cfg!(target_os = "macos"), "a macOS update on another system");
@@ -770,30 +753,21 @@ mod tests {
         let keys = keys();
         let data = b"the new app".to_vec();
         let file = "WorkChat-1.2.0-test2.exe";
-
-        // Changed after signing.
-        let server = MockServer::start().await;
         let mut tampered = data.clone();
         tampered[0] ^= 1;
-        serve(&server, "1.2.0", file, &tampered, &sign(&keys, &data, "work-chat 1.2.0 WorkChat-1.2.0-test2.exe")).await;
-        let release = config(&server, &keys, "1.0.0").check().await.unwrap().unwrap();
-        let error = config(&server, &keys, "1.0.0").download_to(&dir, &release, |_, _| {}).await.unwrap_err();
-        assert!(format!("{error:#}").contains("signature does not match"), "{error:#}");
-        assert!(!dir.join(file).exists(), "a bad download is deleted");
-
-        // An older release's validly signed file, offered as a newer one.
-        let server = MockServer::start().await;
-        serve(&server, "1.2.0", file, &data, &sign(&keys, &data, "work-chat 1.1.0 WorkChat-1.2.0-test2.exe")).await;
-        let release = config(&server, &keys, "1.0.0").check().await.unwrap().unwrap();
-        let error = config(&server, &keys, "1.0.0").download_to(&dir, &release, |_, _| {}).await.unwrap_err();
-        assert!(format!("{error:#}").contains("is for"), "{error:#}");
-
-        // Signed with another key.
-        let server = MockServer::start().await;
         let other = self::keys();
-        serve(&server, "1.2.0", file, &data, &sign(&other, &data, "work-chat 1.2.0 WorkChat-1.2.0-test2.exe")).await;
-        let release = config(&server, &keys, "1.0.0").check().await.unwrap().unwrap();
-        assert!(config(&server, &keys, "1.0.0").download_to(&dir, &release, |_, _| {}).await.is_err());
+        for (served, signer, version, why, error) in [
+            (&tampered, &keys, "1.2.0", "changed after signing", "signature does not match"),
+            (&data, &keys, "1.1.0", "an older release's file offered as a newer one", "is for"),
+            (&data, &other, "1.2.0", "signed with another key", "not signed with the update key"),
+        ] {
+            let server = MockServer::start().await;
+            serve(&server, "1.2.0", file, served, &sign(signer, &data, &format!("work-chat {version} {file}"))).await;
+            let release = config(&server, &keys, "1.0.0").check().await.unwrap().unwrap();
+            let got = config(&server, &keys, "1.0.0").download_to(&dir, &release, |_, _| {}).await.unwrap_err();
+            assert!(format!("{got:#}").contains(error), "{why}: {got:#}");
+            assert!(!dir.join(file).exists(), "{why}: a bad download is deleted");
+        }
     }
 
     #[tokio::test]
@@ -825,28 +799,22 @@ mod tests {
         let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
         for (name, data) in entries {
             let mut header = tar::Header::new_gnu();
-            match data {
-                Some(data) => {
-                    header.set_entry_type(tar::EntryType::Regular);
-                    header.set_size(data.len() as u64);
-                    header.set_mode(if name.contains("MacOS") { 0o755 } else { 0o644 });
-                    header.set_cksum();
-                    if name.contains("..") {
-                        // The writer refuses such paths; a hostile archive has them anyway.
-                        header.as_gnu_mut().unwrap().name[..name.len()].copy_from_slice(name.as_bytes());
-                        header.set_cksum();
-                        builder.append(&header, *data).unwrap();
-                    } else {
-                        builder.append_data(&mut header, name, *data).unwrap();
-                    }
-                }
-                None => {
-                    header.set_entry_type(tar::EntryType::Directory);
-                    header.set_size(0);
-                    header.set_mode(0o755);
-                    header.set_cksum();
-                    builder.append_data(&mut header, name, &[][..]).unwrap();
-                }
+            let (kind, mode) = match data {
+                Some(_) => (tar::EntryType::Regular, if name.contains("MacOS") { 0o755 } else { 0o644 }),
+                None => (tar::EntryType::Directory, 0o755),
+            };
+            let data = data.unwrap_or_default();
+            header.set_entry_type(kind);
+            header.set_size(data.len() as u64);
+            header.set_mode(mode);
+            header.set_cksum();
+            if name.contains("..") {
+                // The writer refuses such paths; a hostile archive has them anyway.
+                header.as_gnu_mut().unwrap().name[..name.len()].copy_from_slice(name.as_bytes());
+                header.set_cksum();
+                builder.append(&header, data).unwrap();
+            } else {
+                builder.append_data(&mut header, name, data).unwrap();
             }
         }
         if let Some((name, target)) = symlink {

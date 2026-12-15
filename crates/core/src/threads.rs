@@ -2,6 +2,7 @@
 
 use anyhow::{Context as _, Result};
 use matrix_sdk::{
+    deserialized_responses::TimelineEvent,
     room::ListThreadsOptions,
     ruma::{EventId, OwnedEventId, OwnedUserId, RoomId, UInt},
 };
@@ -54,15 +55,12 @@ impl Session {
                 None => (0, None),
             };
             let member = room.get_member_no_sync(&sender_id).await.ok().flatten();
+            let member = member.as_ref();
             threads.push(ThreadInfo {
                 root: root.to_owned(),
-                sender_name: member
-                    .as_ref()
-                    .and_then(crate::rooms::member_name)
-                    .unwrap_or_else(|| sender_id.to_string()),
+                sender_name: member.and_then(crate::rooms::member_name).unwrap_or_else(|| sender_id.to_string()),
                 sender_avatar: member
-                    .as_ref()
-                    .and_then(|member| member.avatar_url())
+                    .and_then(|m| m.avatar_url())
                     .map(|uri| crate::media::Media::from_mxc(uri.to_owned())),
                 sender_id,
                 text,
@@ -74,13 +72,9 @@ impl Session {
     }
 }
 
-fn timestamp(event: &matrix_sdk::deserialized_responses::TimelineEvent) -> Option<u64> {
-    event
-        .raw()
-        .get_field::<matrix_sdk::ruma::MilliSecondsSinceUnixEpoch>("origin_server_ts")
-        .ok()
-        .flatten()
-        .map(|ts| ts.0.into())
+fn timestamp(event: &TimelineEvent) -> Option<u64> {
+    let ts = event.raw().get_field::<matrix_sdk::ruma::MilliSecondsSinceUnixEpoch>("origin_server_ts").ok()??;
+    Some(ts.0.into())
 }
 
 /// One version of an edited message.
@@ -95,11 +89,7 @@ impl Session {
     /// Every version of a message, oldest first: the original, then each
     /// edit its sender made. Edits by anyone else are not real edits and are
     /// left out.
-    pub async fn edit_history(
-        &self,
-        room_id: &RoomId,
-        event_id: &matrix_sdk::ruma::EventId,
-    ) -> Result<Vec<MessageVersion>> {
+    pub async fn edit_history(&self, room_id: &RoomId, event_id: &EventId) -> Result<Vec<MessageVersion>> {
         use matrix_sdk::{
             room::{IncludeRelations, RelationsOptions},
             ruma::events::relation::RelationType,
@@ -125,9 +115,9 @@ impl Session {
                     .filter(|(sender, _)| *sender == author)
                     .map(|(_, version)| version),
             );
-            match page.next_batch_token {
-                Some(next) => from = Some(next),
-                None => break,
+            from = page.next_batch_token;
+            if from.is_none() {
+                break;
             }
         }
         versions[1..].sort_by_key(|version| version.timestamp);
@@ -136,10 +126,7 @@ impl Session {
 }
 
 /// The sender and text of a message, or of the new text an edit carries.
-fn version_of(
-    event: &matrix_sdk::deserialized_responses::TimelineEvent,
-    edit: bool,
-) -> Option<(OwnedUserId, MessageVersion)> {
+fn version_of(event: &TimelineEvent, edit: bool) -> Option<(OwnedUserId, MessageVersion)> {
     use matrix_sdk::ruma::events::{
         AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent, room::message::Relation,
     };
@@ -149,13 +136,11 @@ fn version_of(
     else {
         return None;
     };
-    let body = if edit {
-        match &message.content.relates_to {
-            Some(Relation::Replacement(replacement)) => replacement.new_content.msgtype.body().to_owned(),
-            _ => return None,
-        }
-    } else {
-        message.content.msgtype.body().to_owned()
+    let msgtype = match (&message.content.relates_to, edit) {
+        (_, false) => &message.content.msgtype,
+        (Some(Relation::Replacement(replacement)), true) => &replacement.new_content.msgtype,
+        _ => return None,
     };
-    Some((message.sender, MessageVersion { text: body, timestamp: message.origin_server_ts.0.into() }))
+    let version = MessageVersion { text: msgtype.body().to_owned(), timestamp: message.origin_server_ts.0.into() };
+    Some((message.sender, version))
 }

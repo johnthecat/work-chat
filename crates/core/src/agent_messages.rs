@@ -172,19 +172,15 @@ fn label_text(html: &str) -> String {
     text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
 }
 
-/// The plain and formatted bodies a message from `agent` with `text` has.
-#[cfg(test)]
-fn bodies(text: &str, agent: &str) -> (String, Option<String>) {
-    let content = labelled(text, agent);
-    match content.msgtype {
-        MessageType::Notice(notice) => (notice.body, notice.formatted.map(|formatted| formatted.body)),
-        _ => unreachable!("a notice"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The plain and formatted bodies a message from `agent` with `text` has.
+    fn bodies(text: &str, agent: &str) -> (String, Option<String>) {
+        let MessageType::Notice(notice) = labelled(text, agent).msgtype else { unreachable!("a notice") };
+        (notice.body, notice.formatted.map(|formatted| formatted.body))
+    }
 
     #[test]
     fn every_client_sees_who_wrote_it() {

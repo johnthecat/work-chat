@@ -79,8 +79,11 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
-fn pixel(color: Color) -> Rgb<u8> {
-    Rgb(color.map(|c| c.round().clamp(0., 255.) as u8))
+/// An image whose pixels have the colour `color` gives for their centres.
+fn draw(width: u32, height: u32, color: impl Fn(f32, f32) -> Color) -> RgbImage {
+    RgbImage::from_fn(width, height, |px, py| {
+        Rgb(color(px as f32 + 0.5, py as f32 + 0.5).map(|c| c.round().clamp(0., 255.) as u8))
+    })
 }
 
 /// How much of a pixel lies inside a shape `distance` away (negative:
@@ -112,8 +115,7 @@ fn landscape(width: u32, height: u32) -> RgbImage {
         base + wave
     };
     let layers = [hex(0x8a6fa8), hex(0x5f4b86), hex(0x3c315f), hex(0x221d3a)];
-    RgbImage::from_fn(width, height, |px, py| {
-        let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
+    draw(width, height, |x, y| {
         // The lake mirrors the sky, darker.
         let (sy, water) = if y > horizon { (2. * horizon - y, true) } else { (y, false) };
         let t = sy / horizon;
@@ -136,7 +138,7 @@ fn landscape(width: u32, height: u32) -> RgbImage {
             let ripple = ((y - horizon) * 0.35 + (x * 0.02).sin() * 3.).sin() * 0.04;
             color = mix(color, hex(0x0e1330), 0.35 + ripple);
         }
-        pixel(color)
+        color
     })
 }
 
@@ -146,8 +148,7 @@ fn chart(width: u32, height: u32) -> RgbImage {
     let values = [0.12, 0.16, 0.19, 0.25, 0.3, 0.36, 0.45, 0.52, 0.61, 0.7, 0.82, 0.95];
     let (left, right, top, bottom) = (w * 0.08, w * 0.95, h * 0.1, h * 0.88);
     let slot = (right - left) / values.len() as f32;
-    RgbImage::from_fn(width, height, |px, py| {
-        let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
+    draw(width, height, |x, y| {
         let mut color = hex(0xf7f8fc);
         // Grid lines.
         for line in 0..=4 {
@@ -164,7 +165,7 @@ fn chart(width: u32, height: u32) -> RgbImage {
             let tone = mix(hex(0x6c8cff), hex(0xa46cff), (bottom - y) / (bottom - top));
             color = mix(color, tone, coverage(d));
         }
-        pixel(color)
+        color
     })
 }
 
@@ -174,8 +175,7 @@ fn palette(width: u32, height: u32) -> RgbImage {
     let colors = [0xff6b6b, 0xffb84d, 0x3ecf8e, 0x4dabf7, 0x5c5fe0].map(hex);
     let (margin, gap) = (w * 0.05, w * 0.025);
     let swatch = (w - 2. * margin - gap * (colors.len() - 1) as f32) / colors.len() as f32;
-    RgbImage::from_fn(width, height, |px, py| {
-        let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
+    draw(width, height, |x, y| {
         let mut color = hex(0xfbfbfd);
         for (i, tone) in colors.iter().enumerate() {
             let left = margin + (swatch + gap) * i as f32;
@@ -184,15 +184,14 @@ fn palette(width: u32, height: u32) -> RgbImage {
             let shade = if y < h * 0.3 { mix(*tone, hex(0xffffff), 0.35) } else { *tone };
             color = mix(color, shade, coverage(d));
         }
-        pixel(color)
+        color
     })
 }
 
 /// The Acme space's logo: a white peak on a gradient.
 fn logo(width: u32, height: u32) -> RgbImage {
     let (w, h) = (width as f32, height as f32);
-    RgbImage::from_fn(width, height, |px, py| {
-        let (x, y) = (px as f32 + 0.5, py as f32 + 0.5);
+    draw(width, height, |x, y| {
         let mut color = mix(hex(0x5c5fe0), hex(0xff6b6b), (x + y) / (w + h));
         // Two peaks: distance to each triangle's sloped sides and base.
         for (cx, top, half, base) in [(0.42, 0.24, 0.26, 0.74), (0.64, 0.42, 0.2, 0.74)] {
@@ -202,6 +201,6 @@ fn logo(width: u32, height: u32) -> RgbImage {
             let d = (inside_x / (1. + slope * slope).sqrt()).max(y - base).max(top - y);
             color = mix(color, hex(0xffffff), coverage(d) * 0.95);
         }
-        pixel(color)
+        color
     })
 }

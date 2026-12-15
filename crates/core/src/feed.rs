@@ -31,14 +31,13 @@ impl<T: Send + 'static> Feed<T> {
         use tokio::sync::broadcast::error::RecvError;
         Self::spawn(move |sender| async move {
             loop {
-                match source.recv().await {
-                    Ok(item) => {
-                        if sender.send(item).is_err() {
-                            break;
-                        }
-                    }
+                let item = match source.recv().await {
+                    Ok(item) => item,
                     Err(RecvError::Lagged(_)) => continue,
                     Err(RecvError::Closed) => break,
+                };
+                if sender.send(item).is_err() {
+                    break;
                 }
             }
         })

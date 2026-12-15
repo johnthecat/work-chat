@@ -31,15 +31,12 @@ impl Session {
             let mut ids = room.pinned_event_ids().unwrap_or_default();
             let mut updates = std::pin::pin!(room.pinned_event_ids_stream());
             loop {
-                let mut messages = Vec::with_capacity(ids.len());
                 for id in &ids {
                     if !known.contains_key(id) {
-                        let message = describe(&room, id).await;
-                        known.insert(id.clone(), message);
+                        known.insert(id.clone(), describe(&room, id).await);
                     }
-                    messages.push(known[id].clone());
                 }
-                if sender.send(messages).is_err() {
+                if sender.send(ids.iter().map(|id| known[id].clone()).collect()).is_err() {
                     break;
                 }
                 match updates.next().await {
@@ -55,11 +52,10 @@ impl Session {
         crate::activity::act(format!("pin message ({pinned}) {event_id}: room {room_id}"), async move {
             let room = self.room(room_id)?;
             if pinned {
-                room.pin_event(event_id).await.context("pinning the message")?;
+                room.pin_event(event_id).await.context("pinning the message").map(drop)
             } else {
-                room.unpin_event(event_id).await.context("unpinning the message")?;
+                room.unpin_event(event_id).await.context("unpinning the message").map(drop)
             }
-            Ok(())
         })
         .await
     }
@@ -67,22 +63,17 @@ impl Session {
     /// Whether the user may pin and unpin messages in the room.
     pub async fn can_pin(&self, room_id: &RoomId) -> bool {
         let Ok(room) = self.room(room_id) else { return false };
-        match room.get_member_no_sync(&self.user_id()).await {
-            Ok(Some(member)) => member.can_pin_or_unpin_event(),
-            _ => false,
-        }
+        let member = room.get_member_no_sync(&self.user_id()).await.ok().flatten();
+        member.is_some_and(|member| member.can_pin_or_unpin_event())
     }
 }
 
 async fn describe(room: &Room, event_id: &EventId) -> PinnedMessage {
-    let unknown = || PinnedMessage {
-        event_id: event_id.to_owned(),
-        sender_name: String::new(),
-        text: crate::timeline::Summary::Unavailable,
+    let event = room.load_or_fetch_event(event_id, None).await.ok();
+    let (sender_name, text) = match event.as_ref().and_then(summarize) {
+        Some((sender, text)) => (crate::rooms::name_in(room, &sender).await, text),
+        None => (String::new(), crate::timeline::Summary::Unavailable),
     };
-    let Ok(event) = room.load_or_fetch_event(event_id, None).await else { return unknown() };
-    let Some((sender, text)) = summarize(&event) else { return unknown() };
-    let sender_name = crate::rooms::name_in(room, &sender).await;
     PinnedMessage { event_id: event_id.to_owned(), sender_name, text }
 }
 

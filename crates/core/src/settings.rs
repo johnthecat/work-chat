@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Context as _, Result};
-use serde::{Deserialize, Deserializer, Serialize, de::IntoDeserializer as _};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
     store::{create_private_dir, data_dir, write_private},
@@ -141,13 +141,11 @@ impl Default for Settings {
 /// The kinds of room change named, without any this version doesn't have
 /// (rather than failing to read, and so resetting, every other setting).
 fn known_kinds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeSet<ChangeKind>, D::Error> {
+    use serde::de::value::{Error, StringDeserializer};
     let names = Vec::<String>::deserialize(deserializer)?;
     Ok(names
         .into_iter()
-        .filter_map(|name| {
-            let name: serde::de::value::StringDeserializer<serde::de::value::Error> = name.into_deserializer();
-            ChangeKind::deserialize(name).ok()
-        })
+        .filter_map(|name| ChangeKind::deserialize(StringDeserializer::<Error>::new(name)).ok())
         .collect())
 }
 

@@ -6,7 +6,6 @@ use anyhow::{Context as _, Result};
 use matrix_sdk::ruma::{
     OwnedRoomOrAliasId, OwnedServerName, OwnedUserId, RoomId, UInt,
     api::client::directory::get_public_rooms_filtered,
-    directory::Filter,
     room::{JoinRuleKind, RoomType},
 };
 
@@ -30,12 +29,8 @@ impl Session {
     pub async fn public_rooms(&self, query: &str, limit: u32) -> Result<Vec<SpaceChild>> {
         let mut request = get_public_rooms_filtered::v3::Request::new();
         request.limit = Some(UInt::from(limit));
-        let mut filter = Filter::new();
         let query = query.trim();
-        if !query.is_empty() {
-            filter.generic_search_term = Some(query.to_owned());
-        }
-        request.filter = filter;
+        request.filter.generic_search_term = (!query.is_empty()).then(|| query.to_owned());
         let response = self.client().public_rooms_filtered(request).await.context("searching public rooms")?;
         let server = self.client().user_id().map(|user| user.server_name().to_owned());
         Ok(response
@@ -91,16 +86,13 @@ impl Session {
     pub async fn invitation(&self, room_id: &RoomId) -> Result<Invitation> {
         let room = self.room(room_id)?;
         let details = room.invite_details().await.ok();
-        let inviter_id = details.as_ref().map(|invite| invite.inviter_id.clone());
-        let inviter_name = details
-            .as_ref()
-            .and_then(|invite| invite.inviter.as_ref())
-            .and_then(|member| member.display_name().map(str::to_owned));
-        let name = Some(crate::rooms::display_name(&room));
+        let inviter = details.as_ref().and_then(|invite| invite.inviter.as_ref());
         Ok(Invitation {
+            inviter_id: details.as_ref().map(|invite| invite.inviter_id.clone()),
+            inviter_name: inviter.and_then(|member| member.display_name().map(str::to_owned)),
             room: SpaceChild {
                 id: room_id.to_owned(),
-                name,
+                name: Some(crate::rooms::display_name(&room)),
                 avatar: room.avatar_url().map(Media::from_mxc),
                 topic: room.topic().filter(|topic| !topic.trim().is_empty()),
                 alias: room.canonical_alias().map(|alias| alias.to_string()),
@@ -112,19 +104,14 @@ impl Session {
                 via: Vec::new(),
                 suggested: false,
             },
-            inviter_id,
-            inviter_name,
         })
     }
 
     /// Ask to be let into a room. Members who may invite see the request.
     pub async fn knock(&self, room_id: &RoomId, via: Vec<OwnedServerName>) -> Result<()> {
         crate::activity::act(format!("ask to join: room {room_id}"), async move {
-            self.client()
-                .knock(OwnedRoomOrAliasId::from(room_id.to_owned()), None, via)
-                .await
-                .context("asking to join")?;
-            Ok(())
+            let room = OwnedRoomOrAliasId::from(room_id.to_owned());
+            self.client().knock(room, None, via).await.context("asking to join").map(drop)
         })
         .await
     }
@@ -149,37 +136,27 @@ impl Session {
         let own = self.client().user_id().map(ToOwned::to_owned);
         crate::Feed::spawn(move |sender| async move {
             let (Some(room), Some(own)) = (room, own) else { return };
-            let may_admit = match room.get_member_no_sync(&own).await {
-                Ok(Some(member)) => member.can_invite() && member.can_kick(),
-                _ => false,
-            };
-            if !may_admit {
+            let member = room.get_member_no_sync(&own).await.ok().flatten();
+            if !member.is_some_and(|member| member.can_invite() && member.can_kick()) {
                 return;
             }
-            let (stream, handle) = match room.subscribe_to_knock_requests().await {
-                Ok(subscribed) => subscribed,
-                Err(error) => {
-                    tracing::debug!("no join requests for this room: {error:#}");
-                    return;
-                }
+            let subscribed = room.subscribe_to_knock_requests().await;
+            let Ok((stream, handle)) =
+                subscribed.inspect_err(|error| tracing::debug!("no join requests for this room: {error:#}"))
+            else {
+                return;
             };
             // The SDK's helper task stops with the feed.
             let _helper = crate::session::AbortOnDrop(handle);
             let mut stream = std::pin::pin!(stream);
             while let Some(requests) = stream.next().await {
-                let requests = requests
-                    .into_iter()
-                    .map(|request| {
-                        let info = request.member_info;
-                        JoinRequest {
-                            name: info.display_name.unwrap_or_else(|| info.user_id.to_string()),
-                            user_id: info.user_id,
-                            avatar: info.avatar_url.map(Media::from_mxc),
-                            reason: info.reason.filter(|reason| !reason.trim().is_empty()),
-                        }
-                    })
-                    .collect();
-                if sender.send(requests).is_err() {
+                let requests = requests.into_iter().map(|request| request.member_info).map(|info| JoinRequest {
+                    name: info.display_name.unwrap_or_else(|| info.user_id.to_string()),
+                    user_id: info.user_id,
+                    avatar: info.avatar_url.map(Media::from_mxc),
+                    reason: info.reason.filter(|reason| !reason.trim().is_empty()),
+                });
+                if sender.send(requests.collect()).is_err() {
                     break;
                 }
             }
@@ -197,11 +174,10 @@ impl Session {
         crate::activity::act(format!("answer join request (let in: {admit}): {user_id}, room {room_id}"), async move {
             let room = self.room(room_id)?;
             if admit {
-                room.invite_user_by_id(user_id).await.context("letting them in")?;
+                room.invite_user_by_id(user_id).await.context("letting them in")
             } else {
-                room.kick_user(user_id, None).await.context("turning the request down")?;
+                room.kick_user(user_id, None).await.context("turning the request down")
             }
-            Ok(())
         })
         .await
     }

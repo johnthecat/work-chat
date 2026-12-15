@@ -38,7 +38,7 @@ pub fn reset() {
         if path.file_name().is_some_and(|name| name == "instance.lock") {
             continue;
         }
-        let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        let _ = crate::store::remove_path(&path);
     }
 }
 
@@ -60,17 +60,8 @@ pub async fn start(live: bool) -> Result<Option<Session>> {
     pictures.extend(faces);
     let chats = chats::all(now, &pictures);
     let account_data = global_account_data(&chats);
-    let state = Arc::new(Mutex::new(State {
-        chats,
-        media: pictures.into_iter().map(|picture| (picture.name.to_owned(), picture.png)).collect(),
-        pending: HashMap::new(),
-        receipts: HashMap::new(),
-        typing: HashMap::new(),
-        account_data,
-        pos: 0,
-        sent: 0,
-        live,
-    }));
+    let media = pictures.into_iter().map(|picture| (picture.name.to_owned(), picture.png)).collect();
+    let state = Arc::new(Mutex::new(State { chats, media, account_data, live, ..State::default() }));
     // Never recorded: the sync polls would pile up for as long as it runs.
     let server = MockServer::builder().disable_request_recording().start().await;
     Mock::given(any()).respond_with(Homeserver(state.clone())).mount(&server).await;
@@ -112,7 +103,7 @@ async fn play(state: Arc<Mutex<State>>) {
             }
             Happening::Says { room, from, body } => {
                 let room = format!("!{room}:{SERVER}");
-                if let Some(chat) = state.chats.iter_mut().find(|chat| chat.id == room) {
+                if let Some(chat) = state.chat_mut(&room) {
                     chat.now = now();
                     chat.text(from, 0., body);
                     let event = chat.events.last().cloned().expect("just posted");
@@ -133,6 +124,7 @@ fn face(local: &str) -> Option<String> {
     FACES.get()?.contains(&name).then(|| mxc(&name))
 }
 
+#[derive(Default)]
 struct State {
     chats: Vec<Chat>,
     media: HashMap<String, Vec<u8>>,
@@ -395,7 +387,7 @@ impl Homeserver {
                 "display_name": crate::DEVICE_DISPLAY_NAME,
                 "last_seen_ts": now(),
             }] })),
-            ("GET", ["profile", user]) => profile(user)?,
+            ("GET", ["profile", user]) => ok(Value::Object(person(user)?)),
             ("GET", ["profile", user, field]) => {
                 // Nobody has a photo: an empty answer, as for a field not set.
                 let profile = person(user)?;
@@ -539,10 +531,6 @@ fn person(user: &str) -> Option<Map<String, Value>> {
     Some(profile)
 }
 
-fn profile(user: &str) -> Option<ResponseTemplate> {
-    Some(ok(Value::Object(person(user)?)))
-}
-
 fn with_room(event: &Value, room: &str) -> Value {
     let mut event = event.clone();
     event["room_id"] = json!(room);
@@ -646,6 +634,10 @@ fn hierarchy(state: &State, space: &str) -> Option<ResponseTemplate> {
     Some(ok(json!({ "rooms": rooms })))
 }
 
+fn typing(who: Vec<String>) -> Value {
+    json!({ "type": "m.typing", "content": { "user_ids": who } })
+}
+
 /// One sliding sync round. The room list's connection gets every room on
 /// its first request, then only what changed; when nothing did, the answer
 /// waits a moment, as a long poll would.
@@ -675,10 +667,7 @@ fn sync(state: &mut State, request: &Request, body: &Value) -> ResponseTemplate 
             .chats
             .iter()
             .filter(|chat| !chat.typing.is_empty())
-            .map(|chat| {
-                let who: Vec<String> = chat.typing.iter().map(|who| user_id(who)).collect();
-                (chat.id.clone(), json!({ "type": "m.typing", "content": { "user_ids": who } }))
-            })
+            .map(|chat| (chat.id.clone(), typing(chat.typing.iter().map(|who| user_id(who)).collect())))
             .collect();
         let tags: Map<String, Value> = state
             .chats
@@ -711,11 +700,7 @@ fn sync(state: &mut State, request: &Request, body: &Value) -> ResponseTemplate 
         })
         .collect();
     let receipts: Map<String, Value> = state.receipts.drain().collect();
-    let typing: Map<String, Value> = state
-        .typing
-        .drain()
-        .map(|(room, who)| (room, json!({ "type": "m.typing", "content": { "user_ids": who } })))
-        .collect();
+    let typing: Map<String, Value> = state.typing.drain().map(|(room, who)| (room, typing(who))).collect();
     response["rooms"] = Value::Object(rooms);
     response["extensions"] = json!({ "receipts": { "rooms": receipts }, "typing": { "rooms": typing } });
     ok(response)

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, ensure};
 use matrix_sdk::ruma::OwnedEventId;
 
 /// Opus always runs at 48 kHz.
@@ -49,21 +49,12 @@ const SERIAL: u32 = 0x6d63_7663;
 fn ogg_opus(packets: &[Vec<u8>], pre_skip: u16, samples: u64) -> Result<Vec<u8>> {
     use ogg::writing::{PacketWriteEndInfo, PacketWriter};
 
-    let mut head = Vec::with_capacity(19);
-    head.extend_from_slice(b"OpusHead");
-    head.push(1); // version
-    head.push(1); // channels
-    head.extend_from_slice(&pre_skip.to_le_bytes());
-    head.extend_from_slice(&OPUS_RATE.to_le_bytes());
-    head.extend_from_slice(&0i16.to_le_bytes()); // output gain
-    head.push(0); // channel mapping family: mono or stereo
-
+    // Version 1, one channel, the pre-skip, the rate, then no output gain
+    // (2 bytes) and channel mapping family 0: mono or stereo.
+    let head = [&b"OpusHead\x01\x01"[..], &pre_skip.to_le_bytes(), &OPUS_RATE.to_le_bytes(), &[0, 0, 0]].concat();
     let vendor = b"work-chat";
-    let mut tags = Vec::new();
-    tags.extend_from_slice(b"OpusTags");
-    tags.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
-    tags.extend_from_slice(vendor);
-    tags.extend_from_slice(&0u32.to_le_bytes()); // no comments
+    // The vendor string, then no comments.
+    let tags = [&b"OpusTags"[..], &(vendor.len() as u32).to_le_bytes(), vendor, &0u32.to_le_bytes()].concat();
 
     let mut out = Vec::new();
     let mut writer = PacketWriter::new(&mut out);
@@ -77,15 +68,11 @@ fn ogg_opus(packets: &[Vec<u8>], pre_skip: u16, samples: u64) -> Result<Vec<u8>>
     for (index, packet) in packets.iter().enumerate() {
         let frames = packet_samples(packet).context("an Opus packet is malformed")?;
         position += u64::from(frames);
-        let last = index + 1 == packets.len();
-        let info = if last {
-            PacketWriteEndInfo::EndStream
-        } else if (index + 1) % 50 == 0 {
-            PacketWriteEndInfo::EndPage
-        } else {
-            PacketWriteEndInfo::NormalPacket
+        let (info, granule) = match index + 1 {
+            n if n == packets.len() => (PacketWriteEndInfo::EndStream, end.min(position)),
+            n if n % 50 == 0 => (PacketWriteEndInfo::EndPage, position),
+            _ => (PacketWriteEndInfo::NormalPacket, position),
         };
-        let granule = if last { end.min(position) } else { position };
         writer.write_packet(packet.clone(), SERIAL, info, granule)?;
     }
     drop(writer);
@@ -105,9 +92,7 @@ pub fn read_ogg_opus(bytes: &[u8]) -> Result<OggOpus> {
     let mut reader = ogg::reading::PacketReader::new(std::io::Cursor::new(bytes));
     let head = reader.read_packet()?.context("the file is empty")?;
     let data = &head.data;
-    if data.len() < 19 || &data[..8] != b"OpusHead" {
-        bail!("not an Ogg Opus file");
-    }
+    ensure!(data.len() >= 19 && &data[..8] == b"OpusHead", "not an Ogg Opus file");
     let channels = data[9];
     let pre_skip = u16::from_le_bytes([data[10], data[11]]);
     let serial = head.stream_serial();
@@ -122,9 +107,7 @@ pub fn read_ogg_opus(bytes: &[u8]) -> Result<OggOpus> {
             continue;
         }
         length += u64::from(packet_samples(&packet.data).context("an Opus packet is malformed")?);
-        if length > most {
-            bail!("the voice message is longer than {} minutes", MAX_VOICE_SECONDS / 60);
-        }
+        ensure!(length <= most, "the voice message is longer than {} minutes", MAX_VOICE_SECONDS / 60);
         if packet.last_in_page() {
             granule = packet.absgp_page();
         }
@@ -174,39 +157,29 @@ pub fn waveform(samples: &[f32], bars: usize) -> Vec<f32> {
 impl crate::timeline::RoomTimeline {
     /// Send a voice message through the send queue.
     pub async fn send_voice(&self, voice: Voice, reply_to: Option<OwnedEventId>) -> Result<()> {
-        crate::activity::act(
-            format!(
-                "send voice message: {} seconds, reply {}, {}",
-                voice.samples / 48_000,
-                reply_to.is_some(),
-                self.place()
-            ),
-            async move {
-                use matrix_sdk::{
-                    attachment::{AttachmentInfo, BaseAudioInfo},
-                    ruma::UInt,
-                };
-                use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource};
-
-                let bytes = voice.to_ogg()?;
-                let info = AttachmentInfo::Voice(BaseAudioInfo {
-                    duration: Some(voice.duration()),
-                    size: UInt::new(bytes.len() as u64),
-                    waveform: Some(voice.waveform),
-                });
-                let config = AttachmentConfig { info: Some(info), in_reply_to: reply_to, ..Default::default() };
-                let mime: mime_guess::Mime = "audio/ogg".parse().context("the audio type")?;
-                self.timeline
-                    .send_attachment(
-                        AttachmentSource::Data { bytes, filename: "Voice message.ogg".to_owned() },
-                        mime,
-                        config,
-                    )
-                    .use_send_queue()
-                    .await
-                    .context("sending the voice message")
-            },
-        )
+        use matrix_sdk::{
+            attachment::{AttachmentInfo, BaseAudioInfo},
+            ruma::UInt,
+        };
+        use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource};
+        let seconds = voice.samples / 48_000;
+        let what = format!("send voice message: {seconds} seconds, reply {}, {}", reply_to.is_some(), self.place());
+        crate::activity::act(what, async move {
+            let bytes = voice.to_ogg()?;
+            let info = AttachmentInfo::Voice(BaseAudioInfo {
+                duration: Some(voice.duration()),
+                size: UInt::new(bytes.len() as u64),
+                waveform: Some(voice.waveform),
+            });
+            let config = AttachmentConfig { info: Some(info), in_reply_to: reply_to, ..Default::default() };
+            let source = AttachmentSource::Data { bytes, filename: "Voice message.ogg".to_owned() };
+            let mime = "audio/ogg".parse().context("the audio type")?;
+            self.timeline
+                .send_attachment(source, mime, config)
+                .use_send_queue()
+                .await
+                .context("sending the voice message")
+        })
         .await
     }
 }

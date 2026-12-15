@@ -5,7 +5,11 @@ use anyhow::{Context as _, Result};
 use matrix_sdk::{
     Room,
     notification_settings::RoomNotificationMode,
-    ruma::{RoomId, api::client::receipt::create_receipt::v3::ReceiptType, events::receipt::ReceiptThread},
+    ruma::{
+        RoomId,
+        api::client::receipt::create_receipt::v3::ReceiptType,
+        events::receipt::{ReceiptThread, ReceiptType as EventReceiptType},
+    },
 };
 
 use crate::{Session, activity::act};
@@ -79,8 +83,7 @@ impl Session {
         reason: Option<&str>,
     ) -> Result<()> {
         act(format!("remove from room: {user_id}, room {room_id}, reason given: {}", reason.is_some()), async {
-            self.room(room_id)?.kick_user(user_id, reason).await.context("removing them")?;
-            Ok(())
+            self.room(room_id)?.kick_user(user_id, reason).await.context("removing them")
         })
         .await
     }
@@ -88,8 +91,7 @@ impl Session {
     /// Remove someone and keep them out.
     pub async fn ban(&self, room_id: &RoomId, user_id: &matrix_sdk::ruma::UserId, reason: Option<&str>) -> Result<()> {
         act(format!("ban: {user_id}, room {room_id}, reason given: {}", reason.is_some()), async {
-            self.room(room_id)?.ban_user(user_id, reason).await.context("banning them")?;
-            Ok(())
+            self.room(room_id)?.ban_user(user_id, reason).await.context("banning them")
         })
         .await
     }
@@ -99,11 +101,10 @@ impl Session {
         act(format!("ignore ({ignored}): {user_id}"), async {
             let account = self.client().account();
             if ignored {
-                account.ignore_user(user_id).await.context("ignoring them")?;
+                account.ignore_user(user_id).await.context("ignoring them")
             } else {
-                account.unignore_user(user_id).await.context("showing them again")?;
+                account.unignore_user(user_id).await.context("showing them again")
             }
-            Ok(())
         })
         .await
     }
@@ -147,14 +148,8 @@ pub(crate) async fn mark_all_read(room: &Room) -> Result<()> {
     let client = room.client();
     let own_user = client.user_id().context("not signed in")?;
     if let Some(latest) = latest_event(room).await? {
-        let current = room
-            .load_user_receipt(
-                matrix_sdk::ruma::events::receipt::ReceiptType::Read,
-                &ReceiptThread::Unthreaded,
-                own_user,
-            )
-            .await?
-            .map(|(event_id, _)| event_id);
+        let current = room.load_user_receipt(EventReceiptType::Read, &ReceiptThread::Unthreaded, own_user).await?;
+        let current = current.map(|(event_id, _)| event_id);
         tracing::debug!(room = %room.room_id(), ?latest, ?current, "mark all read");
         if current.as_ref() != Some(&latest) {
             room.send_single_receipt(ReceiptType::Read, ReceiptThread::Unthreaded, latest).await?;
@@ -198,11 +193,8 @@ impl Session {
         act(format!("set alert keywords: {} of them", keywords.len()), async {
             let settings = self.client().notification_settings().await;
             let current = settings.enabled_keywords().await;
-            let wanted: Vec<String> = keywords
-                .iter()
-                .map(|keyword| keyword.trim().to_owned())
-                .filter(|keyword| !keyword.is_empty())
-                .collect();
+            let wanted: Vec<String> =
+                keywords.iter().map(|keyword| keyword.trim()).filter(|k| !k.is_empty()).map(str::to_owned).collect();
             for old in current.iter().filter(|old| !wanted.contains(old)) {
                 settings.remove_keyword(old).await.context("removing a keyword")?;
             }

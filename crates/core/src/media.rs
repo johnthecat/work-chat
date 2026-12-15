@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context as _, Result};
 use matrix_sdk::{
     media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
-    ruma::{OwnedMxcUri, UInt, api::client::media::get_content_thumbnail::v3::Method, events::room::MediaSource},
+    ruma::{MxcUri, OwnedMxcUri, api::client::media::get_content_thumbnail::v3::Method, events::room::MediaSource},
 };
 
 use crate::{
@@ -34,9 +34,23 @@ impl Media {
 
     /// The `mxc://` URI; stable and unique, so usable as a cache key.
     pub fn uri(&self) -> &str {
+        self.mxc().as_str()
+    }
+
+    fn mxc(&self) -> &MxcUri {
         match &self.source {
-            MediaSource::Plain(uri) => uri.as_str(),
-            MediaSource::Encrypted(file) => file.url.as_str(),
+            MediaSource::Plain(uri) => uri,
+            MediaSource::Encrypted(file) => &file.url,
+        }
+    }
+
+    /// The server-side thumbnail `size` asks for: none of encrypted media,
+    /// which the server can't see, nor of the original.
+    fn thumbnail(&self, size: MediaSize) -> Option<(u32, u32, Method)> {
+        match (size, &self.source) {
+            (MediaSize::Thumbnail { width, height }, MediaSource::Plain(_)) => Some((width, height, Method::Scale)),
+            (MediaSize::Square(side), MediaSource::Plain(_)) => Some((side, side, Method::Crop)),
+            _ => None,
         }
     }
 
@@ -85,15 +99,9 @@ impl Session {
     }
 
     async fn fetch_rendition(&self, media: &Media, size: MediaSize) -> Result<Vec<u8>> {
-        let format = match (size, &media.source) {
-            (MediaSize::Thumbnail { width, height }, MediaSource::Plain(_)) => {
-                MediaFormat::Thumbnail(MediaThumbnailSettings::new(UInt::from(width), UInt::from(height)))
-            }
-            (MediaSize::Square(side), MediaSource::Plain(_)) => MediaFormat::Thumbnail(
-                MediaThumbnailSettings::with_method(Method::Crop, UInt::from(side), UInt::from(side)),
-            ),
-            _ => MediaFormat::File,
-        };
+        let format = media.thumbnail(size).map_or(MediaFormat::File, |(width, height, method)| {
+            MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(method, width.into(), height.into()))
+        });
         let request = MediaRequestParameters { source: media.source.clone(), format };
         self.client().media().get_media_content(&request, true).await.context("downloading media")
     }
@@ -130,16 +138,8 @@ impl Session {
     /// [`DOWNLOAD_TIME`], long enough for a big file on a slow line.
     async fn download(&self, media: &Media, size: MediaSize) -> Result<reqwest::Response> {
         let client = self.client();
-        let uri = match &media.source {
-            MediaSource::Plain(uri) => uri,
-            MediaSource::Encrypted(file) => &file.url,
-        };
-        let (server, id) = uri.parts().context("not a valid media address")?;
-        let thumbnail = match (size, &media.source) {
-            (MediaSize::Thumbnail { width, height }, MediaSource::Plain(_)) => Some((width, height, "scale")),
-            (MediaSize::Square(side), MediaSource::Plain(_)) => Some((side, side, "crop")),
-            _ => None,
-        };
+        let (server, id) = media.mxc().parts().context("not a valid media address")?;
+        let thumbnail = media.thumbnail(size);
         let mut url = client.homeserver();
         url.path_segments_mut()
             .map_err(|()| anyhow::anyhow!("the homeserver's address can't have a path"))?
@@ -151,27 +151,25 @@ impl Session {
             url.query_pairs_mut()
                 .append_pair("width", &width.to_string())
                 .append_pair("height", &height.to_string())
-                .append_pair("method", method);
+                .append_pair("method", method.as_str());
         }
-        let mut response = None;
-        for retry in [false, true] {
+        let send = async || {
             let token = client.access_token().context("not signed in")?;
             // The answer's head must come within the stall limit too: the
             // long limit is for the body, which `next_chunk` watches.
             let send = client.http_client().raw().get(url.clone()).bearer_auth(token).timeout(DOWNLOAD_TIME).send();
-            let reply = tokio::time::timeout(DOWNLOAD_STALL, send)
+            tokio::time::timeout(DOWNLOAD_STALL, send)
                 .await
                 .context("the server didn't answer")?
-                .context("downloading media")?;
-            if reply.status() == reqwest::StatusCode::UNAUTHORIZED && !retry {
-                // The token may have just expired: once more with a new one.
-                client.refresh_access_token().await.ok();
-                continue;
-            }
-            response = Some(reply.error_for_status().context("downloading media")?);
-            break;
+                .context("downloading media")
+        };
+        let mut response = send().await?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            // The token may have just expired: once more with a new one.
+            client.refresh_access_token().await.ok();
+            response = send().await?;
         }
-        response.context("downloading media")
+        response.error_for_status().context("downloading media")
     }
 
     /// Decrypt a picture or video into the private "opened files" folder,

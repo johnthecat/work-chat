@@ -3,7 +3,7 @@
 use std::{path::Path, sync::Arc};
 
 use anyhow::{Context as _, Result};
-use futures_util::StreamExt as _;
+use futures_util::{Stream, StreamExt as _};
 use matrix_sdk::event_cache::SearchBackfillStrategy;
 use matrix_sdk::{
     Client, ClientBuilder, SessionChange, SqliteStoreConfig,
@@ -437,20 +437,10 @@ impl Session {
     pub fn recovery_status(&self) -> Feed<RecoveryStatus> {
         // The demo account has no key backup; it shows as one that has.
         if cfg!(feature = "demo") {
-            return Feed::spawn(|sender| async move {
-                let _ = sender.send(RecoveryStatus::Ready);
-            });
+            return watch(RecoveryStatus::Ready, futures_util::stream::empty());
         }
         let recovery = self.client().encryption().recovery();
-        Feed::spawn(move |sender| async move {
-            let _ = sender.send(recovery.state().into());
-            let mut states = recovery.state_stream();
-            while let Some(state) = states.next().await {
-                if sender.send(state.into()).is_err() {
-                    break;
-                }
-            }
-        })
+        watch(recovery.state().into(), recovery.state_stream().map(Into::into))
     }
 
     /// Unlock key backup and cross-signing with the account's recovery key
@@ -471,6 +461,19 @@ impl Session {
     pub(crate) async fn subscribe_to_room(&self, room_id: &RoomId) {
         self.sync_service().room_list_service().set_room_subscriptions(&[room_id]).await;
     }
+}
+
+/// A feed of `first`, then each of `changes`.
+pub(crate) fn watch<T: Send + 'static>(first: T, changes: impl Stream<Item = T> + Send + 'static) -> Feed<T> {
+    Feed::spawn(move |sender| async move {
+        let mut changes = std::pin::pin!(changes);
+        let mut next = Some(first);
+        while let Some(item) = next
+            && sender.send(item).is_ok()
+        {
+            next = changes.next().await;
+        }
+    })
 }
 
 /// Delete everything this app stored for the account: keychain entry,

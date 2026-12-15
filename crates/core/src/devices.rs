@@ -1,7 +1,7 @@
 //! The user's sessions (devices): seeing where the account is signed in and
 //! signing out the ones that shouldn't be.
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use matrix_sdk::{
     AuthApi,
     ruma::{
@@ -74,33 +74,20 @@ impl Session {
         let own = client.device_id().map(ToOwned::to_owned);
         let response = client.devices().await.context("loading your sessions")?;
         let known = client.encryption().get_user_devices(&self.user_id()).await.ok();
-        let mut devices = Vec::with_capacity(response.devices.len());
-        for device in response.devices {
-            let is_verified = known
-                .as_ref()
-                .and_then(|known| known.get(&device.device_id))
+        let mut devices: Vec<DeviceInfo> = (response.devices.into_iter())
+            .map(|device| DeviceInfo {
                 // Signed by our own identity, and that identity trusted by this
                 // device: a signature from a reset or stolen identity counts for nothing.
-                .map(|d| d.is_verified());
-            devices.push(DeviceInfo {
+                is_verified: known.as_ref().and_then(|known| known.get(&device.device_id)).map(|d| d.is_verified()),
                 is_current: own.as_ref() == Some(&device.device_id),
                 id: device.device_id,
                 name: device.display_name.filter(|name| !name.trim().is_empty()),
                 last_seen: device.last_seen_ts.map(|ts| ts.0.into()),
                 last_seen_ip: device.last_seen_ip,
-                is_verified,
-            });
-        }
+            })
+            .collect();
         devices.sort_by_key(|d| (!d.is_current, std::cmp::Reverse(d.last_seen)));
         Ok(devices)
-    }
-
-    pub async fn rename_device(&self, id: &DeviceId, name: &str) -> Result<()> {
-        crate::activity::act(format!("rename session {id}"), async move {
-            self.client().rename_device(id, name.trim()).await.context("renaming the session")?;
-            Ok(())
-        })
-        .await
     }
 
     /// Sign another session out. The server usually asks to confirm it's the
@@ -108,9 +95,7 @@ impl Session {
     pub async fn sign_out_device(&self, id: &DeviceId, confirmation: Option<Confirmation>) -> Result<SignOut> {
         crate::activity::act(format!("sign out session {id}"), async move {
             let client = self.client();
-            if client.device_id() == Some(id) {
-                bail!("use Sign out to end this session");
-            }
+            ensure!(client.device_id() != Some(id), "use Sign out to end this session");
             if let Some(AuthApi::OAuth(oauth)) = client.auth_api() {
                 let metadata = oauth.server_metadata().await.context("loading the account page")?;
                 let url = metadata
@@ -121,11 +106,7 @@ impl Session {
                 return Ok(SignOut::OnAccountPage(url));
             }
             let auth = confirmation.map(|confirmation| match confirmation {
-                Confirmation::Password { password, session } => {
-                    let mut password = Password::new(self.user_id().into(), password);
-                    password.session = session;
-                    AuthData::Password(password)
-                }
+                Confirmation::Password { password, session } => self.password_auth(password, session),
                 Confirmation::Browser { session } => {
                     AuthData::FallbackAcknowledgement(FallbackAcknowledgement::new(session))
                 }
@@ -169,9 +150,7 @@ impl Session {
     /// Change the account password; other sessions stay signed in.
     pub async fn change_password(&self, current: &str, new: &str) -> Result<()> {
         crate::activity::act("change password".to_owned(), async move {
-            if new.chars().count() < 8 {
-                bail!("the new password must have at least 8 characters");
-            }
+            ensure!(new.chars().count() >= 8, "the new password must have at least 8 characters");
             let account = self.client().account();
             // The first try only learns the confirmation session.
             let session = match account.change_password(new, None).await {
@@ -181,14 +160,18 @@ impl Session {
                     None => return Err(error).context("changing the password"),
                 },
             };
-            let mut password = Password::new(self.user_id().into(), current.to_owned());
-            password.session = session;
-            match account.change_password(new, Some(AuthData::Password(password))).await {
+            match account.change_password(new, Some(self.password_auth(current.to_owned(), session))).await {
                 Ok(_) => Ok(()),
                 Err(error) if error.as_uiaa_response().is_some() => bail!("wrong current password"),
                 Err(error) => Err(error).context("changing the password"),
             }
         })
         .await
+    }
+
+    fn password_auth(&self, password: String, session: Option<String>) -> AuthData {
+        let mut password = Password::new(self.user_id().into(), password);
+        password.session = session;
+        AuthData::Password(password)
     }
 }

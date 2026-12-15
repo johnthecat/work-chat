@@ -59,9 +59,7 @@ impl Session {
     /// with an invitation for them) when there is none.
     pub async fn direct_chat_with(&self, user_id: &UserId) -> Result<OwnedRoomId> {
         crate::activity::act(format!("start direct chat: {user_id}"), async move {
-            if user_id == self.user_id() {
-                anyhow::bail!("that is you");
-            }
+            anyhow::ensure!(user_id != self.user_id(), "that is you");
             direct_chat(self.client(), self.started_chats(), user_id).await
         })
         .await
@@ -244,6 +242,12 @@ pub(crate) struct StartedChats {
     starting: tokio::sync::Mutex<()>,
 }
 
+impl StartedChats {
+    fn rooms(&self) -> std::sync::MutexGuard<'_, HashMap<OwnedUserId, OwnedRoomId>> {
+        self.rooms.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// The direct chat with `user_id`, created only when there is none.
 pub(crate) async fn direct_chat(client: &Client, started: &StartedChats, user_id: &UserId) -> Result<OwnedRoomId> {
     let _one_at_a_time = started.starting.lock().await;
@@ -253,23 +257,15 @@ pub(crate) async fn direct_chat(client: &Client, started: &StartedChats, user_id
     let room = client.create_dm(user_id).await.context("creating the chat")?;
     let room_id = room.room_id().to_owned();
     tracing::info!(room = %room_id, "started a direct chat");
-    started.rooms.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(user_id.to_owned(), room_id.clone());
+    started.rooms().insert(user_id.to_owned(), room_id.clone());
     Ok(room_id)
 }
 
 /// A direct chat with `user_id` we already know of, without asking the store.
 pub(crate) fn known_direct_chat(client: &Client, started: &StartedChats, user_id: &UserId) -> Option<OwnedRoomId> {
     let joined = |room_id: &RoomId| client.get_room(room_id).is_some_and(|room| room.state() == RoomState::Joined);
-    if let Some(room_id) = started
-        .rooms
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(user_id)
-        .filter(|room_id| joined(room_id))
-    {
-        return Some(room_id.clone());
-    }
-    client.get_dm_room(user_id).map(|room| room.room_id().to_owned())
+    let started = started.rooms().get(user_id).filter(|room_id| joined(room_id)).cloned();
+    started.or_else(|| client.get_dm_room(user_id).map(|room| room.room_id().to_owned()))
 }
 
 /// Any chat that is in effect a direct chat with `user_id`: one marked as
@@ -351,31 +347,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn asking_again_before_sync_opens_the_same_chat() {
+    async fn asking_twice_at_once_or_again_before_sync_creates_one_chat() {
         let (client, server) = logged_in_client_with_server().await;
         server_creating_one_chat(&server).await;
         let them = user_id!("@them:x.io");
-
-        let started = StartedChats::default();
-
-        let first = direct_chat(&client, &started, them).await.unwrap();
-        let second = direct_chat(&client, &started, them).await.unwrap();
-
-        assert_eq!(first, second);
-        server.verify().await;
-    }
-
-    #[tokio::test]
-    async fn asking_twice_at_once_creates_one_chat() {
-        let (client, server) = logged_in_client_with_server().await;
-        server_creating_one_chat(&server).await;
-        let them = user_id!("@them:x.io");
-
         let started = StartedChats::default();
 
         let (first, second) = tokio::join!(direct_chat(&client, &started, them), direct_chat(&client, &started, them));
+        let again = direct_chat(&client, &started, them).await.unwrap();
 
-        assert_eq!(first.unwrap(), second.unwrap());
+        assert_eq!(first.unwrap(), again);
+        assert_eq!(second.unwrap(), again);
         server.verify().await;
     }
 

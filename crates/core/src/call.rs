@@ -9,7 +9,7 @@
 
 use std::{collections::HashMap, path::Path, sync::Arc};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, ensure};
 use matrix_sdk::{
     ruma::{RoomId, api::client::rtc::RtcTransport},
     widget::{
@@ -77,9 +77,7 @@ impl CallBundle {
             std::io::Read::read_to_end(&mut entry, &mut data)?;
             files.insert(path.to_owned(), Arc::from(data));
         }
-        if !files.contains_key("index.html") {
-            bail!("the call app is incomplete");
-        }
+        ensure!(files.contains_key("index.html"), "the call app is incomplete");
         Ok(Self { files })
     }
 
@@ -119,12 +117,10 @@ async fn download() -> Result<Vec<u8>> {
         .context("downloading the call app")?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.context("downloading the call app")? {
-        anyhow::ensure!(bytes.len() + chunk.len() <= BUNDLE_MAX_BYTES, "the call app download is too big");
+        ensure!(bytes.len() + chunk.len() <= BUNDLE_MAX_BYTES, "the call app download is too big");
         bytes.extend_from_slice(&chunk);
     }
-    if !verify(&bytes) {
-        bail!("the downloaded call app doesn\u{2019}t match the expected release; not using it");
-    }
+    ensure!(verify(&bytes), "the downloaded call app doesn\u{2019}t match the expected release; not using it");
     Ok(bytes)
 }
 
@@ -168,13 +164,11 @@ impl Session {
     /// it only from the homeserver, asked the same way (its `rtc/transports`,
     /// else its well-known). `None` when the homeserver couldn't be asked.
     pub async fn calls_available(&self) -> Option<bool> {
-        match self.client().discover_rtc_transports().await {
-            Ok(transports) => Some(transports.unwrap_or_default().iter().any(is_call_server)),
-            Err(error) => {
-                tracing::warn!("couldn\u{2019}t ask the homeserver for a call server: {error}");
-                None
-            }
-        }
+        let transports = self.client().discover_rtc_transports().await;
+        let transports = transports
+            .inspect_err(|error| tracing::warn!("couldn\u{2019}t ask the homeserver for a call server: {error}"))
+            .ok()?;
+        Some(transports.unwrap_or_default().iter().any(is_call_server))
     }
 
     /// Connect Element Call (served at `app_url`) to a room's call.
@@ -250,17 +244,15 @@ mod tests {
 
     #[test]
     fn only_a_livekit_server_makes_calls_work() {
-        let parse = |json: serde_json::Value| serde_json::from_value::<RtcTransport>(json).unwrap();
-        assert!(is_call_server(&parse(serde_json::json!({
-            "type": "m.livekit",
-            "url": "wss://calls.example.org",
-        }))));
-        assert!(is_call_server(&parse(serde_json::json!({
-            "type": "livekit",
-            "livekit_service_url": "https://calls.example.org",
-        }))));
-        assert!(!is_call_server(&parse(serde_json::json!({ "type": "livekit" }))));
-        assert!(!is_call_server(&parse(serde_json::json!({ "type": "some.other.sfu", "url": "wss://x" }))));
+        use serde_json::json;
+        for (transport, works) in [
+            (json!({ "type": "m.livekit", "url": "wss://calls.example.org" }), true),
+            (json!({ "type": "livekit", "livekit_service_url": "https://calls.example.org" }), true),
+            (json!({ "type": "livekit" }), false),
+            (json!({ "type": "some.other.sfu", "url": "wss://x" }), false),
+        ] {
+            assert_eq!(is_call_server(&serde_json::from_value(transport.clone()).unwrap()), works, "{transport}");
+        }
     }
 }
 
@@ -331,8 +323,11 @@ impl Session {
     pub async fn decline_call(&self, room_id: &RoomId, event_id: matrix_sdk::ruma::OwnedEventId) -> Result<()> {
         crate::activity::act(format!("decline call {event_id}: room {room_id}"), async move {
             use matrix_sdk::ruma::events::rtc::decline::RtcDeclineEventContent;
-            self.room(room_id)?.send(RtcDeclineEventContent::new(event_id)).await.context("declining the call")?;
-            Ok(())
+            self.room(room_id)?
+                .send(RtcDeclineEventContent::new(event_id))
+                .await
+                .map(drop)
+                .context("declining the call")
         })
         .await
     }

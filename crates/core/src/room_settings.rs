@@ -71,16 +71,13 @@ impl Session {
             Some(JoinRule::Invite | JoinRule::Private) | None => Access::Invite,
             Some(JoinRule::Knock) => Access::Knock,
             Some(JoinRule::Public) => Access::Public,
-            Some(JoinRule::Restricted(restricted)) => Access::SpaceMembers(
-                restricted
-                    .allow
-                    .iter()
-                    .filter_map(|rule| match rule {
-                        AllowRule::RoomMembership(membership) => Some(membership.room_id.clone()),
-                        _ => None,
-                    })
-                    .collect(),
-            ),
+            Some(JoinRule::Restricted(restricted)) => {
+                let members_of = |rule: &AllowRule| match rule {
+                    AllowRule::RoomMembership(membership) => Some(membership.room_id.clone()),
+                    _ => None,
+                };
+                Access::SpaceMembers(restricted.allow.iter().filter_map(members_of).collect())
+            }
             Some(other) => Access::Other(other.as_str().to_owned()),
         };
         let history = match room.history_visibility_or_default() {
@@ -96,10 +93,7 @@ impl Session {
                 let (ParentSpace::Reciprocal(space) | ParentSpace::WithPowerlevel(space)) = parent else {
                     continue;
                 };
-                let name = space
-                    .cached_display_name()
-                    .map(|name| name.to_string())
-                    .unwrap_or_else(|| space.room_id().to_string());
+                let name = space.cached_display_name().map_or_else(|| space.room_id().to_string(), |n| n.to_string());
                 spaces.push((space.room_id().to_owned(), name));
             }
         }
@@ -165,39 +159,35 @@ impl Session {
     /// Give the room the address `#localpart:server`, or take its address
     /// away with an empty `localpart`.
     pub async fn set_room_alias(&self, room_id: &RoomId, localpart: &str) -> Result<()> {
-        crate::activity::act(
-            format!("set address (remove: {}): room {room_id}", localpart.trim().trim_start_matches('#').is_empty()),
-            async move {
-                let room = self.room(room_id)?;
-                let settings = room.privacy_settings();
-                let localpart = localpart.trim().trim_start_matches('#');
-                let old = room.canonical_alias();
-                if localpart.is_empty() {
-                    settings.update_canonical_alias(None, Vec::new()).await.context("removing the address")?;
-                    if let Some(old) = old {
-                        settings.remove_room_alias_from_room_directory(&old).await.context("removing the address")?;
-                    }
-                    return Ok(());
-                }
-                let alias: OwnedRoomAliasId =
-                    RoomAliasId::parse(format!("#{localpart}:{}", self.user_id().server_name()))
-                        .context("that address isn\u{2019}t valid")?;
-                if old.as_ref() == Some(&alias) {
-                    return Ok(());
-                }
-                let published =
-                    settings.publish_room_alias_in_room_directory(&alias).await.context("reserving the address")?;
-                anyhow::ensure!(published, "that address is taken");
-                settings.update_canonical_alias(Some(alias), Vec::new()).await.context("setting the address")?;
+        let localpart = localpart.trim().trim_start_matches('#');
+        crate::activity::act(format!("set address (remove: {}): room {room_id}", localpart.is_empty()), async move {
+            let room = self.room(room_id)?;
+            let settings = room.privacy_settings();
+            let old = room.canonical_alias();
+            if localpart.is_empty() {
+                settings.update_canonical_alias(None, Vec::new()).await.context("removing the address")?;
                 if let Some(old) = old {
-                    // The old address would still lead here; free it.
-                    if let Err(error) = settings.remove_room_alias_from_room_directory(&old).await {
-                        tracing::warn!("could not free the old address: {error:#}");
-                    }
+                    settings.remove_room_alias_from_room_directory(&old).await.context("removing the address")?;
                 }
-                Ok(())
-            },
-        )
+                return Ok(());
+            }
+            let alias: OwnedRoomAliasId = RoomAliasId::parse(format!("#{localpart}:{}", self.user_id().server_name()))
+                .context("that address isn\u{2019}t valid")?;
+            if old.as_ref() == Some(&alias) {
+                return Ok(());
+            }
+            let published =
+                settings.publish_room_alias_in_room_directory(&alias).await.context("reserving the address")?;
+            anyhow::ensure!(published, "that address is taken");
+            settings.update_canonical_alias(Some(alias), Vec::new()).await.context("setting the address")?;
+            // The old address would still lead here; free it.
+            if let Some(old) = old
+                && let Err(error) = settings.remove_room_alias_from_room_directory(&old).await
+            {
+                tracing::warn!("could not free the old address: {error:#}");
+            }
+            Ok(())
+        })
         .await
     }
 }

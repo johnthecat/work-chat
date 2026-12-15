@@ -55,6 +55,7 @@ pub(super) fn mxc(media: &str) -> String {
 }
 
 /// One room as the fake server keeps it.
+#[derive(Default)]
 pub(super) struct Chat {
     pub id: String,
     pub name: Option<&'static str>,
@@ -88,29 +89,7 @@ pub(super) struct Chat {
 
 impl Chat {
     fn new(slug: &str, now: u64) -> Self {
-        Self {
-            id: format!("!{slug}:{SERVER}"),
-            name: None,
-            topic: None,
-            avatar: None,
-            dm: None,
-            members: vec![ME],
-            more_members: 0,
-            is_space: false,
-            children: Vec::new(),
-            unjoined: Vec::new(),
-            parent: None,
-            favourite: false,
-            muted: false,
-            admins_only: false,
-            pinned: Vec::new(),
-            events: Vec::new(),
-            unread: 0,
-            seen_by: Vec::new(),
-            typing: Vec::new(),
-            next: 0,
-            now,
-        }
+        Self { id: format!("!{slug}:{SERVER}"), members: vec![ME], now, ..Self::default() }
     }
 
     fn group(slug: &str, name: &'static str, members: &[&'static str], now: u64) -> Self {

@@ -157,12 +157,10 @@ impl Session {
         let service = self.sync_service().room_list_service();
         let client = self.client().clone();
         Feed::spawn(move |sender| async move {
-            let list = match service.all_rooms().await {
-                Ok(list) => list,
-                Err(error) => {
-                    tracing::error!(%error, "could not load the room list");
-                    return;
-                }
+            let Ok(list) =
+                service.all_rooms().await.inspect_err(|error| tracing::error!(%error, "could not load the room list"))
+            else {
+                return;
             };
             let (stream, controller) = list.entries_with_dynamic_adapters(PAGE_SIZE);
             controller.set_filter(Box::new(new_filter_all(vec![
@@ -320,17 +318,20 @@ impl Session {
                 anyhow::ensure!(size <= MAX_BYTES, "the image is larger than 10 MB");
                 let data = tokio::fs::read(path).await.context("reading the image")?;
                 match room_id {
-                    Some(room_id) => {
-                        self.room(room_id)?
-                            .upload_avatar(&mime, data, None)
-                            .await
-                            .context("changing the room photo")?;
-                    }
-                    None => {
-                        self.client().account().upload_avatar(&mime, data).await.context("changing your photo")?;
-                    }
+                    Some(room_id) => self
+                        .room(room_id)?
+                        .upload_avatar(&mime, data, None)
+                        .await
+                        .map(drop)
+                        .context("changing the room photo"),
+                    None => self
+                        .client()
+                        .account()
+                        .upload_avatar(&mime, data)
+                        .await
+                        .map(drop)
+                        .context("changing your photo"),
                 }
-                Ok(())
             },
         )
         .await
@@ -349,8 +350,7 @@ impl Session {
                     "the name can't have \u{201c}|\u{201d} in it: it sets off the status"
                 );
                 let full = crate::status::join(name, status);
-                self.client().account().set_display_name(Some(&full)).await.context("changing your name")?;
-                Ok(())
+                self.client().account().set_display_name(Some(&full)).await.context("changing your name")
             },
         )
         .await
@@ -413,14 +413,10 @@ impl Session {
         if (details.name.is_none() || details.avatar.is_none())
             && let Ok(profile) = self.client().account().fetch_user_profile_of(user_id).await
         {
-            let profile = profile.data;
-            if details.name.is_none() {
-                details.name = profile.get("displayname").and_then(|v| v.as_str()).map(ToOwned::to_owned);
-            }
-            if details.avatar.is_none() {
-                details.avatar =
-                    profile.get("avatar_url").and_then(|v| v.as_str()).map(|uri| Media::from_mxc(uri.into()));
-            }
+            let text = |key| profile.data.get(key).and_then(|v| v.as_str());
+            details.name = details.name.take().or_else(|| text("displayname").map(ToOwned::to_owned));
+            details.avatar =
+                details.avatar.take().or_else(|| text("avatar_url").map(|uri| Media::from_mxc(uri.into())));
         }
         if let Ok(Some(identity)) = self.client().encryption().get_user_identity(user_id).await {
             details.is_verified = Some(identity.is_verified());
@@ -443,45 +439,20 @@ async fn convert_diff(
     client: &matrix_sdk::Client,
     listening: &mut HashSet<OwnedRoomId>,
 ) -> VectorDiff<RoomEntry> {
-    /// The SDK computes a room's latest event only once asked to.
-    async fn listen(room: &Room, client: &matrix_sdk::Client, listening: &mut HashSet<OwnedRoomId>) {
+    let mut rooms = Vec::new();
+    let diff = diff.map(|item| rooms.push(item.into_inner()));
+    for room in &rooms {
+        // The SDK computes a room's latest event only once asked to.
         if listening.insert(room.room_id().to_owned())
             && let Some(latest_events) = client.latest_events().await
         {
             let _ = latest_events.listen_to_room(room.room_id()).await;
         }
     }
-    async fn one(item: RoomListItem, client: &matrix_sdk::Client, listening: &mut HashSet<OwnedRoomId>) -> RoomEntry {
-        let room = item.into_inner();
-        listen(&room, client, listening).await;
-        room_entry(&room).await
-    }
-    async fn many(
-        items: imbl::Vector<RoomListItem>,
-        client: &matrix_sdk::Client,
-        listening: &mut HashSet<OwnedRoomId>,
-    ) -> imbl::Vector<RoomEntry> {
-        use futures_util::StreamExt as _;
-        let rooms: Vec<Room> = items.into_iter().map(RoomListItem::into_inner).collect();
-        for room in &rooms {
-            listen(room, client, listening).await;
-        }
-        // Read from the local store a few rooms at a time, in order.
-        futures_util::stream::iter(&rooms).map(room_entry).buffered(8).collect().await
-    }
-    match diff {
-        VectorDiff::Append { values } => VectorDiff::Append { values: many(values, client, listening).await },
-        VectorDiff::Clear => VectorDiff::Clear,
-        VectorDiff::PushFront { value } => VectorDiff::PushFront { value: one(value, client, listening).await },
-        VectorDiff::PushBack { value } => VectorDiff::PushBack { value: one(value, client, listening).await },
-        VectorDiff::PopFront => VectorDiff::PopFront,
-        VectorDiff::PopBack => VectorDiff::PopBack,
-        VectorDiff::Insert { index, value } => VectorDiff::Insert { index, value: one(value, client, listening).await },
-        VectorDiff::Set { index, value } => VectorDiff::Set { index, value: one(value, client, listening).await },
-        VectorDiff::Remove { index } => VectorDiff::Remove { index },
-        VectorDiff::Truncate { length } => VectorDiff::Truncate { length },
-        VectorDiff::Reset { values } => VectorDiff::Reset { values: many(values, client, listening).await },
-    }
+    // Read from the local store a few rooms at a time, in order.
+    let entries: Vec<RoomEntry> = futures_util::stream::iter(&rooms).map(room_entry).buffered(8).collect().await;
+    let mut entries = entries.into_iter();
+    diff.map(|()| entries.next().expect("an entry for each room"))
 }
 
 /// When something last happened in `room` (milliseconds since the Unix
@@ -579,13 +550,8 @@ async fn own_delivery(room: &Room) -> Delivery {
 /// A direct chat without a photo of its own shows the other person's: from
 /// the room summary, else from their membership in the room.
 async fn direct_chat_avatar(room: &Room) -> Option<matrix_sdk::ruma::OwnedMxcUri> {
-    let heroes = room.heroes().await;
-    if let [hero] = heroes.as_slice()
-        && let Some(url) = &hero.avatar_url
-    {
-        return Some(url.clone());
-    }
-    let other = match heroes.as_slice() {
+    let other = match room.heroes().await.as_slice() {
+        [hero] if hero.avatar_url.is_some() => return hero.avatar_url.clone(),
         [hero] => hero.user_id.clone(),
         _ => {
             let targets = room.direct_targets();
@@ -652,8 +618,6 @@ fn disambiguated(name: &str, user_id: &UserId) -> String {
 
 /// The other person of a direct chat (`is_direct`); none in any other.
 fn direct_target(room: &matrix_sdk::Room, is_direct: bool) -> Option<OwnedUserId> {
-    if !is_direct {
-        return None;
-    }
-    room.direct_targets().into_iter().find_map(|target| target.as_user_id().map(ToOwned::to_owned))
+    let target = || room.direct_targets().into_iter().find_map(|target| target.as_user_id().map(ToOwned::to_owned));
+    is_direct.then(target).flatten()
 }

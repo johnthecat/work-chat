@@ -155,32 +155,21 @@ fn migrate_folders(data: &Path, cache: &Path) -> Result<Migration> {
             }
         }
     }
-    match std::fs::remove_dir_all(cache.join(OLD_APP_DIR)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            Err(error).context("deleting the old cache folder")?;
-        }
-        _ => {}
-    }
+    existing(std::fs::remove_dir_all(cache.join(OLD_APP_DIR))).context("deleting the old cache folder")?;
     Ok(Migration::Done)
 }
 
 /// Copy the session's secrets to the new keychain entry, then delete the old.
 fn migrate_keychain() -> Result<()> {
     let new = keychain_entry()?;
-    match new.get_secret() {
-        Ok(_) => return Ok(()),
-        Err(keyring_core::Error::NoEntry) => {}
-        Err(error) => return Err(error).context("reading from the OS credential store"),
+    if found(new.get_secret()).context("reading from the OS credential store")?.is_some() {
+        return Ok(());
     }
     let old = keyring_core::Entry::new(OLD_KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)?;
-    match old.get_secret() {
-        Ok(secret) => {
-            new.set_secret(&secret).context("writing to the OS credential store")?;
-            old.delete_credential().context("deleting the old entry")?;
-            tracing::info!("moved the keychain entry to the app's new name");
-        }
-        Err(keyring_core::Error::NoEntry) => {}
-        Err(error) => return Err(error).context("reading the old entry"),
+    if let Some(secret) = found(old.get_secret()).context("reading the old entry")? {
+        new.set_secret(&secret).context("writing to the OS credential store")?;
+        old.delete_credential().context("deleting the old entry")?;
+        tracing::info!("moved the keychain entry to the app's new name");
     }
     Ok(())
 }
@@ -223,13 +212,10 @@ fn lock_file(path: &Path) -> Result<Option<std::fs::File>> {
 
 /// Delete every decrypted file handed to external apps.
 pub fn wipe_opened_files() {
-    if let Ok(dir) = open_dir() {
-        match std::fs::remove_dir_all(&dir) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                tracing::warn!(%error, "could not wipe opened files");
-            }
-            _ => {}
-        }
+    if let Ok(dir) = open_dir()
+        && let Err(error) = existing(std::fs::remove_dir_all(&dir))
+    {
+        tracing::warn!(%error, "could not wipe opened files");
     }
 }
 
@@ -275,10 +261,8 @@ impl StoreLocation {
     /// Delete every store but `keep`; fails if any is left behind.
     pub fn delete_all_but(keep: Option<&Path>) -> Result<()> {
         let stores = data_dir()?.join("stores");
-        let entries = match std::fs::read_dir(&stores) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error).context("reading the local stores"),
+        let Some(entries) = existing(std::fs::read_dir(&stores)).context("reading the local stores")? else {
+            return Ok(());
         };
         let mut left = 0;
         for entry in entries.flatten() {
@@ -293,7 +277,7 @@ impl StoreLocation {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "api", rename_all = "snake_case")]
 enum SavedAuth {
     Matrix(MatrixSession),
@@ -386,10 +370,8 @@ impl SavedSession {
     }
 
     pub fn load() -> Result<Option<Self>> {
-        let json = match std::fs::read(session_file()?) {
-            Ok(json) => json,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error).context("reading saved session"),
+        let Some(json) = existing(std::fs::read(session_file()?)).context("reading saved session")? else {
+            return Ok(None);
         };
         let metadata: Metadata = serde_json::from_slice(&json).context("parsing saved session")?;
         let Some(secrets) = keychain_read()? else {
@@ -409,13 +391,7 @@ impl SavedSession {
     }
 
     pub fn save(&self) -> Result<()> {
-        let secrets = Secrets {
-            store_passphrase: self.store_passphrase.clone(),
-            auth: match &self.auth {
-                SavedAuth::Matrix(session) => SavedAuth::Matrix(session.clone()),
-                SavedAuth::OAuth(session) => SavedAuth::OAuth(session.clone()),
-            },
-        };
+        let secrets = Secrets { store_passphrase: self.store_passphrase.clone(), auth: self.auth.clone() };
         // The two halves change together or not at all: the file is
         // written aside first, so a full disk fails before the keychain
         // changes, and a keychain that refuses leaves the old file.
@@ -465,11 +441,8 @@ impl SavedSession {
     pub fn delete() -> Result<()> {
         // Both parts, even if one fails.
         let keychain = keychain_delete();
-        let file = match std::fs::remove_file(session_file()?) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-            _ => Ok(()),
-        };
-        keychain.and(file)
+        let file = existing(std::fs::remove_file(session_file()?));
+        keychain.and(file.map(drop).map_err(Into::into))
     }
 }
 
@@ -511,11 +484,7 @@ fn agents_entry(part: usize) -> Result<keyring_core::Entry> {
 }
 
 fn read_agents(part: usize) -> Result<Option<Vec<u8>>> {
-    match agents_entry(part)?.get_secret() {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(keyring_core::Error::NoEntry) => Ok(None),
-        Err(error) => Err(error).context("reading the AI agents from the OS credential store"),
-    }
+    found(agents_entry(part)?.get_secret()).context("reading the AI agents from the OS credential store")
 }
 
 fn write_agents(part: usize, bytes: &[u8]) -> Result<()> {
@@ -548,10 +517,9 @@ pub fn save_agents(bytes: &[u8]) -> Result<()> {
     if may_have_parts {
         let first_unused = if parts.len() <= 1 { 1 } else { parts.len() + 1 };
         for part in first_unused.. {
-            match agents_entry(part)?.delete_credential() {
-                Ok(()) => {}
-                Err(keyring_core::Error::NoEntry) => break,
-                Err(error) => return Err(error).context("removing the AI agents from the OS credential store"),
+            let deleted = found(agents_entry(part)?.delete_credential());
+            if deleted.context("removing the AI agents from the OS credential store")?.is_none() {
+                break;
             }
         }
     }
@@ -574,11 +542,8 @@ fn platform_store() -> keyring_core::Result<std::sync::Arc<keyring_core::Credent
 }
 
 fn keychain_read() -> Result<Option<Secrets>> {
-    match keychain_entry()?.get_secret() {
-        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).context("parsing keychain entry")?)),
-        Err(keyring_core::Error::NoEntry) => Ok(None),
-        Err(error) => Err(error).context("reading from the OS credential store"),
-    }
+    let bytes = found(keychain_entry()?.get_secret()).context("reading from the OS credential store")?;
+    bytes.map(|bytes| serde_json::from_slice(&bytes).context("parsing keychain entry")).transpose()
 }
 
 fn keychain_write(secrets: &Secrets) -> Result<()> {
@@ -586,10 +551,30 @@ fn keychain_write(secrets: &Secrets) -> Result<()> {
 }
 
 fn keychain_delete() -> Result<()> {
-    match keychain_entry()?.delete_credential() {
-        Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
-        Err(error) => Err(error).context("deleting from the OS credential store"),
+    found(keychain_entry()?.delete_credential()).map(drop).context("deleting from the OS credential store")
+}
+
+/// A credential store's answer, with no entry as `None`.
+fn found<T>(result: keyring_core::Result<T>) -> keyring_core::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(keyring_core::Error::NoEntry) => Ok(None),
+        Err(error) => Err(error),
     }
+}
+
+/// A file system answer, with a missing file or folder as `None`.
+fn existing<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Delete a file, or a folder and all in it.
+pub(crate) fn remove_path(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }
 }
 
 /// Write a file readable only by the current user.

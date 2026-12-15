@@ -28,8 +28,8 @@ use matrix_sdk::{
 };
 use matrix_sdk_ui::timeline::{
     AnyOtherStateEventContentChange, EventSendState, EventTimelineItem, MembershipChange, MsgLikeKind, RoomExt as _,
-    Timeline, TimelineDetails, TimelineEventItemId, TimelineFocus, TimelineItem, TimelineItemContent, TimelineItemKind,
-    TimelineReadReceiptTracking, VirtualTimelineItem,
+    SendTarget, Timeline, TimelineBuilder, TimelineDetails, TimelineEventItemId, TimelineFocus, TimelineItem,
+    TimelineItemContent, TimelineItemKind, TimelineReadReceiptTracking, VirtualTimelineItem,
 };
 use serde::{Deserialize, Serialize};
 
@@ -240,7 +240,7 @@ pub enum EventBody {
 }
 
 /// A call, as the room last told about it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Call {
     pub video: bool,
     /// Still going: someone is in it.
@@ -334,6 +334,23 @@ pub struct MediaItem {
     pub duration_secs: Option<u64>,
 }
 
+impl MediaItem {
+    /// The file alone; what its message tells besides is filled in after.
+    fn new(source: &matrix_sdk::ruma::events::room::MediaSource, filename: &str, caption: Option<&str>) -> Self {
+        Self {
+            media: Media::new(source.clone()),
+            thumbnail: None,
+            filename: filename.to_owned(),
+            mimetype: None,
+            caption: caption.map(ToOwned::to_owned),
+            width: None,
+            height: None,
+            size_bytes: None,
+            duration_secs: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ReplyPreview {
     pub event_id: OwnedEventId,
@@ -376,28 +393,13 @@ impl Session {
     pub async fn open_timeline(&self, room_id: &matrix_sdk::ruma::RoomId) -> Result<RoomTimeline> {
         self.subscribe_to_room(room_id).await;
         let room = self.room(room_id)?;
-        let timeline = room
+        let builder = room
             .timeline_builder()
             .with_focus(TimelineFocus::Live { hide_threaded_events: true })
-            .event_filter(shown_in_timeline)
-            .add_failed_to_parse(false)
-            .track_read_marker_and_receipts(TimelineReadReceiptTracking::MessageLikeEvents)
-            .build()
-            .await
-            .context("opening the room")?;
-        let own_user_id = self.user_id();
-        let can_redact_others =
-            room.power_levels().await.is_ok_and(|levels| levels.user_can_redact_event_of_other(&own_user_id));
-        Ok(RoomTimeline {
-            room,
-            context: Arc::new(ConvertContext { own_user_id, can_redact_others }),
-            thread_root: None,
-            timeline: Arc::new(timeline),
-        })
+            .track_read_marker_and_receipts(TimelineReadReceiptTracking::MessageLikeEvents);
+        self.room_timeline(room, build(builder, "opening the room").await?).await
     }
-}
 
-impl Session {
     /// A room's timeline around one message, with up to `context` events on
     /// each side; it pages both ways from there. A message in a thread
     /// opens that thread.
@@ -409,28 +411,26 @@ impl Session {
     ) -> Result<RoomTimeline> {
         use matrix_sdk_ui::timeline::TimelineEventFocusThreadMode;
         let room = self.room(room_id)?;
-        let timeline = room
-            .timeline_builder()
-            .with_focus(TimelineFocus::Event {
-                target: event_id,
-                num_context_events: context,
-                thread_mode: TimelineEventFocusThreadMode::Automatic { hide_threaded_events: true },
-            })
-            .event_filter(shown_in_timeline)
-            .add_failed_to_parse(false)
-            .build()
-            .await
-            .context("loading the message")?;
+        let builder = room.timeline_builder().with_focus(TimelineFocus::Event {
+            target: event_id,
+            num_context_events: context,
+            thread_mode: TimelineEventFocusThreadMode::Automatic { hide_threaded_events: true },
+        });
+        self.room_timeline(room, build(builder, "loading the message").await?).await
+    }
+
+    async fn room_timeline(&self, room: Room, timeline: Arc<Timeline>) -> Result<RoomTimeline> {
         let own_user_id = self.user_id();
         let can_redact_others =
             room.power_levels().await.is_ok_and(|levels| levels.user_can_redact_event_of_other(&own_user_id));
-        Ok(RoomTimeline {
-            room,
-            context: Arc::new(ConvertContext { own_user_id, can_redact_others }),
-            thread_root: None,
-            timeline: Arc::new(timeline),
-        })
+        let context = Arc::new(ConvertContext { own_user_id, can_redact_others });
+        Ok(RoomTimeline { room, context, thread_root: None, timeline })
     }
+}
+
+/// Build a timeline that shows only what a chat shows ([`shown_in_timeline`]).
+async fn build(builder: TimelineBuilder, what: &'static str) -> Result<Arc<Timeline>> {
+    Ok(Arc::new(builder.event_filter(shown_in_timeline).add_failed_to_parse(false).build().await.context(what)?))
 }
 
 impl RoomTimeline {
@@ -441,20 +441,12 @@ impl RoomTimeline {
     /// The replies of the thread started by `root`. Sending on the returned
     /// timeline posts into the thread.
     pub async fn open_thread(&self, root: OwnedEventId) -> Result<RoomTimeline> {
-        let timeline = self
-            .room
-            .timeline_builder()
-            .with_focus(TimelineFocus::Thread { thread_id: root.clone() })
-            .event_filter(shown_in_timeline)
-            .add_failed_to_parse(false)
-            .build()
-            .await
-            .context("opening the thread")?;
+        let builder = self.room.timeline_builder().with_focus(TimelineFocus::Thread { thread_id: root.clone() });
         Ok(RoomTimeline {
             room: self.room.clone(),
             context: self.context.clone(),
             thread_root: Some(root),
-            timeline: Arc::new(timeline),
+            timeline: build(builder, "opening the thread").await?,
         })
     }
 
@@ -523,29 +515,10 @@ impl RoomTimeline {
     /// root event, so read it from the raw event.
     pub async fn fetch_thread_count(&self, root: &OwnedEventId) -> Result<Option<u32>> {
         use matrix_sdk::ruma::api::client::room::get_room_event::v3::Request;
-
-        #[derive(serde::Deserialize)]
-        struct Root {
-            unsigned: Unsigned,
-        }
-        #[derive(serde::Deserialize)]
-        struct Unsigned {
-            #[serde(rename = "m.relations")]
-            relations: Relations,
-        }
-        #[derive(serde::Deserialize)]
-        struct Relations {
-            #[serde(rename = "m.thread")]
-            thread: Thread,
-        }
-        #[derive(serde::Deserialize)]
-        struct Thread {
-            count: u32,
-        }
-
         let request = Request::new(self.room.room_id().to_owned(), root.clone());
         let response = self.room.client().send(request).await.context("fetching thread root")?;
-        Ok(response.event.deserialize_as_unchecked::<Root>().ok().map(|root| root.unsigned.relations.thread.count))
+        let root = response.event.deserialize_as_unchecked::<serde_json::Value>().ok();
+        Ok(root.and_then(|root| root["unsigned"]["m.relations"]["m.thread"]["count"].as_u64()?.try_into().ok()))
     }
 
     /// Send a file, with an optional caption, through the send queue (it
@@ -649,15 +622,10 @@ impl RoomTimeline {
         act(what, async {
             let content = message_content(text, mentions);
             match reply_to {
-                Some(event_id) => {
-                    self.timeline.send_reply(content, event_id).await.context("sending the reply")?;
-                }
-                None => {
-                    let content = content.with_relation(None);
-                    self.timeline.send(content.into()).await.context("sending the message")?;
-                }
+                Some(event_id) => self.timeline.send_reply(content, event_id).await.context("sending the reply"),
+                None => self.timeline.send(content.with_relation(None).into()).await.context("sending the message"),
             }
-            Ok(())
+            .map(drop)
         })
         .await
     }
@@ -684,8 +652,7 @@ impl RoomTimeline {
             "messages from an encrypted chat can only be forwarded to encrypted chats"
         );
         let content = RoomMessageEventContentWithoutRelation::new(message.msgtype().clone()).with_relation(None);
-        to.send_queue().send(content.into()).await.context("forwarding the message")?;
-        Ok(())
+        to.send_queue().send(content.into()).await.context("forwarding the message").map(drop)
     }
 
     /// Replace the text of one of our messages.
@@ -700,8 +667,7 @@ impl RoomTimeline {
     /// Add our reaction, or remove it if it's there.
     pub async fn toggle_reaction(&self, item: &ItemId, key: &str) -> Result<()> {
         act(format!("toggle reaction on {item}: {}", self.place()), async {
-            self.timeline.toggle_reaction(&item.0, key).await.context("reacting")?;
-            Ok(())
+            self.timeline.toggle_reaction(&item.0, key).await.context("reacting").map(drop)
         })
         .await
     }
@@ -711,8 +677,7 @@ impl RoomTimeline {
         use matrix_sdk::ruma::events::poll::unstable_response::UnstablePollResponseEventContent;
         act(format!("vote in poll {poll}: {} answers, {}", answers.len(), self.place()), async {
             let content = UnstablePollResponseEventContent::new(answers, poll.to_owned());
-            self.timeline.send(content.into()).await.context("voting")?;
-            Ok(())
+            self.timeline.send(content.into()).await.context("voting").map(drop)
         })
         .await
     }
@@ -755,8 +720,7 @@ impl RoomTimeline {
         }
         let fallback = format!("Poll: {question}");
         let content = UnstablePollStartEventContent::New(NewUnstablePollStartEventContent::plain_text(fallback, block));
-        self.timeline.send(content.into()).await.context("sending the poll")?;
-        Ok(())
+        self.timeline.send(content.into()).await.context("sending the poll").map(drop)
     }
 
     /// End a poll the user started; its results then show to everyone.
@@ -764,8 +728,7 @@ impl RoomTimeline {
         use matrix_sdk::ruma::events::poll::unstable_end::UnstablePollEndEventContent;
         act(format!("end poll {poll}: {}", self.place()), async {
             let content = UnstablePollEndEventContent::new("The poll has ended.", poll.to_owned());
-            self.timeline.send(content.into()).await.context("ending the poll")?;
-            Ok(())
+            self.timeline.send(content.into()).await.context("ending the poll").map(drop)
         })
         .await
     }
@@ -773,11 +736,7 @@ impl RoomTimeline {
     /// Send again a message the server refused or that could not go out.
     pub async fn retry_send(&self, item: &ItemId) -> Result<()> {
         act(format!("send again {item}: {}", self.place()), async {
-            self.timeline
-                .retry_send(&item.0, matrix_sdk_ui::timeline::SendTarget::Event)
-                .await
-                .context("sending the message again")?;
-            Ok(())
+            self.timeline.retry_send(&item.0, SendTarget::Event).await.context("sending the message again").map(drop)
         })
         .await
     }
@@ -785,11 +744,7 @@ impl RoomTimeline {
     /// Drop a message that hasn't gone out; nobody else ever sees it.
     pub async fn discard_unsent(&self, item: &ItemId) -> Result<()> {
         act(format!("discard unsent {item}: {}", self.place()), async {
-            self.timeline
-                .abort_send(&item.0, matrix_sdk_ui::timeline::SendTarget::Event)
-                .await
-                .context("discarding the message")?;
-            Ok(())
+            self.timeline.abort_send(&item.0, SendTarget::Event).await.context("discarding the message").map(drop)
         })
         .await
     }
@@ -802,9 +757,6 @@ impl RoomTimeline {
         .await
     }
 
-    /// Tell the server (and other devices) everything up to now has been
-    /// read. On the main timeline that includes thread replies, which count
-    /// toward the room's unread badge; on a thread, only that thread.
     /// Move the room's "unread messages" line past everything.
     pub async fn mark_fully_read(&self) {
         if let Err(error) = crate::actions::mark_fully_read(&self.room).await {
@@ -812,6 +764,9 @@ impl RoomTimeline {
         }
     }
 
+    /// Tell the server (and other devices) everything up to now has been
+    /// read. On the main timeline that includes thread replies, which count
+    /// toward the room's unread badge; on a thread, only that thread.
     pub async fn mark_as_read(&self) {
         use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
         let result = match self.thread_root {
@@ -921,22 +876,16 @@ fn convert_event(key: String, event: &EventTimelineItem, context: &ConvertContex
         Some(EventSendState::NotSentYet { .. }) => SendState::Sending,
         Some(EventSendState::SendingFailed { .. }) => SendState::Failed,
     };
-    let reply_to = msglike.and_then(|m| m.in_reply_to.as_ref()).map(|reply| match &reply.event {
-        TimelineDetails::Ready(embedded) => {
-            let name = profile_name(&embedded.sender_profile, &embedded.sender);
-            ReplyPreview {
-                event_id: reply.event_id.clone(),
-                text: Some(content_summary(&embedded.content, Person::Named(name.clone()), None)),
-                sender_name: Some(name),
-                failed: false,
+    let reply_to = msglike.and_then(|m| m.in_reply_to.as_ref()).map(|reply| {
+        let (sender_name, text) = match &reply.event {
+            TimelineDetails::Ready(embedded) => {
+                let name = profile_name(&embedded.sender_profile, &embedded.sender);
+                (Some(name.clone()), Some(content_summary(&embedded.content, Person::Named(name), None)))
             }
-        }
-        details => ReplyPreview {
-            event_id: reply.event_id.clone(),
-            sender_name: None,
-            text: None,
-            failed: matches!(details, TimelineDetails::Error(_)),
-        },
+            _ => (None, None),
+        };
+        let failed = matches!(reply.event, TimelineDetails::Error(_));
+        ReplyPreview { event_id: reply.event_id.clone(), sender_name, text, failed }
     });
     let reactions = event
         .reactions()
@@ -1013,16 +962,7 @@ fn event_body(content: &TimelineItemContent, sender_name: &str, own: &OwnedUserI
                 legacy: false,
             });
         }
-        TimelineItemContent::CallInvite => {
-            return EventBody::Call(Call {
-                video: false,
-                active: false,
-                members: 0,
-                joined: false,
-                declined: false,
-                legacy: true,
-            });
-        }
+        TimelineItemContent::CallInvite => return EventBody::Call(Call { legacy: true, ..Call::default() }),
         _ => {}
     }
     let Some(msglike) = content.as_msglike() else {
@@ -1036,46 +976,36 @@ fn event_body(content: &TimelineItemContent, sender_name: &str, own: &OwnedUserI
             MessageType::Image(image) => {
                 let info = image.info.as_deref();
                 EventBody::Image(MediaItem {
-                    media: Media::new(image.source.clone()),
                     thumbnail: info.and_then(|i| i.thumbnail_source.clone()).map(Media::new),
-                    filename: image.filename().to_owned(),
-                    mimetype: info.and_then(|i| i.mimetype.clone()),
-                    caption: image.caption().map(ToOwned::to_owned),
                     width: info.and_then(|i| i.width).map(uint),
                     height: info.and_then(|i| i.height).map(uint),
+                    mimetype: info.and_then(|i| i.mimetype.clone()),
                     size_bytes: info.and_then(|i| i.size).map(Into::into),
-                    duration_secs: None,
+                    ..MediaItem::new(&image.source, image.filename(), image.caption())
                 })
             }
             MessageType::Video(video) => {
                 let info = video.info.as_deref();
                 EventBody::Video(MediaItem {
-                    media: Media::new(video.source.clone()),
                     thumbnail: info.and_then(|i| i.thumbnail_source.clone()).map(Media::new),
-                    filename: video.filename().to_owned(),
-                    mimetype: info.and_then(|i| i.mimetype.clone()),
-                    caption: video.caption().map(ToOwned::to_owned),
                     width: info.and_then(|i| i.width).map(uint),
                     height: info.and_then(|i| i.height).map(uint),
-                    size_bytes: info.and_then(|i| i.size).map(Into::into),
                     duration_secs: info.and_then(|i| i.duration).map(|d| d.as_secs()),
+                    mimetype: info.and_then(|i| i.mimetype.clone()),
+                    size_bytes: info.and_then(|i| i.size).map(Into::into),
+                    ..MediaItem::new(&video.source, video.filename(), video.caption())
                 })
             }
             MessageType::Audio(audio) => {
                 let info = audio.info.as_deref();
                 let item = MediaItem {
-                    media: Media::new(audio.source.clone()),
-                    thumbnail: None,
-                    filename: audio.filename().to_owned(),
-                    mimetype: info.and_then(|i| i.mimetype.clone()),
-                    caption: audio.caption().map(ToOwned::to_owned),
-                    width: None,
-                    height: None,
-                    size_bytes: info.and_then(|i| i.size).map(Into::into),
                     duration_secs: info
                         .and_then(|i| i.duration)
                         .or_else(|| audio.audio.as_ref().map(|a| a.duration))
                         .map(|d| d.as_secs()),
+                    mimetype: info.and_then(|i| i.mimetype.clone()),
+                    size_bytes: info.and_then(|i| i.size).map(Into::into),
+                    ..MediaItem::new(&audio.source, audio.filename(), audio.caption())
                 };
                 if audio.voice.is_some() {
                     let waveform = audio.audio.as_ref().map_or_default(|a| {
@@ -1093,15 +1023,10 @@ fn event_body(content: &TimelineItemContent, sender_name: &str, own: &OwnedUserI
             MessageType::File(file) => {
                 let info = file.info.as_deref();
                 EventBody::File(MediaItem {
-                    media: Media::new(file.source.clone()),
                     thumbnail: info.and_then(|i| i.thumbnail_source.clone()).map(Media::new),
-                    filename: file.filename().to_owned(),
                     mimetype: info.and_then(|i| i.mimetype.clone()),
-                    caption: file.caption().map(ToOwned::to_owned),
-                    width: None,
-                    height: None,
                     size_bytes: info.and_then(|i| i.size).map(Into::into),
-                    duration_secs: None,
+                    ..MediaItem::new(&file.source, file.filename(), file.caption())
                 })
             }
             MessageType::Location(location) => {
@@ -1114,15 +1039,10 @@ fn event_body(content: &TimelineItemContent, sender_name: &str, own: &OwnedUserI
         MsgLikeKind::Sticker(sticker) => {
             let content = sticker.content();
             EventBody::Sticker(MediaItem {
-                media: Media::new(content.source.clone().into()),
-                thumbnail: None,
-                filename: content.body.clone(),
                 mimetype: content.info.mimetype.clone(),
-                caption: None,
                 width: content.info.width.map(uint),
                 height: content.info.height.map(uint),
-                size_bytes: None,
-                duration_secs: None,
+                ..MediaItem::new(&content.source.clone().into(), &content.body, None)
             })
         }
         MsgLikeKind::Redacted => EventBody::Redacted,
@@ -1147,11 +1067,7 @@ fn live_location(state: &matrix_sdk_ui::timeline::LiveLocationState, sender_name
     })
 }
 
-fn text_body(
-    kind: TextKind,
-    body: &str,
-    formatted: Option<&matrix_sdk::ruma::events::room::message::FormattedBody>,
-) -> EventBody {
+fn text_body(kind: TextKind, body: &str, formatted: Option<&FormattedBody>) -> EventBody {
     let html = formatted.filter(|f| f.format == MessageFormat::Html).map(|f| f.body.clone());
     EventBody::Text { kind, body: body.to_owned(), html }
 }
@@ -1864,14 +1780,13 @@ mod tests {
     }
 
     #[test]
-    fn plain_text_without_mentions() {
+    fn mentions_become_links_and_notify() {
         let content = message_content("hello", &[]);
         assert_eq!(content.msgtype.body(), "hello");
-        assert!(content.mentions.is_none());
-    }
+        assert!(content.mentions.is_none(), "plain text without mentions");
+        let removed = message_content("never mind", &[mention("Bob", "@bob:example.org")]);
+        assert!(removed.mentions.is_none(), "removed mentions are dropped");
 
-    #[test]
-    fn mentions_become_links_and_notify() {
         let picked = [mention("Ann Lee", "@ann:example.org"), mention("Ann", "@a:example.org")];
         let content = message_content("hi @Ann Lee and @Ann", &picked);
         assert_eq!(content.msgtype.body(), "hi Ann Lee and Ann");
@@ -1880,13 +1795,6 @@ mod tests {
         assert!(html.contains(r#"<a href="https://matrix.to/#/@a:example.org">Ann</a>"#), "{html}");
         let ids = &content.mentions.as_ref().unwrap().user_ids;
         assert_eq!(ids.len(), 2);
-    }
-
-    #[test]
-    fn removed_mentions_are_dropped() {
-        let picked = [mention("Bob", "@bob:example.org")];
-        let content = message_content("never mind", &picked);
-        assert!(content.mentions.is_none());
     }
 }
 

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use matrix_sdk::{
     Client,
     authentication::oauth::{
@@ -102,9 +102,7 @@ async fn login_sso(client: &Client, open_url: impl Fn(Url) + Send + Sync + 'stat
         .flows
         .iter()
         .any(|flow| matches!(flow, matrix_sdk::ruma::api::client::session::get_login_types::v3::LoginType::Sso(_)));
-    if !has_sso {
-        bail!("this homeserver does not offer browser sign-in; use a password");
-    }
+    ensure!(has_sso, "this homeserver does not offer browser sign-in; use a password");
     tokio::time::timeout(
         BROWSER_LOGIN_TIMEOUT,
         client
@@ -134,9 +132,7 @@ pub(crate) fn registration(grant_types: Vec<OAuthGrantType>) -> Result<ClientReg
 
 pub(crate) async fn new_client(homeserver: &str) -> Result<(Client, StoreLocation)> {
     let homeserver = homeserver.trim();
-    if homeserver.is_empty() {
-        bail!("enter a homeserver, for example matrix.org");
-    }
+    ensure!(!homeserver.is_empty(), "enter a homeserver, for example matrix.org");
     let store = StoreLocation::new_random()?;
     let client = crate::session::client_builder(&store.path, &store.passphrase)
         .server_name_or_homeserver_url(homeserver)
@@ -145,19 +141,13 @@ pub(crate) async fn new_client(homeserver: &str) -> Result<(Client, StoreLocatio
     let client = client.context("could not reach the homeserver").and_then(|client| {
         // Typed in or found through discovery: either way, a password or
         // token must never travel unencrypted.
-        anyhow::ensure!(
+        ensure!(
             is_secure(&client.homeserver()),
             "this server doesn\u{2019}t use a secure (https) connection, so signing in would expose your password"
         );
         Ok(client)
     });
-    match client {
-        Ok(client) => Ok((client, store)),
-        Err(error) => {
-            StoreLocation::delete(&store.path);
-            Err(error)
-        }
-    }
+    client.inspect_err(|_| StoreLocation::delete(&store.path)).map(|client| (client, store))
 }
 
 /// https, or plain http only to this computer (a local test server).

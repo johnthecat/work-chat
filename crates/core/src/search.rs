@@ -89,14 +89,13 @@ impl Session {
         let mut hits = Vec::with_capacity(loaded.len());
         for (room_id, room, message) in loaded {
             let names = rooms.entry(room_id.clone()).or_insert_with(|| RoomNames::new(&room));
-            let sender_name = names.member(&room, &message.sender).await;
             hits.push(MessageHit {
-                room_id,
+                sender_name: names.member(&room, &message.sender).await,
                 room_name: names.room.clone(),
+                room_id,
                 event_id: message.event_id,
                 thread_root: message.thread_root,
                 sender: message.sender,
-                sender_name,
                 text: message.text,
                 timestamp: message.timestamp,
             });
@@ -118,16 +117,12 @@ pub(crate) fn index_query(input: &str) -> Option<String> {
     let (last, rest) = words.split_last()?;
     let mut query: Vec<String> = rest.iter().map(|word| format!("+{word}")).collect();
     // A prefix is the range [last, next) where next bumps the final char.
-    let mut upper: Vec<char> = last.chars().collect();
-    let bumped = upper.last().and_then(|c| char::from_u32(*c as u32 + 1));
-    match bumped {
-        Some(next) => {
-            *upper.last_mut()? = next;
-            let upper: String = upper.into_iter().collect();
-            query.push(format!("+body:[{last} TO {upper}}}"));
-        }
-        None => query.push(format!("+{last}")),
-    }
+    let mut chars = last.chars();
+    let bumped = chars.next_back().and_then(|c| char::from_u32(c as u32 + 1));
+    query.push(match bumped {
+        Some(next) => format!("+body:[{last} TO {}{next}}}", chars.as_str()),
+        None => format!("+{last}"),
+    });
     Some(query.join(" "))
 }
 
@@ -160,22 +155,21 @@ async fn load(room: &Room, event_id: &EventId) -> Option<TimelineEvent> {
 }
 
 fn room_message(event: &TimelineEvent) -> Option<OriginalSyncRoomMessageEvent> {
-    match event.raw().deserialize().ok()? {
-        AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message)) => {
-            message.as_original().cloned()
-        }
-        _ => None,
-    }
+    let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(message)) =
+        event.raw().deserialize().ok()?
+    else {
+        return None;
+    };
+    message.as_original().cloned()
 }
 
 fn found(event: &OriginalSyncRoomMessageEvent, text: String) -> Option<FoundMessage> {
-    let thread_root = match &event.content.relates_to {
-        Some(Relation::Thread(thread)) => Some(thread.event_id.clone()),
-        _ => None,
-    };
     Some(FoundMessage {
         event_id: event.event_id.clone(),
-        thread_root,
+        thread_root: match &event.content.relates_to {
+            Some(Relation::Thread(thread)) => Some(thread.event_id.clone()),
+            _ => None,
+        },
         sender: event.sender.clone(),
         text,
         timestamp: event.origin_server_ts.get().into(),
@@ -194,28 +188,27 @@ impl RoomNames {
     }
 
     async fn member(&mut self, room: &Room, user: &OwnedUserId) -> String {
-        if let Some(name) = self.members.get(user) {
-            return name.clone();
+        if !self.members.contains_key(user) {
+            let name = crate::rooms::name_in(room, user).await;
+            self.members.insert(user.clone(), name);
         }
-        let name = crate::rooms::name_in(room, user).await;
-        self.members.insert(user.clone(), name.clone());
-        name
+        self.members[user].clone()
     }
 }
 
 fn searchable_text(msgtype: &MessageType) -> Option<String> {
     let text = match msgtype {
-        MessageType::Text(text) => text.body.clone(),
-        MessageType::Notice(notice) => notice.body.clone(),
-        MessageType::Emote(emote) => emote.body.clone(),
-        MessageType::File(file) => file.filename().to_owned(),
-        MessageType::Image(image) => image.caption().unwrap_or(image.filename()).to_owned(),
-        MessageType::Video(video) => video.caption().unwrap_or(video.filename()).to_owned(),
-        MessageType::Audio(audio) => audio.caption().unwrap_or(audio.filename()).to_owned(),
-        MessageType::Location(location) => location.body.clone(),
+        MessageType::Text(text) => &text.body,
+        MessageType::Notice(notice) => &notice.body,
+        MessageType::Emote(emote) => &emote.body,
+        MessageType::File(file) => file.filename(),
+        MessageType::Image(image) => image.caption().unwrap_or(image.filename()),
+        MessageType::Video(video) => video.caption().unwrap_or(video.filename()),
+        MessageType::Audio(audio) => audio.caption().unwrap_or(audio.filename()),
+        MessageType::Location(location) => &location.body,
         _ => return None,
     };
-    Some(text)
+    Some(text.to_owned())
 }
 
 #[cfg(test)]

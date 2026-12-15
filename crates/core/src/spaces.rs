@@ -132,9 +132,9 @@ impl Session {
             request.from = from.take();
             let response = self.client().send(request).await.context("loading the space's rooms")?;
             chunks.extend(response.rooms);
-            match response.next_batch {
-                Some(next) => from = Some(next),
-                None => break,
+            from = response.next_batch;
+            if from.is_none() {
+                break;
             }
         }
         let mut directory = build_directory(space_id, chunks).context("the server did not describe this space")?;
@@ -165,15 +165,9 @@ fn build_directory(root: &RoomId, chunks: Vec<SpaceHierarchyRoomsChunk>) -> Opti
             // An empty `via` means the link was removed.
             .filter(|link| !link.content.via.is_empty())
             .collect();
-        links.sort_by(|a, b| {
-            match (&a.content.order, &b.content.order) {
-                (Some(a), Some(b)) => a.cmp(b),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => std::cmp::Ordering::Equal,
-            }
-            .then(a.origin_server_ts.cmp(&b.origin_server_ts))
-            .then(a.state_key.cmp(&b.state_key))
+        // Those with an `order` first.
+        links.sort_by_cached_key(|link| {
+            (link.content.order.is_none(), link.content.order.clone(), link.origin_server_ts, link.state_key.clone())
         });
         // Rooms of this space come out in order; sub-spaces are expanded
         // right after their own row.
@@ -205,17 +199,15 @@ fn child_from(
 ) -> SpaceChild {
     let summary = &chunk.summary;
     let alias = summary.canonical_alias.as_ref().map(ToString::to_string);
-    let name = child_name(summary.name.clone(), alias.clone());
-    let access = Access::from_summary(Some(&summary.join_rule));
     SpaceChild {
         id: summary.room_id.clone(),
-        name,
+        name: child_name(summary.name.clone(), alias.clone()),
         avatar: summary.avatar_url.clone().map(Media::from_mxc),
         topic: summary.topic.clone().filter(|topic| !topic.trim().is_empty()),
         alias,
         members: summary.num_joined_members.into(),
         is_space: summary.room_type == Some(RoomType::Space),
-        access,
+        access: Access::from_summary(Some(&summary.join_rule)),
         parent: Some(parent),
         depth,
         via,
