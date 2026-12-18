@@ -41,7 +41,7 @@ use work_chat_core::{
     timeline::{ChangeKind, EventBody, EventEntry, ItemId, MediaItem, Mention, RoomTimeline, TimelineEntry, Upload},
 };
 
-use super::scroller::{Scroller, ScrollerState};
+use super::scroller::{Scrolled, Scroller, ScrollerState};
 use super::swipe::{Moved, Swipe, Toward};
 use super::{
     avatar::avatar,
@@ -361,6 +361,11 @@ pub struct ChatView {
     /// pages were loaded looking for it. Only a chat being opened has one,
     /// and its timeline stays hidden meanwhile, so it never flashes its end.
     pending_restore: Option<(ScrollSpot, usize)>,
+    /// Opened with unread messages: scroll to the oldest of them once the
+    /// unread line is loaded. Holds how many were unread at opening (read
+    /// receipts sent meanwhile change the room's count) and the pages loaded
+    /// looking for the line.
+    pending_unread: Option<(u64, usize)>,
     /// The chat was opened to show a message: the timeline stays hidden
     /// until it is shown there (or can't be), so it never flashes its end.
     opening_at_message: bool,
@@ -436,13 +441,12 @@ pub struct ChatView {
 
 impl EventEmitter<ChatEvent> for ChatView {}
 
-/// The date of the top messages, shown while scrolling, like Telegram.
+/// The date of the top messages, shown while scrolling, like Telegram. It
+/// is the date of whatever row is on top when drawn, so it keeps up with
+/// the list however it moved.
 #[derive(Default)]
 struct StickyDate {
-    /// Where the list was scrolled to, and how many rows it had, when last
-    /// seen: a change of position with no change of rows is a scroll.
-    seen: Option<(usize, Pixels, usize)>,
-    label: Option<SharedString>,
+    shown: bool,
     /// Counts the fades, so each fade is a new animation.
     fade: Option<usize>,
     fades: usize,
@@ -577,11 +581,8 @@ impl ChatView {
         .detach();
         let scroller = cx.new(|cx| ScrollerState::new(0, cx));
         // Re-render on scroll, to notice when the top is reached.
-        cx.observe(&scroller, |this, _, cx| {
-            this.scrolled(cx);
-            cx.notify();
-        })
-        .detach();
+        cx.observe(&scroller, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&scroller, |this, _, Scrolled, cx| this.scrolled(cx)).detach();
         // Re-render when images arrive.
         cx.observe(&crate::media::MediaCache::global(cx), |_, _, cx| cx.notify()).detach();
 
@@ -664,6 +665,7 @@ impl ChatView {
             },
         );
 
+        let pending_unread = (room.unread > 0).then_some((room.unread, 0));
         let mut this = Self {
             room,
             session,
@@ -689,6 +691,7 @@ impl ChatView {
             typing_sent: None,
             restored_draft: None,
             pending_restore: None,
+            pending_unread,
             opening_at_message: false,
             pending_reveal: None,
             reveal_lookup: None,
@@ -910,22 +913,10 @@ impl ChatView {
         }
     }
 
-    /// The list moved: show the date of its top row, and fade it out once
-    /// scrolling stops. New rows shifting the list don't count.
+    /// The reader scrolled: show the date of the top row, and fade it out
+    /// once scrolling stops.
     fn scrolled(&mut self, cx: &mut Context<Self>) {
-        let top = self.scroller.read(cx).logical_scroll_top();
-        let now = (top.item_ix, top.offset_in_item, self.items.len());
-        let before = self.sticky_date.seen.replace(now);
-        if before.is_none_or(|(ix, offset, len)| len != now.2 || (ix, offset) == (now.0, now.1)) {
-            return;
-        }
-        let day = self.items.iter().skip(top.item_ix).find_map(|item| match item {
-            TimelineEntry::DateDivider { timestamp } => Some(*timestamp),
-            TimelineEntry::Event(event) => Some(event.timestamp),
-            _ => None,
-        });
-        let Some(day) = day else { return };
-        self.sticky_date.label = Some(format::day(day).into());
+        self.sticky_date.shown = true;
         self.sticky_date.fade = None;
         self.sticky_date.timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(STICKY_DATE_HOLD).await;
@@ -937,7 +928,7 @@ impl ChatView {
             .ok();
             cx.background_executor().timer(STICKY_DATE_FADE).await;
             this.update(cx, |this, cx| {
-                this.sticky_date.label = None;
+                this.sticky_date.shown = false;
                 this.sticky_date.fade = None;
                 cx.notify();
             })
@@ -976,8 +967,23 @@ impl ChatView {
         Some(motion::fade_in("jump-to-latest-in", motion::QUICK, button).into_any_element())
     }
 
-    fn sticky_date(&self) -> Option<AnyElement> {
-        let label = self.sticky_date.label.clone()?;
+    /// The day of the row on top: its message's, or the date line's it is.
+    /// Past the last row (the list is about to snap to its end), the newest.
+    fn top_day(&self, cx: &App) -> Option<u64> {
+        let top = self.scroller.read(cx).logical_scroll_top().item_ix;
+        let day = |item: &TimelineEntry| match item {
+            TimelineEntry::DateDivider { timestamp } => Some(*timestamp),
+            TimelineEntry::Event(event) => Some(event.timestamp),
+            _ => None,
+        };
+        self.items.iter().skip(top).find_map(day).or_else(|| self.items.iter().rev().find_map(day))
+    }
+
+    fn sticky_date(&self, cx: &App) -> Option<AnyElement> {
+        if !self.sticky_date.shown {
+            return None;
+        }
+        let label: SharedString = format::day(self.top_day(cx)?).into();
         let pill = div()
             .absolute()
             .top_2()
@@ -1068,7 +1074,11 @@ impl ChatView {
     fn page_done(&mut self, loaded: bool, cx: &mut Context<Self>) {
         self.paging = None;
         self.landing = None;
-        if self.pending_reveal.is_some() || self.pending_date.is_some() || self.pending_restore.is_some() {
+        if self.pending_reveal.is_some()
+            || self.pending_date.is_some()
+            || self.pending_restore.is_some()
+            || self.pending_unread.is_some()
+        {
             self.continue_reveal(loaded, cx);
         }
         cx.notify();
@@ -1083,6 +1093,7 @@ impl ChatView {
             self.pending_date = None;
             self.pending_reveal = None;
             self.pending_restore = None;
+            self.pending_unread = None;
             self.opening_at_message = false;
             self.flash_error(t!("chat-load-older-failed"), cx);
         }
@@ -1139,6 +1150,7 @@ impl ChatView {
     /// Scroll back to `spot` once its part is loaded, unless a message came
     /// in since: then the chat stays at its end.
     pub fn restore(&mut self, spot: ScrollSpot, cx: &mut Context<Self>) {
+        self.pending_unread = None;
         self.pending_restore = Some((spot, 0));
         self.try_restore(cx);
     }
@@ -1172,6 +1184,37 @@ impl ChatView {
         self.paginate(cx);
     }
 
+    /// Opened with unread messages: put the unread line, and the oldest
+    /// unread message under it, at the top of the view, loading older
+    /// history until the line shows up.
+    fn try_unread(&mut self, cx: &mut Context<Self>) {
+        let Some((unread, pages)) = self.pending_unread else { return };
+        if self.timeline.is_none() {
+            return;
+        }
+        if let Some(ix) = self.items.iter().position(|item| matches!(item, TimelineEntry::ReadMarker)) {
+            self.pending_unread = None;
+            if self.rows.unread_line {
+                self.scroller.update(cx, |s, cx| s.scroll_to_item(ix, cx));
+            }
+            return;
+        }
+        if self.paging.is_some() {
+            return;
+        }
+        // With more messages loaded than were unread, the line would be among
+        // them. It isn't when they were read elsewhere, which moves the count
+        // but not the line: the chat stays at its end.
+        let messages =
+            self.items.iter().filter(|item| item.as_event().is_some_and(|event| !event.is_service())).count();
+        if self.at_start || pages >= REVEAL_PAGES || messages as u64 > unread {
+            self.pending_unread = None;
+            return;
+        }
+        self.pending_unread = Some((unread, pages + 1));
+        self.paginate(cx);
+    }
+
     // Jumping to a message -------------------------------------------------
 
     /// Scroll to a message (expanding its thread), loading older history
@@ -1179,6 +1222,7 @@ impl ChatView {
     pub fn reveal(&mut self, event_id: OwnedEventId, thread_root: Option<OwnedEventId>, cx: &mut Context<Self>) {
         self.pending_reveal = None;
         self.pending_restore = None;
+        self.pending_unread = None;
         // Before its first rows arrive, a chat is opening at this message.
         self.opening_at_message = self.timeline.is_none();
         if thread_root.is_some() {
@@ -1248,6 +1292,7 @@ impl ChatView {
     }
 
     fn try_reveal(&mut self, cx: &mut Context<Self>) {
+        self.try_unread(cx);
         self.try_restore(cx);
         self.try_reveal_date(cx);
         let Some((event_id, thread_root, pages)) = self.pending_reveal.clone() else { return };
@@ -3547,7 +3592,7 @@ impl Render for ChatView {
                     .children(self.calendar_panel(cx).map(|panel| {
                         motion::fade_in("calendar", motion::QUICK, div().absolute().top_2().right_2().child(panel))
                     }))
-                    .children(self.sticky_date())
+                    .children(self.sticky_date(cx))
                     .children(self.jump_to_latest(cx))
                     // Below the date, when both show.
                     .when(self.paging.is_some(), |this| {

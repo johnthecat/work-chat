@@ -36,6 +36,10 @@ const ROW_ESTIMATE: gpui::Pixels = px(56.);
 /// a frame. gpui-base's bounce waits as long.
 const STREAM_GAP: Duration = Duration::from_millis(250);
 
+/// The reader scrolled the list (a wheel, a trackpad, its bounce), as
+/// opposed to it moving for rows that came in or a jump asked for in code.
+pub struct Scrolled;
+
 /// The list's scrolling state; the rows themselves stay with the caller,
 /// who renders them by index.
 pub struct ScrollerState {
@@ -45,6 +49,8 @@ pub struct ScrollerState {
     /// depends on their heights ([`Self::needs_more_above`]) changes then.
     unsettled: Rc<Cell<bool>>,
 }
+
+impl gpui::EventEmitter<Scrolled> for ScrollerState {}
 
 impl ScrollerState {
     /// A list of `item_count` rows that follows its newest one.
@@ -57,10 +63,15 @@ impl ScrollerState {
         list.set_scroll_handler(move |_, _, cx| {
             let state = state.clone();
             cx.defer(move |cx| {
-                state.update(cx, |_, cx| cx.notify()).ok();
+                state.update(cx, Self::scrolled).ok();
             });
         });
         Self { list, fling: Rc::default(), unsettled: Rc::default() }
+    }
+
+    fn scrolled(&mut self, cx: &mut Context<Self>) {
+        cx.emit(Scrolled);
+        cx.notify();
     }
 
     /// Whether the reader has scrolled away from the newest rows.
@@ -226,12 +237,22 @@ fn fling_stop(list: ListState, fling: Rc<Cell<Fling>>) -> impl IntoElement {
 /// Renders the row at an index.
 type RenderRow = Box<dyn FnMut(usize, &mut Window, &mut App) -> AnyElement>;
 
-/// Tells the state's observers once the rows that came in are laid out: it
-/// comes after the list, so the list has laid out by its turn.
-fn settled(state: WeakEntity<ScrollerState>, unsettled: Rc<Cell<bool>>) -> impl IntoElement {
+/// Tells the state's observers once the rows that came in are laid out, and
+/// when layout moved the top row off `asked_top`, the one it had before
+/// (a jump near the end is clamped to it, the followed end snaps to its
+/// newest row), so what they show of [`ScrollerState::logical_scroll_top`]
+/// is never left behind. It comes after the list, so the list has laid out
+/// by its turn.
+fn settled(
+    state: WeakEntity<ScrollerState>,
+    list: ListState,
+    asked_top: usize,
+    unsettled: Rc<Cell<bool>>,
+) -> impl IntoElement {
     canvas(
         move |_, window, cx| {
-            if unsettled.replace(false) {
+            let moved = list.logical_scroll_top().item_ix != asked_top;
+            if unsettled.replace(false) | moved {
                 window.defer(cx, move |_, cx| {
                     state.update(cx, |_, cx| cx.notify()).ok();
                 });
@@ -279,6 +300,7 @@ impl RenderOnce for Scroller {
             let state = self.state.read(cx);
             (state.list.clone(), state.fling.clone(), state.unsettled.clone())
         };
+        let asked_top = list_state.logical_scroll_top().item_ix;
         let mut renderer = self.renderer;
         // The padding at the ends goes on the first and the last rows: a
         // list measures how far it scrolls by its rows alone.
@@ -308,12 +330,12 @@ impl RenderOnce for Scroller {
                 gpui_base::ScrollBounce::new((self.id.clone(), "bounce"), &list_state, rows).on_scroll({
                     let state = self.state.downgrade();
                     move |_, cx| {
-                        state.update(cx, |_, cx| cx.notify()).ok();
+                        state.update(cx, ScrollerState::scrolled).ok();
                     }
                 }),
             )
             .vertical_scrollbar(&list_state)
-            .child(settled(self.state.downgrade(), unsettled));
+            .child(settled(self.state.downgrade(), list_state.clone(), asked_top, unsettled));
 
         div().id(self.id).relative().size_full().min_h_0().overflow_hidden().child(viewport).refine_style(&self.style)
     }
@@ -321,7 +343,60 @@ impl RenderOnce for Scroller {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{AppContext as _, Render, TestAppContext};
+
     use super::*;
+
+    /// 50 rows, 40 px each.
+    struct Rows(Entity<ScrollerState>);
+
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Scroller::new("rows", self.0.clone(), |_, _, _| div().h(px(40.))).size_full()
+        }
+    }
+
+    /// A chat opening: its rows come in, and before they are first drawn,
+    /// it jumps to one of them (the oldest unread message). It stays there.
+    #[gpui::test]
+    fn a_jump_before_the_first_layout_stays(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let state = cx.new(|cx| ScrollerState::new(0, cx));
+        let (_, cx) = cx.add_window_view(|_, _| Rows(state.clone()));
+        cx.run_until_parked();
+
+        state.update(cx, |state, cx| {
+            state.reset(50, cx);
+            state.scroll_to_item(10, cx);
+        });
+        for _ in 0..3 {
+            cx.run_until_parked();
+        }
+
+        assert_eq!(state.read_with(cx, |state, _| state.logical_scroll_top().item_ix), 10);
+    }
+
+    /// A jump to a row near the end can't put it on top: layout clamps the
+    /// list to its end instead. Observers hear of the top it was clamped to.
+    #[gpui::test]
+    fn observers_hear_where_layout_put_the_top(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let state = cx.new(|cx| ScrollerState::new(50, cx));
+        let (_, cx) = cx.add_window_view(|_, _| Rows(state.clone()));
+        cx.run_until_parked();
+        let seen = Rc::new(Cell::new(None));
+        cx.update(|_, cx| {
+            let seen = seen.clone();
+            cx.observe(&state, move |state, cx| seen.set(Some(state.read(cx).logical_scroll_top().item_ix))).detach();
+        });
+
+        state.update(cx, |state, cx| state.scroll_to_item(49, cx));
+        cx.run_until_parked();
+
+        let top = state.read_with(cx, |state, _| state.logical_scroll_top().item_ix);
+        assert!(top < 49, "clamped to the end");
+        assert_eq!(seen.get(), Some(top));
+    }
 
     /// A fling's momentum stops at the end it ran into; the next gesture,
     /// a pause, and a wheel, scroll as usual.
