@@ -1079,6 +1079,11 @@ impl MainView {
                 })
             }
             ProfileEvent::Report(user_id) => this.report(EditTarget::ReportUser(user_id.clone()), window, cx),
+            ProfileEvent::ViewPhoto { photo, name } => {
+                let item = MediaItem::picture(photo.clone(), name.clone());
+                let photo = GalleryItem { item, is_video: false, sender_name: name.clone(), timestamp: 0 };
+                this.open_viewer(vec![photo], 0, window, cx);
+            }
             ProfileEvent::RoomSettings(room_id) => {
                 let (session, room_id) = (this.session.clone(), room_id.clone());
                 let dialog = cx.new(|cx| RoomSettingsDialog::new(session, room_id, window, cx));

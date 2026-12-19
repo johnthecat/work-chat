@@ -335,6 +335,21 @@ pub struct MediaItem {
 }
 
 impl MediaItem {
+    /// A picture known only by its file, as a profile photo is.
+    pub fn picture(media: Media, filename: String) -> Self {
+        Self {
+            media,
+            thumbnail: None,
+            filename,
+            mimetype: None,
+            caption: None,
+            width: None,
+            height: None,
+            size_bytes: None,
+            duration_secs: None,
+        }
+    }
+
     /// The file alone; what its message tells besides is filled in after.
     fn new(source: &matrix_sdk::ruma::events::room::MediaSource, filename: &str, caption: Option<&str>) -> Self {
         Self {

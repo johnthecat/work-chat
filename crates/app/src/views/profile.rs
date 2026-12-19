@@ -1,7 +1,8 @@
 //! Right-hand panel with a user's or a room's profile.
 
 use gpui::{
-    Context, Div, EventEmitter, FontWeight, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task,
+    AnyElement, ClickEvent, Context, Div, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::scroll::ScrollableElement as _;
@@ -12,6 +13,7 @@ use gpui_component::{
 };
 use work_chat_core::{
     OwnedRoomId, OwnedUserId, Session,
+    media::Media,
     people::Person,
     rooms::{RoomDetails, UserDetails},
 };
@@ -54,6 +56,11 @@ pub enum ProfileEvent {
     RoomSettings(OwnedRoomId),
     /// Report this person to the server's admins.
     Report(OwnedUserId),
+    /// Show the person's or the room's photo whole, in the viewer.
+    ViewPhoto {
+        photo: Media,
+        name: String,
+    },
 }
 
 /// Members listed before "Show all".
@@ -411,7 +418,7 @@ impl ProfilePanel {
             .child(
                 // A panel, not a page: the name at heading size.
                 ui::hero(
-                    avatar(user.id.as_str(), &name, user.avatar.as_ref(), px(110.), cx),
+                    photo(user.id.as_str(), &name, user.avatar.as_ref(), cx),
                     div().text_heading().child(super::name::short(&name)),
                 )
                 .py_4()
@@ -463,7 +470,7 @@ impl ProfilePanel {
             .p_4()
             .child(
                 ui::hero(
-                    avatar(room.id.as_str(), &room.name, room.avatar.as_ref(), px(110.), cx),
+                    photo(room.id.as_str(), &room.name, room.avatar.as_ref(), cx),
                     div().text_heading().child(room.name.clone()),
                 )
                 .py_4()
@@ -539,6 +546,25 @@ impl Render for ProfilePanel {
             .child(header)
             .child(body)
     }
+}
+
+/// The photo at the top of the panel. Pressed, it shows whole in the
+/// viewer.
+fn photo(id: &str, name: &str, media: Option<&Media>, cx: &mut Context<ProfilePanel>) -> AnyElement {
+    let picture = avatar(id, name, media, px(110.), cx);
+    let Some(media) = media.cloned() else { return picture.into_any_element() };
+    let name = name.to_owned();
+    div()
+        .id("profile-photo")
+        .rounded_full()
+        .cursor_pointer()
+        .child(picture)
+        .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+            if event.standard_click() {
+                cx.emit(ProfileEvent::ViewPhoto { photo: media.clone(), name: name.clone() });
+            }
+        }))
+        .into_any_element()
 }
 
 /// How a chat is protected, in words.

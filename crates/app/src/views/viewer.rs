@@ -776,7 +776,8 @@ impl Render for MediaViewer {
         let controls = self.controls(cx);
         let has_prev = self.index > 0;
         let has_next = self.index + 1 < self.gallery.len();
-        let when = format::day_time(current.timestamp);
+        // A profile photo has no time of its own.
+        let when = (current.timestamp > 0).then(|| format::day_time(current.timestamp));
         let (index, total) = (self.index + 1, self.gallery.len());
         let counter = (total > 1).then(|| t!("viewer-counter", index = index, total = total));
         let zoomed = self.zoom > 1.;
@@ -796,7 +797,7 @@ impl Render for MediaViewer {
             .on_key_down(cx.listener(Self::on_key))
             .child(
                 header
-                    .child(v_flex().flex_1().min_w_0().child(sender).child(muted(when)))
+                    .child(v_flex().flex_1().min_w_0().child(sender).children(when.map(muted)))
                     .children(counter.map(muted))
                     .when(zoomed, |this| this.child(muted(format!("{:.0}%", self.zoom * 100.))))
                     .child(night_button(zoom_id, zoom_icon, cx, |this, cx| {
