@@ -1,4 +1,5 @@
-//! Left side: the folder rail (all chats, people, spaces) and the chat list.
+//! The chat list, beside the folder rail (all chats, people, spaces) that
+//! picks what it shows.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -34,7 +35,6 @@ use super::resizable::ResizablePanel;
 use super::{
     avatar::avatar,
     float::{self, ContextMenuExt as _},
-    rail,
     room_menu::{self, RoomAction},
     ui::{self, ListItem},
 };
@@ -955,9 +955,6 @@ impl ChatList {
 
 impl Render for ChatList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.mode == ListMode::Hidden {
-            return self.frame(div().into_any_element(), window, cx);
-        }
         let rooms = self.visible(cx);
         if !self.search.read(cx).value().trim().is_empty() {
             let search = self.search_view(&rooms, cx).into_any_element();
@@ -1069,23 +1066,21 @@ impl ChatList {
         });
     }
 
-    /// The space the rail and the list take beside the chat. The list is
-    /// drawn as a cached view, redrawn only when it changes rather than with
-    /// everything else in the window, and such a view must be given its size.
+    /// The space the list takes beside the chat. The list is drawn as a
+    /// cached view, redrawn only when it changes rather than with everything
+    /// else in the window, and such a view must be given its size.
     pub fn layout(&self, viewport: Pixels) -> gpui::StyleRefinement {
         let style = gpui::StyleRefinement::default().h_full();
         match self.mode {
-            ListMode::Hidden => style.flex_none().w(px(rail::WIDTH)),
             ListMode::Fill => style.flex_1().min_w_0(),
-            ListMode::Column => style.flex_none().w(px(rail::WIDTH) + self.column_width(viewport)),
+            ListMode::Column => style.flex_none().w(self.column_width(viewport)),
         }
     }
 
     /// Fills the space `layout` gives.
     fn frame(&mut self, content: gpui::AnyElement, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
-        let frame = h_flex().size_full().child(rail::render(self, window, cx));
+        let frame = h_flex().size_full();
         match self.mode {
-            ListMode::Hidden => frame,
             ListMode::Fill => frame.child(self.panel(content, div().flex_1().min_w_0().h_full(), cx)),
             ListMode::Column => {
                 let list = cx.entity().downgrade();

@@ -2,10 +2,12 @@
 //!
 //! ```text
 //! AppView ── LoginView
-//!         └─ MainView ─┬─ rail (folders: all chats, people, spaces)
-//!                      ├─ ChatList
-//!                      ├─ ChatView (header, timeline, composer)
-//!                      ├─ ProfilePanel (user or room)
+//!         └─ MainView ─┬─ Rail (folders: all chats, people, spaces)
+//!                      ├─ the columns that fit, side by side; the rest
+//!                      │  are pages of a Navigation stack:
+//!                      │    ChatList
+//!                      │    ChatView (header, timeline, composer)
+//!                      │    ProfilePanel (user or room)
 //!                      ├─ media viewer overlay
 //!                      └─ verification dialog overlay
 //! ```
@@ -26,6 +28,7 @@ pub(crate) mod main_view;
 mod message;
 mod modal;
 mod name;
+mod navigation;
 mod notice;
 mod people_picker;
 mod profile;

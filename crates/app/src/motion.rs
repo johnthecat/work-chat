@@ -13,14 +13,14 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationElement, AnimationExt as _, ElementId, IntoElement, Pixels, Styled, Window, ease_out_quint, px,
+    Animation, AnimationElement, AnimationExt as _, ElementId, IntoElement, Styled, Window, ease_out_quint, px,
 };
 
 /// Appearing: menus, banners, messages, toasts.
 pub const QUICK: Duration = Duration::from_millis(160);
 /// Dialogs and side panels, a touch slower as they cover more.
 pub const SOFT: Duration = Duration::from_millis(200);
-/// A column pushed on or taken off a narrow window, as on a phone.
+/// A page pushed on or taken off a navigation stack, as on a phone.
 pub const PUSH: Duration = Duration::from_millis(280);
 /// How far something rising travels.
 const RISE: f32 = 6.;
@@ -128,14 +128,6 @@ pub fn progress(start: Instant, duration: Duration, window: &mut Window) -> f32 
 /// the right edge. Only for elements in the flow.
 pub fn slid_in<E: Styled>(element: E, progress: f32) -> E {
     element.relative().left(px(travel(SLIDE) * (1. - progress))).opacity(progress)
-}
-
-/// How far from its place a column pushed on or taken off a narrow window
-/// is, `progress` along its slide across `width`: from `from` pixels in
-/// to its place, or (`out`) out past the right edge.
-pub fn slide_across(progress: f32, width: Pixels, from: f32, out: bool) -> f32 {
-    let to = if out { f32::from(width) } else { 0. };
-    from + (to - from) * progress
 }
 
 /// A slow, endless breathing of opacity: something is going on (recording,

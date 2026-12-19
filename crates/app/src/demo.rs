@@ -21,6 +21,10 @@ const SHOT_SIZE: (f32, f32) = (1280., 820.);
 /// smallest width, one column at a time.
 const NARROW_SIZE: (f32, f32) = (480., 820.);
 
+/// Room for the list and a chat side by side, not for the info panel too:
+/// it goes over the chat, the list staying.
+const MEDIUM_SIZE: (f32, f32) = (1000., 820.);
+
 /// How long a screen gets to settle (load pictures, scroll, fade in)
 /// before its screenshot.
 const SETTLE: Duration = Duration::from_millis(2500);
@@ -58,6 +62,7 @@ const SHOTS: &[(&str, Screen, (f32, f32))] = &[
     ("info", Screen::Info("design"), SHOT_SIZE),
     ("space", Screen::Space("acme"), SHOT_SIZE),
     ("settings", Screen::Settings, SHOT_SIZE),
+    ("medium-info", Screen::Info("design"), MEDIUM_SIZE),
     ("narrow-list", Screen::List, NARROW_SIZE),
     ("narrow-chat", Screen::Chat("design"), NARROW_SIZE),
     ("narrow-info", Screen::Info("design"), NARROW_SIZE),

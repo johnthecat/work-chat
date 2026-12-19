@@ -23,12 +23,14 @@ use super::{
     room_menu::RoomAction,
     ui,
 };
-use crate::runtime;
 use crate::theme::TextScale as _;
+use crate::{runtime, theme};
 
 pub enum PreviewEvent {
     /// The user is in the room now: open the chat.
     Open(OwnedRoomId),
+    /// Its back button, over the chat list: back to the list.
+    Back,
 }
 
 /// Where the preview came from.
@@ -50,6 +52,8 @@ pub struct RoomPreview {
     busy: Option<String>,
     error: Option<SharedString>,
     opened: bool,
+    /// Whether it is a page over the chat list, with a back button to it.
+    back: bool,
     _observe: Subscription,
 }
 
@@ -77,6 +81,7 @@ impl RoomPreview {
             busy: None,
             error: None,
             opened: false,
+            back: false,
             _observe: observe,
         };
         match source {
@@ -88,6 +93,13 @@ impl RoomPreview {
             PreviewSource::Link { room, via } => this.load_link(room, via, cx),
         }
         this
+    }
+
+    pub fn set_back(&mut self, back: bool, cx: &mut Context<Self>) {
+        if self.back != back {
+            self.back = back;
+            cx.notify();
+        }
     }
 
     pub fn room_id(&self) -> Option<OwnedRoomId> {
@@ -207,7 +219,20 @@ impl RoomPreview {
 }
 
 impl Render for RoomPreview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // It has no header of its own to go back from.
+        let back = self.back.then(|| {
+            let back = super::layout::back_button("preview-back")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(PreviewEvent::Back)));
+            div().absolute().top_2().left_2().child(back)
+        });
+        let content = self.content(window, cx);
+        div().relative().size_full().bg(theme::chat_bg()).child(content).children(back)
+    }
+}
+
+impl RoomPreview {
+    fn content(&mut self, _: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(card) = &self.card else {
             let state = match &self.error {
                 _ if self.loading => ui::waiting(t!("common-loading")),
