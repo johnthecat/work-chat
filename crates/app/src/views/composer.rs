@@ -2,9 +2,9 @@
 //! to or edits, files to send with it, a voice message being recorded, and
 //! people to mention.
 //!
-//! A view of its own, drawn cached by the chat ([`super::chat::ChatView`]):
-//! its cursor blinks twice a second, and only this bar is drawn again for it,
-//! never the messages.
+//! A view of its own beside the messages in the chat
+//! ([`super::chat::ChatView`]): its cursor blinks twice a second, and that
+//! draws this bar and the chat around it again, never the messages.
 
 use std::{
     path::PathBuf,

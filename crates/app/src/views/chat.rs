@@ -1,7 +1,8 @@
 //! One open room: the header, the bars and panels around the messages, and
 //! the dialogs over them. The messages ([`TimelineView`]) and the bar to
-//! write in ([`ComposerView`]) are views of their own, drawn cached: what
-//! changes in one never redraws the other.
+//! write in ([`ComposerView`]) are views of their own. The messages are
+//! drawn cached: the composer's cursor blinking, or anything here changing,
+//! never redraws them.
 
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
@@ -150,7 +151,8 @@ pub struct ChatView {
     session: Session,
     /// The messages, cached: the shell and the composer redraw without them.
     timeline: Entity<TimelineView>,
-    /// The bar to write in, cached: its cursor blinking redraws only it.
+    /// The bar to write in. Not cached: its height follows its content, and
+    /// a cached view must be given its size.
     composer: Entity<ComposerView>,
     /// Names of the people typing right now.
     typing: Vec<String>,
@@ -1387,7 +1389,7 @@ impl Render for ChatView {
                     .flex_none()
                     .map(theme::bottom_bar)
                     .children(self.identity_banner(cx))
-                    .child(self.composer.clone().cached(StyleRefinement::default().w_full())),
+                    .child(self.composer.clone()),
             );
         div().size_full().relative().child(chat).children(history).children(self.poll_dialog.clone())
     }
