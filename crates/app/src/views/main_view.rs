@@ -1323,7 +1323,7 @@ impl Render for MainView {
             Column::List => Some(Page::cached(self.chat_list.clone())),
             Column::Pane if pane_is_chat => Some(Page::new(pane.clone())),
             Column::Pane => Some(Page::cached(pane.clone())),
-            Column::Info => self.profile.clone().map(Page::new),
+            Column::Info => self.profile.clone().map(Page::cached),
         };
         let pages = arrangement.stack.iter().filter_map(page).collect();
         let beside: Vec<(Column, gpui::AnyElement)> = (arrangement.beside.iter())
@@ -1332,7 +1332,11 @@ impl Render for MainView {
                     Column::List => self.chat_list.clone().cached(list_layout.clone()).into_any_element(),
                     Column::Pane if pane_is_chat => pane.clone().into_any_element(),
                     Column::Pane => pane.clone().cached(full()).into_any_element(),
-                    Column::Info => self.profile.clone()?.into_any_element(),
+                    Column::Info => {
+                        let profile = self.profile.clone()?;
+                        let layout = profile.read(cx).layout();
+                        profile.cached(layout).into_any_element()
+                    }
                 };
                 Some((*column, view))
             })

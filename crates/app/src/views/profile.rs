@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Task,
     UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use gpui_component::scroll::ScrollableElement as _;
@@ -267,6 +267,15 @@ impl ProfilePanel {
         .detach();
     }
 
+    /// The space the panel takes. It is drawn as a cached view, redrawn
+    /// only when it changes rather than with everything else in the window
+    /// (the chat beside it, whose cursor blinks), and such a view must be
+    /// given its size.
+    pub fn layout(&self) -> StyleRefinement {
+        let style = StyleRefinement::default().h_full();
+        if self.fills { style.flex_1().min_w_0() } else { style.w(px(PROFILE_WIDTH)).flex_none() }
+    }
+
     pub fn set_fills(&mut self, fills: bool, cx: &mut Context<Self>) {
         if self.fills != fills {
             self.fills = fills;
@@ -275,6 +284,8 @@ impl ProfilePanel {
     }
 
     pub fn new(session: Session, target: ProfileTarget, cx: &mut Context<Self>) -> Self {
+        // Cached: its photos and the members' faces redraw it as they arrive.
+        cx.observe(&crate::media::MediaCache::global(cx), |_, _, cx| cx.notify()).detach();
         let own_user = session.user_id();
         let session_for_actions = session.clone();
         let members_task = match &target {
@@ -542,7 +553,8 @@ impl Render for ProfilePanel {
             .bg(theme::panel_bg())
             .border_l_1()
             .border_color(theme::divider())
-            .map(|this| if self.fills { this.flex_1().min_w_0() } else { this.w(px(PROFILE_WIDTH)).flex_none() })
+            // Fills the space `layout` gives.
+            .size_full()
             .child(header)
             .child(body)
     }
