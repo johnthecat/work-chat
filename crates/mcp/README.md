@@ -19,8 +19,7 @@ user's homeserver only.
   app.
 - Identifiers: rooms, people and messages are named by Matrix links
   (`https://matrix.to/#/…` or `matrix:` URIs), the same links people share.
-- Off by default. The user turns it on in **Settings → Privacy and
-  security → AI agents**.
+- Off by default: the app runs it only while the user has turned it on.
 
 Contents:
 
@@ -39,7 +38,7 @@ Contents:
 
 ## Connecting an agent
 
-Settings shows the server's address. The port is picked the first time the
+The app shows the server's address. The port is picked the first time the
 server starts and kept in the settings (`ai_agents_port`), so agents keep
 working across restarts.
 
@@ -266,8 +265,7 @@ Only `send_message` posts to a room. No tool joins a room or marks
 anything as read. Reading messages loads history from the homeserver as needed, at most
 10 pages of 50 events per call.
 
-Rooms the user hid from agents (**Settings → AI agents → Rooms hidden
-from agents**) are left out of every tool, as if
+Rooms the user hid from agents are left out of every tool, as if
 the user weren't in them: lists, searches and spaces skip them, and a
 tool given one fails with `the user has hidden this room from AI agents`.
 
@@ -603,8 +601,7 @@ voice message, file or sticker. Messages from the other tools describe
 their file (`attachment`: name, type, size) but never include it, so this
 is how an agent looks at a screenshot or reads a document.
 
-Only while **Settings → AI agents → Agents may download files** is on. It
-is off by default; while it is off, the tool fails with `the user hasn't
+Only while the user lets agents download files. That is off by default; while it is off, the tool fails with `the user hasn't
 let agents download files, images or other media; they can in Work Chat:
 Settings > AI agents`. The switch is kept in the OS keychain with the
 list of agents, like the sending choice.
@@ -675,8 +672,8 @@ Result: `{ opened, room_id, event_id, user_id }`. `opened` is `room`,
 
 ### `send_message`
 
-Posts a message to a room the user is in, as the user, where **Settings → AI
-agents → Agents may send messages to** allows:
+Posts a message to a room the user is in, as the user, where the user's
+choice allows:
 
 | Choice | Agents may send to |
 | --- | --- |
@@ -1063,7 +1060,7 @@ These errors are sent back to the `redirect_uri`:
   can't refresh; nobody can be approved while signed out (503).
 - If the keychain can't save the new agent, the exchange fails with
   `temporarily_unavailable` (503): an agent is let in only if it can be
-  let go again after a restart. Settings show the error.
+  let go again after a restart. `Authority::save_error` reports why.
 
 Errors (status 400): `invalid_request`, `invalid_grant`, `invalid_target`,
 `unsupported_grant_type`.
@@ -1086,14 +1083,13 @@ always answers `200`.
 - Only SHA-256 hashes of tokens are stored.
 - Access tokens and codes are kept only in memory, so they don't survive a
   restart. Agents refresh.
-- **Forget** in Settings ([`Authority::forget`]) ends an agent's access at
-  once.
+- Forgetting an agent ([`Authority::forget`]) ends its access at once.
 
 ## Request log
 
 Every request from an agent with a valid token is written to that agent's
 own log: `agent-logs/<agent-id>.log` in the app's data folder, readable only
-by the user. Settings opens it with **Log**. One JSON object per line:
+by the user. One JSON object per line:
 
 ```json
 {"time":"2026-12-11T23:09:41.120+01:00","agent":"Claude Code","verified_host":null,"agent_id":"…"}
@@ -1143,7 +1139,7 @@ http::serve(listener, server, authority.clone(), log).await?;
 | [`Backend`] | What the tools read and do: a method per tool, taking its input and returning its result. [`SessionBackend`] is the app's; tests use a fake |
 | [`Server`] | Answers one JSON-RPC request (`Server::request`) |
 | [`http::serve`] | The axum server: `/mcp` and the OAuth endpoints |
-| [`Authority`] | The authorization server: clients, approvals, tokens, and what agents may do. `agents()`, `forget()`, `permissions()`, `set_files()`, `set_sending()`, `hidden_rooms()`, `hide_rooms()`, `show_room()`, `save_error()` and `changes()` back Settings |
+| [`Authority`] | The authorization server: clients, approvals, tokens, and what agents may do. `agents()`, `forget()`, `permissions()`, `set_files()`, `set_sending()`, `hidden_rooms()`, `hide_rooms()`, `show_room()`, `save_error()` and `changes()` back the app's controls |
 | [`Permissions`] | Where agents may send ([`Sending`]) and the rooms hidden from them |
 | [`Vault`] | Where the list of agents is kept (the app uses the keychain) |
 | [`ConsentRequest`] | One approval to ask the user about. Dropping its `reply` means no |
