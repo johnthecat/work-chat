@@ -1460,6 +1460,16 @@ impl MainView {
         self.viewer.as_ref().map(|(handle, _)| *handle)
     }
 
+    pub(crate) fn demo_open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_at(Some(section), window, cx);
+    }
+
+    pub(crate) fn demo_settings_to_bottom(&self, cx: &mut Context<Self>) {
+        if let Some((_, view)) = &self.settings {
+            view.update(cx, |view, cx| view.demo_scroll_to_bottom(cx)).ok();
+        }
+    }
+
     pub(crate) fn demo_settings_window(&self) -> Option<AnyWindowHandle> {
         self.settings.as_ref().map(|(handle, _)| *handle)
     }

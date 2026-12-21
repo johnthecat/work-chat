@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, Window, WindowOptions, div, prelude::FluentBuilder as _, px,
     relative, size,
 };
@@ -235,6 +235,8 @@ pub struct SettingsView {
     /// The same for the kept messages and their search index.
     message_cache_size: Option<u64>,
     clearing_messages: bool,
+    /// Where the page is scrolled to: back at the top for each section.
+    page_scroll: ScrollHandle,
     /// Dialogs over this window: chats being picked (the rooms to hide from
     /// agents), a password or passphrase asked for, a device being linked.
     chat_picker: Option<Entity<ForwardDialog>>,
@@ -297,6 +299,7 @@ impl SettingsView {
             clearing_cache: false,
             message_cache_size: None,
             clearing_messages: false,
+            page_scroll: ScrollHandle::new(),
             chat_picker: None,
             secret: None,
             link_device: None,
@@ -312,9 +315,17 @@ impl SettingsView {
 
     pub fn show(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
+        self.page_scroll.set_offset(Point::default());
         if section == Section::Storage {
             self.load_cache_size(cx);
         }
+        cx.notify();
+    }
+
+    /// The end of the page in view, as the demo's screenshot of it wants.
+    #[cfg(feature = "demo")]
+    pub fn demo_scroll_to_bottom(&self, cx: &mut Context<Self>) {
+        self.page_scroll.scroll_to_bottom();
         cx.notify();
     }
 
@@ -1125,8 +1136,7 @@ impl Render for SettingsView {
         let section = self.section;
         let page = self.page(window, cx);
         let title = div().text_title().font_weight(FontWeight::SEMIBOLD).child(section.title());
-        // Its own scroll for each section, starting at the top.
-        let scroll = v_flex().flex_1().px_6().py_5().gap_5();
+        let scroll = v_flex().size_full().px_6().py_5().gap_5();
         let content = v_flex()
             .relative()
             .flex_1()
@@ -1136,10 +1146,18 @@ impl Render for SettingsView {
             // At their own height: a page taller than the window scrolls
             // rather than squeezing them.
             .child(
-                scroll
-                    .children(page.into_iter().map(|block| div().flex_none().child(block)))
-                    .overflow_y_scrollbar()
-                    .id(("settings-page", section as usize)),
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        scroll
+                            .children(page.into_iter().map(|block| div().flex_none().child(block)))
+                            .id("settings-page")
+                            .overflow_y_scroll()
+                            .track_scroll(&self.page_scroll),
+                    )
+                    .vertical_scrollbar(&self.page_scroll),
             );
         let body = h_flex()
             .size_full()

@@ -126,7 +126,7 @@ fn start(cx: &mut App) {
     let authority = agents
         .authority
         .get_or_insert_with(|| {
-            let authority = Authority::new(Box::new(Keychain), mpsc::unbounded_channel().0);
+            let authority = Authority::new(vault(), mpsc::unbounded_channel().0);
             authority.set_account(agents.session.borrow().as_ref().map(|session| session.user_id().to_string()));
             authority
         })
@@ -191,9 +191,27 @@ fn start(cx: &mut App) {
     }
 }
 
+/// Where the list of agents is kept: the OS credential store; in the demo,
+/// memory, starting with a few agents let in.
+fn vault() -> Box<dyn work_chat_mcp::Vault> {
+    #[cfg(feature = "demo")]
+    let vault = crate::demo::agents();
+    #[cfg(not(feature = "demo"))]
+    let vault = Box::new(Keychain);
+    vault
+}
+
+/// How many agents are let in, once the server has loaded them.
+#[cfg(feature = "demo")]
+pub fn agents_count(cx: &App) -> usize {
+    cx.global::<Agents>().authority.as_ref().map_or(0, |authority| authority.agents().len())
+}
+
 /// The list of agents, in the OS credential store.
+#[cfg(not(feature = "demo"))]
 struct Keychain;
 
+#[cfg(not(feature = "demo"))]
 impl work_chat_mcp::Vault for Keychain {
     fn load(&self) -> anyhow::Result<Option<Vec<u8>>> {
         work_chat_core::load_agents()

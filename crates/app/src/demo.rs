@@ -4,14 +4,18 @@
 //! look, saves a screenshot of the window for each, and quits:
 //! scripts/screenshots.sh.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::Mutex,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::Context as _;
 
 use gpui::{App, AppContext as _, AsyncWindowContext, Bounds, Entity, Window, WindowBounds, px, size};
 use work_chat_core::{OwnedRoomId, settings::ThemeChoice};
 
-use crate::views::main_view::MainView;
+use crate::views::{main_view::MainView, settings::Section};
 
 /// The window's size in screenshots, in points (pixels are twice that on
 /// a Retina display).
@@ -24,6 +28,10 @@ const NARROW_SIZE: (f32, f32) = (480., 820.);
 /// Room for the list and a chat side by side, not for the info panel too:
 /// it goes over the chat, the list staying.
 const MEDIUM_SIZE: (f32, f32) = (1000., 820.);
+
+/// The settings window's height for the AI agents page, in points, where
+/// the display has room.
+const AGENTS_HEIGHT: f32 = 1000.;
 
 /// How long a screen gets to settle (load pictures, scroll, fade in)
 /// before its screenshot.
@@ -46,6 +54,8 @@ enum Screen {
     Info(&'static str),
     Space(&'static str),
     Settings,
+    /// Settings at AI agents, with a couple of agents let in.
+    Agents,
     /// The chat list alone.
     List,
     /// A chat's last photo in the viewer, full screen.
@@ -62,6 +72,7 @@ const SHOTS: &[(&str, Screen, (f32, f32))] = &[
     ("info", Screen::Info("design"), SHOT_SIZE),
     ("space", Screen::Space("acme"), SHOT_SIZE),
     ("settings", Screen::Settings, SHOT_SIZE),
+    ("agents", Screen::Agents, SHOT_SIZE),
     ("medium-info", Screen::Info("design"), MEDIUM_SIZE),
     ("narrow-list", Screen::List, NARROW_SIZE),
     ("narrow-chat", Screen::Chat("design"), NARROW_SIZE),
@@ -95,6 +106,10 @@ async fn run(main: &Entity<MainView>, dir: &std::path::Path, cx: &mut AsyncWindo
         }
         cx.background_executor().timer(Duration::from_millis(250)).await;
     }
+    // AI agents on, for their settings: the server loads the agents let in.
+    cx.update(|_, cx| crate::settings::update(cx, |settings| settings.ai_agents = true))?;
+    let agents = cx.update(|_, cx| crate::mcp::agents_count(cx))?;
+    anyhow::ensure!(agents == AGENTS.len(), "{agents} AI agents let in, not {}", AGENTS.len());
     for (look, choice) in [("night", ThemeChoice::Night), ("day", ThemeChoice::Day)] {
         for (name, screen, (width, height)) in SHOTS {
             main.update_in(cx, |main, window, cx| {
@@ -109,6 +124,7 @@ async fn run(main: &Entity<MainView>, dir: &std::path::Path, cx: &mut AsyncWindo
                     }
                     Screen::Space(slug) => main.demo_open_space(room(slug), cx),
                     Screen::Settings => main.open_settings(window, cx),
+                    Screen::Agents => main.demo_open_settings(Section::Agents, window, cx),
                     Screen::List => {}
                 }
                 // In front and focused, so the window buttons show in colour.
@@ -127,17 +143,32 @@ async fn run(main: &Entity<MainView>, dir: &std::path::Path, cx: &mut AsyncWindo
             cx.background_executor().timer(SETTLE).await;
             // Settings and the viewer are windows of their own.
             let own_window = match screen {
-                Screen::Settings => main.read_with(cx, |main, _| main.demo_settings_window()),
+                Screen::Settings | Screen::Agents => main.read_with(cx, |main, _| main.demo_settings_window()),
                 Screen::Viewer(_) => {
                     Some(main.read_with(cx, |main, _| main.demo_viewer_window()).context("the viewer didn't open")?)
                 }
                 _ => None,
             };
             let id = match own_window {
-                Some(own) if matches!(screen, Screen::Settings) => {
-                    // In front of the main window, which came forward above.
-                    cx.update(|_, cx| own.update(cx, |_, window, _| window.activate_window()))??;
+                Some(own) if matches!(screen, Screen::Settings | Screen::Agents) => {
+                    // In front of the main window, which came forward above;
+                    // the agents' page as tall as the display lets it be,
+                    // and at its end, where the agents let in are.
+                    let tall = matches!(screen, Screen::Agents);
+                    cx.update(|_, cx| {
+                        own.update(cx, |_, window, cx| {
+                            if tall && let Some(display) = window.display(cx) {
+                                let height = (display.bounds().size.height - px(80.)).min(px(AGENTS_HEIGHT));
+                                window.resize(size(window.bounds().size.width, height));
+                            }
+                            window.activate_window();
+                        })
+                    })??;
                     cx.background_executor().timer(Duration::from_millis(500)).await;
+                    if tall {
+                        main.update(cx, |main, cx| main.demo_settings_to_bottom(cx));
+                        cx.background_executor().timer(Duration::from_millis(500)).await;
+                    }
                     cx.update(|_, cx| own.update(cx, |_, window, _| window_number(window)))??
                 }
                 Some(own) => cx.update(|_, cx| own.update(cx, |_, window, _| window_number(window)))??,
@@ -162,6 +193,53 @@ async fn run(main: &Entity<MainView>, dir: &std::path::Path, cx: &mut AsyncWindo
         }
     }
     Ok(())
+}
+
+/// The AI agents let in, in the demo: name, the website that vouches for
+/// it, and how many minutes ago it was last used.
+const AGENTS: &[(&str, Option<&str>, u64)] = &[("Claude", Some("claude.ai"), 2), ("Claude Code", None, 60 * 26)];
+
+/// The list of agents, kept in memory: the agents let in, sending to
+/// personal chats only, and the escalations chat hidden.
+pub fn agents() -> Box<dyn work_chat_mcp::Vault> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let agents: Vec<_> = AGENTS
+        .iter()
+        .enumerate()
+        .map(|(ix, (name, host, minutes))| {
+            serde_json::json!({
+                "id": format!("demo-agent-{ix}"),
+                "name": name,
+                "verified_host": host,
+                "last_used_at": now - minutes * 60,
+                "account": "@alex:acme.example",
+                "client_id": format!("demo-client-{ix}"),
+                "resource": "http://127.0.0.1/mcp",
+                "created_at": now - 7 * 24 * 3600,
+                "refresh": "",
+            })
+        })
+        .collect();
+    let saved = serde_json::json!({
+        "clients": [],
+        "agents": agents,
+        "sending": "direct_chats",
+        "hidden_rooms": [room("support").to_string()],
+    });
+    Box::new(Memory(Mutex::new(saved.to_string().into_bytes())))
+}
+
+struct Memory(Mutex<Vec<u8>>);
+
+impl work_chat_mcp::Vault for Memory {
+    fn load(&self) -> anyhow::Result<Option<Vec<u8>>> {
+        Ok(Some(self.0.lock().map_err(|_| anyhow::anyhow!("poisoned"))?.clone()))
+    }
+
+    fn save(&self, bytes: &[u8]) -> anyhow::Result<()> {
+        *self.0.lock().map_err(|_| anyhow::anyhow!("poisoned"))? = bytes.to_vec();
+        Ok(())
+    }
 }
 
 /// The viewer covers its display, and goes when the main window comes
