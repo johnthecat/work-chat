@@ -1478,6 +1478,12 @@ impl MainView {
         self.open_room(&room_id, cx);
     }
 
+    pub(crate) fn demo_focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = &self.chat {
+            chat.update(cx, |chat, cx| chat.focus_composer(window, cx));
+        }
+    }
+
     pub(crate) fn demo_open_info(&mut self, room_id: OwnedRoomId, window: &mut Window, cx: &mut Context<Self>) {
         self.open_profile(ProfileTarget::Room(room_id), window, cx);
     }

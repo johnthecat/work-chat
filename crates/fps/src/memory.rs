@@ -30,16 +30,16 @@ mod platform;
 /// then falls back to the resident set — a worse number, but a present one.
 ///
 /// [`new`]: MemoryProbe::new
-pub(crate) struct MemoryProbe(platform::Probe);
+pub struct MemoryProbe(platform::Probe);
 
 impl MemoryProbe {
-    pub(crate) fn new() -> Option<Self> {
+    pub fn new() -> Option<Self> {
         platform::Probe::new().map(Self)
     }
 
     /// Private memory, in bytes, or `None` for a reading that is momentarily
     /// unavailable.
-    pub(crate) fn sample(&mut self) -> Option<u64> {
+    pub fn sample(&mut self) -> Option<u64> {
         self.0.sample()
     }
 }

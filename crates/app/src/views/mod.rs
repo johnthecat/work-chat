@@ -260,7 +260,10 @@ impl AppView {
     /// replaces this computer's copy, keys and all.
     fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(feature = "demo")]
-        let restore = work_chat_core::demo::start(crate::demo::shots_dir().is_none());
+        let restore = {
+            let bench = crate::bench::out_file().is_some();
+            work_chat_core::demo::start(crate::demo::shots_dir().is_none() && !bench, bench)
+        };
         #[cfg(not(feature = "demo"))]
         let restore = Session::restore();
         self.screen = Screen::Restoring;
@@ -320,6 +323,10 @@ impl AppView {
         #[cfg(feature = "demo")]
         if let Some(dir) = crate::demo::shots_dir() {
             crate::demo::shoot(main.clone(), dir, window, cx);
+        }
+        #[cfg(feature = "demo")]
+        if let Some(out) = crate::bench::out_file() {
+            crate::bench::run(main.clone(), out, window, cx);
         }
         crate::mcp::signed_in(session, main.downgrade(), window.window_handle(), cx);
         cx.subscribe_in(&main, window, |this, _, SignedOut { notice }, window, cx| {

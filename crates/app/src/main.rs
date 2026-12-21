@@ -8,6 +8,8 @@ mod i18n;
 mod apca;
 mod assets;
 mod audio;
+#[cfg(feature = "demo")]
+mod bench;
 mod clipboard;
 #[cfg(feature = "demo")]
 mod demo;

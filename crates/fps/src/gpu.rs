@@ -23,10 +23,10 @@ mod platform;
 ///
 /// [`new`]: GpuProbe::new
 /// [`sample`]: GpuProbe::sample
-pub(crate) struct GpuProbe(platform::Probe);
+pub struct GpuProbe(platform::Probe);
 
 impl GpuProbe {
-    pub(crate) fn new() -> Option<Self> {
+    pub fn new() -> Option<Self> {
         platform::Probe::new().map(Self)
     }
 
@@ -35,7 +35,7 @@ impl GpuProbe {
     ///
     /// The clamp matters: several engines can run at once, so the raw sum of
     /// their busy time can pass the wall clock it is divided by.
-    pub(crate) fn sample(&mut self) -> Option<f32> {
+    pub fn sample(&mut self) -> Option<f32> {
         self.0.sample().map(|percent| percent.clamp(0., 100.))
     }
 }

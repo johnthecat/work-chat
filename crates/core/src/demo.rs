@@ -51,14 +51,19 @@ fn now() -> u64 {
 }
 
 /// Start the fake server and sign in to it. With `live`, people keep
-/// typing and writing for a couple of minutes (chats::SCRIPT).
-pub async fn start(live: bool) -> Result<Option<Session>> {
+/// typing and writing for a couple of minutes (chats::SCRIPT). With
+/// `long`, there is also a chat with hundreds of messages, `!long`, for
+/// the frame benchmark.
+pub async fn start(live: bool, long: bool) -> Result<Option<Session>> {
     let now = now();
     let mut pictures = pictures::all();
     let faces = pictures::faces().await;
     let _ = FACES.set(faces.iter().map(|face| face.name.to_owned()).collect());
     pictures.extend(faces);
-    let chats = chats::all(now, &pictures);
+    let mut chats = chats::all(now, &pictures);
+    if long {
+        chats.push(chats::long(now, &pictures));
+    }
     let account_data = global_account_data(&chats);
     let media = pictures.into_iter().map(|picture| (picture.name.to_owned(), picture.png)).collect();
     let state = Arc::new(Mutex::new(State { chats, media, account_data, live, ..State::default() }));
@@ -714,7 +719,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn the_demo_account_sees_every_chat_as_written() {
-        let session = super::start(false).await.unwrap().unwrap();
+        let session = super::start(false, false).await.unwrap().unwrap();
         let client = session.client();
         for _ in 0..100 {
             if client.joined_rooms().len() >= 14 {

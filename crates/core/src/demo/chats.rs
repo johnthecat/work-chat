@@ -460,6 +460,56 @@ pub(super) fn all(now: u64, pictures: &[Picture]) -> Vec<Chat> {
     chats
 }
 
+/// A long, busy chat for the frame benchmark (the app's demo bench): a
+/// timeline far taller than the window, of every kind of message the
+/// others have, so scrolling it lays out and draws all of them.
+pub(super) fn long(now: u64, pictures: &[Picture]) -> Chat {
+    const LINES: &[&str] = &[
+        "Morning! Standup in five",
+        "Pushed the fix for the flaky login test, CI is green again ✅",
+        "Can someone look at the migration before I merge? It touches the billing tables, so I'd rather have a second pair of eyes on the rollback path. The plan is to backfill in batches of ten thousand rows, then flip the reads over once the counts match.",
+        "👍",
+        "Lunch?",
+        "The dashboard numbers look off for Tuesday, I think the timezone conversion is happening twice somewhere between the exporter and the chart.",
+        "Agreed, let's ship it",
+        "I'll write up the incident notes this afternoon. Short version: the cache warmed with stale keys after the deploy, and the fallback path wasn't rate limited, so the database took the whole load for about four minutes.",
+        "Thanks for the quick review 🙏",
+        "Does anyone remember why we pinned that dependency?",
+        "Because the next minor changed the default timeout and broke uploads over slow connections",
+        "Ah right, makes sense. Leaving a comment on the pin then.",
+    ];
+    let people = ["maya", "jonas", "priya", "lucas", "amara", "kenji", "sofia", "daniel"];
+    let mut chat = Chat::group("long", "Platform Team", &people, now);
+    chat.topic = Some("Everything platform: deploys, incidents, reviews");
+    let picture = |name: &str| pictures.iter().find(|p| p.name == name).expect("a drawn picture");
+    let mut earlier: Vec<String> = Vec::new();
+    for ix in 0..400usize {
+        let from = if ix % 7 == 3 { ME } else { people[ix * 5 % people.len()] };
+        let minutes = (400 - ix) as f64 * 9.;
+        let line = LINES[ix * 7 % LINES.len()];
+        let id = match ix % 23 {
+            5 => chat.image(from, minutes, picture(["offsite", "signups", "palette"][ix % 3]), line),
+            9 => chat.file(from, minutes, "deploy-runbook.pdf", 482_113),
+            13 => chat.voice(from, minutes, 14 + (ix % 40) as u64),
+            17 if !earlier.is_empty() => {
+                let to = earlier[ix % earlier.len()].clone();
+                chat.reply(from, minutes, &to, line)
+            }
+            19 => chat.mention(from, minutes, people[ix % people.len()], ", can you take a look?"),
+            _ => chat.text(from, minutes, line),
+        };
+        if ix % 4 == 0 {
+            chat.react(people[(ix + 1) % people.len()], minutes - 0.5, &id, ["👍", "🎉", "👀", "❤️"][ix % 4]);
+        }
+        if ix % 11 == 0 {
+            chat.reacts(&id, "🔥", &people[..3], minutes - 1.);
+        }
+        earlier.push(id);
+    }
+    chat.seen_by = vec!["maya", "jonas"];
+    chat
+}
+
 /// Things that happen while the demo runs, `seconds` after it starts.
 pub(super) enum Happening {
     Typing { room: &'static str, who: &'static [&'static str] },

@@ -44,7 +44,9 @@ pub fn shots_dir() -> Option<PathBuf> {
 
 /// The window's place: the same size on every run when taking screenshots.
 pub fn window_bounds(cx: &App) -> Option<WindowBounds> {
-    shots_dir()?;
+    if shots_dir().is_none() && crate::bench::out_file().is_none() {
+        return None;
+    }
     Some(WindowBounds::Windowed(Bounds::centered(None, size(px(SHOT_SIZE.0), px(SHOT_SIZE.1)), cx)))
 }
 

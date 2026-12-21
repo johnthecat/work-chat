@@ -46,6 +46,11 @@ mod style;
 
 pub use monitor::FpsMonitor;
 pub use overlay::FpsOverlay;
+// The HUD's readings, for a benchmark to take its own.
+#[cfg(not(target_family = "wasm"))]
+pub use gpu::GpuProbe;
+#[cfg(not(target_family = "wasm"))]
+pub use memory::MemoryProbe;
 
 use std::{collections::HashMap, sync::Mutex};
 
