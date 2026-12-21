@@ -31,7 +31,7 @@ use super::navigation::{self, Navigation, Page};
 use super::notice::Notice;
 use super::rail::{self, Rail};
 use super::{
-    chat::{CallsAvailable, ChatEvent, ChatView, ScrollSpot},
+    chat::{CallsAvailable, ChatEvent, ChatView},
     chat_list::{ChatList, ChatListEvent, Folder},
     edit_dialog::{EditDialog, EditEvent, Field},
     forward::{ForwardDialog, ForwardEvent},
@@ -45,6 +45,7 @@ use super::{
     room_settings::{RoomSettingsClosed, RoomSettingsDialog},
     settings::{self, Section, SettingsAction, SettingsEvent, SettingsView},
     space_home::{SpaceHome, SpaceHomeEvent},
+    timeline::ScrollSpot,
     ui::{self, ListItem},
     verification::{VerificationDialog, VerificationEvent},
     viewer::{self, GalleryItem, MediaViewer, ViewerEvent},
@@ -599,7 +600,7 @@ impl MainView {
                 }
             }
             ChatEvent::OpenMedia { item, is_video } => {
-                let mut gallery = chat.read(cx).media_gallery();
+                let mut gallery = chat.read(cx).media_gallery(cx);
                 let index = gallery.iter().position(|g| g.item.media.uri() == item.media.uri()).unwrap_or_else(|| {
                     let (item, is_video) = (item.clone(), *is_video);
                     gallery = vec![GalleryItem { item, is_video, sender_name: String::new(), timestamp: 0 }];
@@ -1310,10 +1311,17 @@ impl Render for MainView {
         // Each column as a view. Cached ones are redrawn only when they
         // change, not whenever the window is; such a view must be given
         // its size.
+        //
+        // Not a chat, though: it is drawn again whenever its composer's
+        // cursor blinks, and a cached view drawn again draws everything
+        // cached inside it again too. Its messages and its composer are
+        // the cached views, beside each other, under a chat drawn as usual.
         let full = || StyleRefinement::default().size_full();
         let list_layout = self.chat_list.read(cx).layout(viewport);
+        let pane_is_chat = self.chat.as_ref().is_some_and(|chat| chat.entity_id() == pane.entity_id());
         let page = |column: &Column| match column {
             Column::List => Some(Page::cached(self.chat_list.clone())),
+            Column::Pane if pane_is_chat => Some(Page::new(pane.clone())),
             Column::Pane => Some(Page::cached(pane.clone())),
             Column::Info => self.profile.clone().map(Page::new),
         };
@@ -1322,6 +1330,7 @@ impl Render for MainView {
             .filter_map(|column| {
                 let view = match column {
                     Column::List => self.chat_list.clone().cached(list_layout.clone()).into_any_element(),
+                    Column::Pane if pane_is_chat => pane.clone().into_any_element(),
                     Column::Pane => pane.clone().cached(full()).into_any_element(),
                     Column::Info => self.profile.clone()?.into_any_element(),
                 };
@@ -1450,7 +1459,7 @@ impl MainView {
     /// The open chat's last photo, in the viewer.
     pub(crate) fn demo_open_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(chat) = &self.chat else { return };
-        let gallery = chat.read(cx).media_gallery();
+        let gallery = chat.read(cx).media_gallery(cx);
         if let Some(index) = gallery.iter().rposition(|item| !item.is_video) {
             self.open_viewer(gallery, index, window, cx);
         }

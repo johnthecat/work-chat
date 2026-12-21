@@ -30,8 +30,9 @@ use work_chat_core::{
 
 use super::{
     avatar::avatar,
-    chat::{ChatEvent, ChatView, MessageAction, RowContext, Target},
+    chat::{ChatEvent, MessageAction, Target},
     float, name,
+    timeline::{RowContext, TimelineView},
     ui::{self, ListItem},
 };
 use crate::theme::TextScale as _;
@@ -75,7 +76,7 @@ const BOTTOM_GAP: f32 = 10.;
 /// On each side of a row, except the unread line.
 const ROW_INSET: f32 = 12.;
 
-pub fn render_row(context: &RowContext, ix: usize, view: WeakEntity<ChatView>, cx: &mut App) -> AnyElement {
+pub fn render_row(context: &RowContext, ix: usize, view: WeakEntity<TimelineView>, cx: &mut App) -> AnyElement {
     let kind = row_kind(context, ix);
     let gap = kind.map_or(0., |kind| {
         let above = (0..ix).rev().find_map(|i| row_kind(context, i));
@@ -181,7 +182,13 @@ fn gap_between(above: Option<RowKind>, kind: RowKind) -> f32 {
 }
 
 /// Row `ix`, which [`row_kind`] found to show as `kind`.
-fn row_content(context: &RowContext, ix: usize, kind: RowKind, view: WeakEntity<ChatView>, cx: &mut App) -> AnyElement {
+fn row_content(
+    context: &RowContext,
+    ix: usize,
+    kind: RowKind,
+    view: WeakEntity<TimelineView>,
+    cx: &mut App,
+) -> AnyElement {
     let items = &context.items;
     match &items[ix] {
         TimelineEntry::DateDivider { timestamp } => pill(format::day(*timestamp)).into_any_element(),
@@ -295,7 +302,7 @@ fn people_in(context: &RowContext, run: NoticeRun) -> usize {
 /// The first row of a run of room changes, `text` being its own: folded,
 /// it stands for the whole run (and the rest take no space, see
 /// [`row_kind`]).
-fn notice_in_run(context: &RowContext, run: NoticeRun, text: &str, view: WeakEntity<ChatView>) -> AnyElement {
+fn notice_in_run(context: &RowContext, run: NoticeRun, text: &str, view: WeakEntity<TimelineView>) -> AnyElement {
     let Some(first) = context.items.get(run.start).and_then(TimelineEntry::as_event) else {
         return div().into_any_element();
     };
@@ -395,7 +402,7 @@ fn bubble_row(
     ix: usize,
     event: &Arc<EventEntry>,
     first: bool,
-    view: WeakEntity<ChatView>,
+    view: WeakEntity<TimelineView>,
     cx: &mut App,
 ) -> AnyElement {
     let next = (ix + 1..context.items.len()).find(|&i| !is_hidden(context, i)).and_then(|i| shown_event(context, i));
@@ -530,15 +537,15 @@ pub struct SwipeState {
 
 /// A message that a two-finger swipe to the left pulls aside, showing the
 /// reply arrow behind it; let go far enough and it is replied to. The swipe
-/// itself lives in [`ChatView::swipe_scroll`].
+/// itself lives in [`TimelineView::swipe_scroll`].
 fn swipeable(
     content: AnyElement,
     target: &Target,
     nested: bool,
     swipe: &SwipeState,
-    view: &WeakEntity<ChatView>,
+    view: &WeakEntity<TimelineView>,
 ) -> AnyElement {
-    let key = &super::chat::swipe_id(target);
+    let key = &super::timeline::swipe_id(target);
     let listener = {
         let (target, view) = (target.clone(), view.clone());
         move |event: &ScrollEvent, _: &mut Window, cx: &mut App| {
@@ -553,7 +560,7 @@ fn swipeable(
     let container = div().relative().w_full().on_scroll(listener);
     match (&swipe.dragging, &swipe.back) {
         (Some((dragged, shown, armed)), _) if dragged == key => {
-            let progress = (shown / super::chat::SWIPE_REPLY).min(1.);
+            let progress = (shown / super::timeline::SWIPE_REPLY).min(1.);
             let arrow = div()
                 .absolute()
                 .top_0()
@@ -586,9 +593,9 @@ fn swipeable(
 
 /// A menu item's handler that runs `f` on the chat, in the chat's window
 /// rather than the closing menu's (`float::in_parent`).
-pub fn in_chat(
-    view: &WeakEntity<ChatView>,
-    f: impl Fn(&mut ChatView, &mut Window, &mut Context<ChatView>) + Clone + 'static,
+pub fn in_chat<T: 'static>(
+    view: &WeakEntity<T>,
+    f: impl Fn(&mut T, &mut Window, &mut Context<T>) + Clone + 'static,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     let view = view.clone();
     move |_, window, cx| {
@@ -599,15 +606,15 @@ pub fn in_chat(
     }
 }
 
-fn emit(view: &WeakEntity<ChatView>, event: ChatEvent, cx: &mut App) {
+fn emit(view: &WeakEntity<TimelineView>, event: ChatEvent, cx: &mut App) {
     view.update(cx, |_, cx| cx.emit(event)).ok();
 }
 
 /// A handler for a plain left click that runs `f` on the chat, if it is
 /// still open.
 fn tap(
-    view: &WeakEntity<ChatView>,
-    f: impl Fn(&mut ChatView, &mut Window, &mut Context<ChatView>) + 'static,
+    view: &WeakEntity<TimelineView>,
+    f: impl Fn(&mut TimelineView, &mut Window, &mut Context<TimelineView>) + 'static,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     let view = view.clone();
     move |click, window, cx| {
@@ -622,7 +629,7 @@ fn sender_avatar(
     id: SharedString,
     event: &EventEntry,
     size: f32,
-    view: &WeakEntity<ChatView>,
+    view: &WeakEntity<TimelineView>,
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
     div()
@@ -635,7 +642,7 @@ fn sender_avatar(
 
 /// A click handler that opens someone's profile.
 fn open_user(
-    view: &WeakEntity<ChatView>,
+    view: &WeakEntity<TimelineView>,
     user: &work_chat_core::OwnedUserId,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     let user = user.clone();
@@ -650,7 +657,10 @@ fn open_user(
 /// only reported then, and opens the menu with the link's own items instead
 /// (`text`). The text's handler goes first and stops the event, so one
 /// right click opens one menu.
-fn open_menu(target: &Target, view: &WeakEntity<ChatView>) -> impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static {
+fn open_menu(
+    target: &Target,
+    view: &WeakEntity<TimelineView>,
+) -> impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static {
     let (target, view) = (target.clone(), view.clone());
     move |event, window, cx| {
         cx.stop_propagation();
@@ -660,7 +670,7 @@ fn open_menu(target: &Target, view: &WeakEntity<ChatView>) -> impl Fn(&MouseUpEv
 
 /// Opens the message's menu on a long press, filling its parent: a finger
 /// has no right button. Selectable text keeps its long press, which selects.
-fn long_press_menu(target: &Target, view: &WeakEntity<ChatView>) -> impl IntoElement {
+fn long_press_menu(target: &Target, view: &WeakEntity<TimelineView>) -> impl IntoElement {
     let (target, view) = (target.clone(), view.clone());
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -692,7 +702,7 @@ struct MenuLink {
 
 fn show_menu(
     target: Target,
-    view: WeakEntity<ChatView>,
+    view: WeakEntity<TimelineView>,
     link: Option<MenuLink>,
     position: Point<Pixels>,
     window: &mut Window,
@@ -749,7 +759,7 @@ fn reactable(event: &EventEntry) -> bool {
 
 /// The quick reactions over a message's menu, or `None` when the message
 /// takes none. Ours are marked; a press adds or removes one.
-pub fn reaction_bar(target: &Target, view: &WeakEntity<ChatView>, cx: &App) -> Option<AnyElement> {
+pub fn reaction_bar(target: &Target, view: &WeakEntity<TimelineView>, cx: &App) -> Option<AnyElement> {
     let event = &target.event;
     if !reactable(event) {
         return None;
@@ -797,7 +807,7 @@ const REACTION_BUTTON: f32 = 36.;
 fn message_menu(
     menu: PopupMenu,
     target: &Target,
-    view: &WeakEntity<ChatView>,
+    view: &WeakEntity<TimelineView>,
     link: Option<&MenuLink>,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
@@ -949,7 +959,7 @@ impl Interactions {
 const LISTED_PEOPLE: usize = 20;
 
 /// Someone as the chat knows them: id, full name, picture.
-fn known(chat: &ChatView, user: &OwnedUserId) -> (OwnedUserId, String, Option<Media>) {
+fn known(chat: &TimelineView, user: &OwnedUserId) -> (OwnedUserId, String, Option<Media>) {
     let person = chat.person(user);
     let name = person.map_or_else(|| user.localpart().to_owned(), |person| person.display_name().to_owned());
     (user.clone(), name, person.and_then(|person| person.avatar.clone()))
@@ -957,7 +967,7 @@ fn known(chat: &ChatView, user: &OwnedUserId) -> (OwnedUserId, String, Option<Me
 
 /// The row of a message's menu saying how many reacted and read it, with
 /// the first faces; it opens the list of them.
-fn interactions_item(target: &Target, view: &WeakEntity<ChatView>, interactions: &Interactions) -> PopupMenuItem {
+fn interactions_item(target: &Target, view: &WeakEntity<TimelineView>, interactions: &Interactions) -> PopupMenuItem {
     let icon = if interactions.reacted.is_empty() { Lucide::Eye } else { Lucide::Heart };
     let label = {
         let (target, view) = (target.clone(), view.clone());
@@ -997,7 +1007,7 @@ fn interactions_item(target: &Target, view: &WeakEntity<ChatView>, interactions:
 fn people_menu(
     menu: PopupMenu,
     target: &Target,
-    view: &WeakEntity<ChatView>,
+    view: &WeakEntity<TimelineView>,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let Some(chat) = view.upgrade() else { return menu };
@@ -1039,7 +1049,7 @@ fn people_menu(
 
 /// Under one's own message that couldn't be sent: send it again, or
 /// discard it, without having to find these in its menu.
-fn failed_actions(target: &Target, view: &WeakEntity<ChatView>) -> Option<AnyElement> {
+fn failed_actions(target: &Target, view: &WeakEntity<TimelineView>) -> Option<AnyElement> {
     let event = &target.event;
     if !(event.is_own && event.send_state == SendState::Failed) {
         return None;
@@ -1082,7 +1092,7 @@ fn failed_actions(target: &Target, view: &WeakEntity<ChatView>) -> Option<AnyEle
 }
 
 /// Reaction pills; clicking one adds or removes our reaction.
-fn reactions(target: &Target, view: &WeakEntity<ChatView>) -> Option<AnyElement> {
+fn reactions(target: &Target, view: &WeakEntity<TimelineView>) -> Option<AnyElement> {
     let event = &target.event;
     if event.reactions.is_empty() {
         return None;
@@ -1118,7 +1128,7 @@ fn thread_block(
     expanded: Option<&(Vector<TimelineEntry>, bool)>,
     own: bool,
     swipe: &SwipeState,
-    view: &WeakEntity<ChatView>,
+    view: &WeakEntity<TimelineView>,
     cx: &mut App,
 ) -> AnyElement {
     let Some(root_id) = root.event_id.clone() else {
@@ -1200,7 +1210,7 @@ fn thread_reply(
     root: &OwnedEventId,
     in_own_bubble: bool,
     swipe: &SwipeState,
-    view: &WeakEntity<ChatView>,
+    view: &WeakEntity<TimelineView>,
     cx: &mut App,
 ) -> AnyElement {
     let target = Target { thread: Some(root.clone()), event: event.clone() };
@@ -1386,7 +1396,7 @@ struct Flush {
 /// alone (with no link preview under it) can.
 fn body(
     target: &Target,
-    view: WeakEntity<ChatView>,
+    view: WeakEntity<TimelineView>,
     meta_room: Option<Pixels>,
     flush: Option<Flush>,
     cx: &mut App,
@@ -1433,7 +1443,7 @@ fn body(
 }
 
 /// A poll: pick answers; results show once voted (open polls) or ended.
-fn poll_view(event: &EventEntry, poll: &work_chat_core::timeline::Poll, view: WeakEntity<ChatView>) -> AnyElement {
+fn poll_view(event: &EventEntry, poll: &work_chat_core::timeline::Poll, view: WeakEntity<TimelineView>) -> AnyElement {
     let voted = poll.answers.iter().any(|a| a.mine);
     let show_results = poll.ended || (poll.disclosed && voted);
     let can_vote = !poll.ended && event.event_id.is_some();
@@ -1533,7 +1543,7 @@ fn location(description: &str, geo_uri: &str) -> AnyElement {
 }
 
 /// A call in the room: going (with Join) or over.
-fn call_card(event: &EventEntry, call: &work_chat_core::timeline::Call, view: WeakEntity<ChatView>) -> AnyElement {
+fn call_card(event: &EventEntry, call: &work_chat_core::timeline::Call, view: WeakEntity<TimelineView>) -> AnyElement {
     let title = match (call.legacy, call.video, call.active) {
         (true, _, _) => t!("common-call"),
         (false, true, true) => t!("common-video-call"),
@@ -1626,7 +1636,7 @@ fn text(
     marks: Option<&[String]>,
     revealed: bool,
     meta_room: Option<usize>,
-    chat: WeakEntity<ChatView>,
+    chat: WeakEntity<TimelineView>,
 ) -> AnyElement {
     let key = target.event.key.as_str();
     let agent = target.event.agent.clone();
@@ -1832,7 +1842,7 @@ fn html_parts(html: &str) -> impl Iterator<Item = (bool, &str)> {
 /// Opens a link of a message. One that leaves the app and isn't among the
 /// message's `trusted` links (those showing their own address) opens only
 /// once the reader has seen where it goes.
-fn follow_link(url: &str, trusted: &[String], chat: &WeakEntity<ChatView>, window: &mut Window, cx: &mut App) {
+fn follow_link(url: &str, trusted: &[String], chat: &WeakEntity<TimelineView>, window: &mut Window, cx: &mut App) {
     let leaves_app = crate::external::is_web(url) && Permalink::parse(url).is_none();
     if leaves_app && !trusted.iter().any(|href| href == url) {
         let url = url.to_owned();
@@ -1848,7 +1858,7 @@ fn follow_link(url: &str, trusted: &[String], chat: &WeakEntity<ChatView>, windo
 
 /// Matrix links (people, rooms, messages) open in the app; web and mail
 /// links in the browser; anything else (file:, javascript:, …) is ignored.
-fn open_link(url: &str, view: &WeakEntity<ChatView>, cx: &mut App) {
+fn open_link(url: &str, view: &WeakEntity<TimelineView>, cx: &mut App) {
     if let Some(key) = url.strip_prefix(SPOILER_LINK) {
         view.update(cx, |chat, cx| chat.reveal_spoilers(key, cx)).ok();
         return;
@@ -2102,7 +2112,7 @@ fn first_url(text: &str) -> Option<&str> {
 }
 
 /// A preview card under a message with a link, once the server has one.
-fn link_preview_card(key: &str, url: &str, chat: WeakEntity<ChatView>, cx: &mut App) -> Option<AnyElement> {
+fn link_preview_card(key: &str, url: &str, chat: WeakEntity<TimelineView>, cx: &mut App) -> Option<AnyElement> {
     use crate::link_previews::{LinkPreviews, PreviewState};
     let PreviewState::Ready(preview) = LinkPreviews::global(cx).update(cx, |previews, cx| previews.get(url, cx)) else {
         return None;
@@ -2211,7 +2221,7 @@ fn media_box(
     item: &MediaItem,
     is_video: bool,
     flush: Option<Flush>,
-    view: WeakEntity<ChatView>,
+    view: WeakEntity<TimelineView>,
     cx: &mut App,
 ) -> AnyElement {
     let (w, h) = fit(item, MAX_MEDIA);

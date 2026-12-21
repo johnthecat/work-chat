@@ -1,6 +1,9 @@
 // No console window beside the app on Windows (release builds; a debug
 // build keeps it for the logs).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// The SDK's futures nest deep: working out the layout of one that awaits
+// them (creating a poll) passes the default limit of 128.
+#![recursion_limit = "256"]
 
 // First: its `t!` macro is used by every module after it.
 #[macro_use]
