@@ -94,7 +94,14 @@ impl Placeholder {
 
 impl Render for Placeholder {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        ui::centered(ui::pill(self.text.clone())).size_full().bg(theme::chat_bg())
+        // The window moves by its top, as by the headers beside it.
+        let top = div().absolute().top_0().left_0().right_0().h(px(layout::HEADER_HEIGHT)).child(window::drag::area());
+        div()
+            .relative()
+            .size_full()
+            .bg(theme::chat_bg())
+            .child(top)
+            .child(ui::centered(ui::pill(self.text.clone())).size_full())
     }
 }
 
