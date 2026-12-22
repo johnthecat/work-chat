@@ -11,6 +11,10 @@ readme = "README.md"
 [lints]
 workspace = true
 
+[features]
+# Tests of the tools over the demo account, on its local fake homeserver.
+demo = ["work-chat-core/demo"]
+
 [dependencies]
 work-chat-core.workspace = true
 # Room states and fields the core crate hands out as SDK rooms.

@@ -103,7 +103,12 @@ Off by default. When it is on:
   room of the same conversation, before or after an upgrade.
 - Agents can't join rooms or mark anything read. Sending is off unless the
   user allows it, and is then limited to 10 messages a minute, each one
-  labelled with the agent's name.
+  labelled with the agent's name. A message to someone the user has no chat
+  with creates one, only with a person on the user's own server or in a
+  room with the user.
+- Calls are off unless the user allows them. Even then the app asks about
+  each one, in the same guarded dialog, before the microphone turns on or
+  anyone is notified.
 - Lookups go only to the user's homeserver, so an agent can't smuggle what
   it read to a server of its choosing inside a room address or user ID.
 

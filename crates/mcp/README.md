@@ -3,9 +3,10 @@
 The MCP server of Work Chat. It lets AI agents, any that support MCP, read
 everything the user can read in Work Chat: rooms, messages, threads, files,
 people, spaces and sessions. They can also open a room, message or person
-in the app, and send messages as the user, labelled as written by the
+in the app, send messages as the user, labelled as written by the
 agent, where the user allows it (all chats, personal or group chats only,
-or nowhere). Rooms the user hides from agents are out of reach entirely.
+or nowhere), and start calls, when the user allows it and agrees to each
+one. Rooms the user hides from agents are out of reach entirely.
 Nothing joins a room or marks anything as read, and lookups go to the
 user's homeserver only.
 
@@ -28,7 +29,7 @@ Contents:
 - [Requests and results](#requests-and-results)
 - [Methods](#methods): [`server/discover`](#serverdiscover),
   [`tools/list`](#toolslist), [`tools/call`](#toolscall)
-- [Tools](#tools): 21 tools, listed in a table there
+- [Tools](#tools): 22 tools, listed in a table there
 - [Types](#types): [`CurrentUser`](#currentuser), [`Room`](#room),
   [`User`](#user), [`Message`](#message), [`RoomCard`](#roomcard)
 - [Errors](#errors)
@@ -116,7 +117,7 @@ The examples below leave out `_meta` from requests and both `_meta` and
 | Method | What it does |
 | --- | --- |
 | [`server/discover`](#serverdiscover) | The versions, capabilities and instructions of the server |
-| [`tools/list`](#toolslist) | The 21 tools, with input and output schemas |
+| [`tools/list`](#toolslist) | The 22 tools, with input and output schemas |
 | [`tools/call`](#toolscall) | Call a tool |
 
 Any other method gets `-32601` (status 404). `initialize`, from a client of
@@ -161,7 +162,7 @@ It changes only when the app is updated.
         "inputSchema": { … }, "outputSchema": { … }, "annotations": { … } },
       { "name": "list_rooms", … },
       …
-      { "name": "open", … }
+      { "name": "start_call", … }
     ],
     "ttlMs": 3600000,
     "cacheScope": "public"
@@ -252,16 +253,19 @@ user isn't in it. Tools that take a message need a message link
 | [`get_attachment`](#get_attachment) | A message's file, downloaded and decrypted, while the user allows it |
 | [`open`](#open) | Shows something in the app |
 | [`send_message`](#send_message) | Posts a message as the user, labelled as the agent's, while the user allows it |
+| [`start_call`](#start_call) | Calls a person or a room, once the user agrees, while the user allows it |
 
-Annotations: every tool but `open` and `send_message` has `readOnlyHint: true`.
+Annotations: every tool but `open`, `send_message` and `start_call` has
+`readOnlyHint: true`.
 `search_users`, `get_user`, `get_space`, `preview_room` and
 `search_public_rooms` have `openWorldHint: true`, because they reach beyond
 the user's own rooms. `open` has `readOnlyHint: false`, `destructiveHint:
-false` and `idempotentHint: true`. `send_message` has `readOnlyHint:
-false`, `destructiveHint: false`, `idempotentHint: false` and
+false` and `idempotentHint: true`. `send_message` and `start_call` have
+`readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false` and
 `openWorldHint: true`.
 
-Only `send_message` posts to a room. No tool joins a room or marks
+Only `send_message` posts to a room, and only it and `start_call` create
+one: the direct chat with a person who has none. No tool joins a room or marks
 anything as read. Reading messages loads history from the homeserver as needed, at most
 10 pages of 50 events per call.
 
@@ -672,8 +676,8 @@ Result: `{ opened, room_id, event_id, user_id }`. `opened` is `room`,
 
 ### `send_message`
 
-Posts a message to a room the user is in, as the user, where the user's
-choice allows:
+Posts a message to a room the user is in, or to a person, as the user,
+where the user's choice allows:
 
 | Choice | Agents may send to |
 | --- | --- |
@@ -683,7 +687,17 @@ choice allows:
 | Nowhere (the default) | Nothing |
 
 Elsewhere, and in a room hidden from agents, it fails and says why and
-where to change it. Agents together may send 10 messages a minute.
+where to change it. Agents together may send 10 messages a minute, the
+calls they ask for included.
+
+Given a person, the message goes to the user's direct chat with them. If
+there is none, the chat is created first, end-to-end encrypted, with an
+invitation for them, and `chat_created` is true. This counts as sending to
+a direct chat, so it needs **All chats** or **Personal chats only**. A chat
+is created only with someone the homeserver knows and may be asked about
+(see [lookups](#tools)), and nothing is created when the message would be
+refused anyway. If their direct chat is hidden from agents, or the user has
+yet to accept their invitation to one, it fails.
 
 The choice and the hidden rooms are kept in the OS keychain with the list
 of agents, not in the settings file, which an agent with a shell could
@@ -692,12 +706,12 @@ on.
 
 | Argument | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `room` | string | required | The room's link, ID or address (not a message link) |
+| `room` | string | required | The room's link, ID or address (not a message link), or a person's link or ID |
 | `text` | string | required | Markdown, up to 10,000 characters |
 | `reply_to` | string | | A message of the room to answer: its link or event ID (a link to another room's message fails). A reply to a message in a thread stays in that thread |
 | `in_thread` | boolean | false | Post into `reply_to`'s thread (starting one if it has none) as a plain message of it, not a reply |
 
-Result: `{ room_id, event_id, link }`.
+Result: `{ room_id, event_id, link, chat_created }`.
 
 Every message is labelled with the name the agent was approved under, so
 people see who wrote it in any Matrix client:
@@ -730,6 +744,40 @@ people see who wrote it in any Matrix client:
 
 The label is the sender's own claim, like anything in a message: it tells
 that an agent wrote the message, and proves nothing about which.
+
+### `start_call`
+
+Calls a person, or starts a call in a room the user is in. When a call is
+already going there, it joins that one.
+
+Only while the user lets agents start calls. That is off by default, and
+kept in the OS keychain with the list of agents. Even then a call never
+starts by itself, because it turns on the user's microphone and notifies
+people: Work Chat asks the user each time, naming the agent and the room, or
+the person with their Matrix ID. Like the approval of an agent, no key
+answers the question, and agreeing works only after 1.5 seconds. If they
+agree, the call opens in its own window.
+
+| Argument | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `room` | string | required | A person's link or ID, or a room's link, ID or address |
+
+A person is called in the user's direct chat with them. If there is none,
+it is created once the user agrees, under the same rules as for
+[`send_message`](#send_message). To call someone by name, find them with
+[`search_users`](#search_users) and pass their `link`.
+
+Result: `{ room_id, answer, already_going }`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `room_id` | string \| null | The call's room; null when the person has no chat with the user (yet) |
+| `answer` | string | `started`: the user agreed and the call opens. `declined`. `waiting`: no answer within 20 seconds, and the question stays on screen |
+| `already_going` | boolean | There was a call in the room, so the user was asked to join it |
+
+Agents ask about one call at a time: while a question is on screen, the
+tool fails. It also fails for a space, a room hidden from agents, and when
+the homeserver has no server for calls.
 
 ## Types
 
@@ -1071,7 +1119,7 @@ always answers `200`.
 ### Storage
 
 - The list of agents, the clients they registered, whether agents may
-  download files, where they may send and the rooms hidden from them are
+  download files or start calls, where they may send and the rooms hidden from them are
   kept in the OS keychain
   (account `ai-agents`), through the [`Vault`] trait. Windows keeps at
   most 2560 bytes in a credential, so there a longer list is split across
@@ -1125,8 +1173,9 @@ let authority = Authority::new(Box::new(my_vault), consent_tx);
 // The Matrix account approvals are for; `None` while signed out.
 authority.set_account(Some(user_id.to_string()));
 
-// The tools, over the signed-in session; `open` sends links to the UI.
-let backend = SessionBackend::new(session_rx, open_tx, authority.clone());
+// The tools, over the signed-in session; `open` sends links to the UI, and
+// `start_call` a `CallRequest` for it to ask the user about.
+let backend = SessionBackend::new(session_rx, open_tx, calls_tx, authority.clone());
 let server = Arc::new(Server::new(backend));
 
 let log = Some(Arc::new(AuditLog::new(logs_dir)));
@@ -1139,7 +1188,7 @@ http::serve(listener, server, authority.clone(), log).await?;
 | [`Backend`] | What the tools read and do: a method per tool, taking its input and returning its result. [`SessionBackend`] is the app's; tests use a fake |
 | [`Server`] | Answers one JSON-RPC request (`Server::request`) |
 | [`http::serve`] | The axum server: `/mcp` and the OAuth endpoints |
-| [`Authority`] | The authorization server: clients, approvals, tokens, and what agents may do. `agents()`, `forget()`, `permissions()`, `set_files()`, `set_sending()`, `hidden_rooms()`, `hide_rooms()`, `show_room()`, `save_error()` and `changes()` back the app's controls |
+| [`Authority`] | The authorization server: clients, approvals, tokens, and what agents may do. `agents()`, `forget()`, `permissions()`, `set_files()`, `set_calls()`, `set_sending()`, `hidden_rooms()`, `hide_rooms()`, `show_room()`, `save_error()` and `changes()` back the app's controls |
 | [`Permissions`] | Where agents may send ([`Sending`]) and the rooms hidden from them |
 | [`Vault`] | Where the list of agents is kept (the app uses the keychain) |
 | [`ConsentRequest`] | One approval to ask the user about. Dropping its `reply` means no |
@@ -1158,10 +1207,14 @@ Modules:
 | `oauth.rs` | The authorization server |
 | `cimd.rs` | Fetching Client ID Metadata Documents safely |
 | `audit.rs` | Request logs |
-| `permissions.rs` | Whether agents may download files, where they may send, and the rooms hidden from them |
+| `permissions.rs` | Whether agents may download files or start calls, where they may send, and the rooms hidden from them |
 | `tests.rs` | Whole exchanges over HTTP: sign-in, tools, errors, tokens, sending, connections, logs |
+| `demo_tests.rs` | The tools over a real session, on the demo's fake homeserver (feature `demo`) |
 
-Run the tests with `cargo test -p work-chat-mcp`.
+Run the tests with `cargo test -p work-chat-mcp --features demo`. To see
+what a real agent makes of the tools, with no real account involved, run
+`cargo test -p work-chat-mcp --features demo serve_the_demo -- --ignored --nocapture`
+and connect it to the address printed, with the token as a bearer token.
 
 [`Backend`]: src/tools.rs
 [`SessionBackend`]: src/session.rs

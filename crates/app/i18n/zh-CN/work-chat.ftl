@@ -645,7 +645,14 @@ agents-send-nowhere = 不允许
 agents-files-title = 智能体可以下载文件
 agents-files-description = 消息中的图片、截图、文档和语音消息。智能体打开的内容会和它读取的消息一样，发送到它的 AI 服务。
 agents-send-title = 智能体可以发送消息到
-agents-send-description = 以你的身份发送，并标明由智能体撰写。这些消息以通知类消息发出，不会提醒任何人。每分钟最多 10 条。
+agents-send-description = 以你的身份发送，并标明由智能体撰写。这些消息以通知类消息发出，不会提醒任何人。每分钟最多 10 条。向尚无聊天的人发送消息会新建一个聊天。
+agents-calls-title = 智能体可以发起通话
+agents-calls-description = 每次都会询问你：只有你同意，通话才会打开。
+agents-call-join-title = 加入 { $name } 中的通话？
+# { $agent } is the AI agent's name.
+agents-call-direct = “{ $agent }”想替你发起此通话。对方会收到通知，你的麦克风和摄像头可能会开启。
+agents-call-group = “{ $agent }”想替你发起此通话。此聊天中的所有人都会收到通知，你的麦克风和摄像头可能会开启。
+agents-call-join = “{ $agent }”想让你加入该通话。你的麦克风和摄像头可能会开启。
 agents-hide-rooms = 隐藏房间…
 agents-hide-title = 对 AI 智能体隐藏
 agents-hidden-title = 对智能体隐藏的房间

@@ -26,7 +26,7 @@ use crate::{
 
 /// A backend with one of everything; it sends where `authority` lets
 /// agents send (rooms whose ID starts with `!dm` are direct chats).
-struct Fake {
+pub(crate) struct Fake {
     authority: Arc<Authority>,
     opened: Mutex<Vec<String>>,
     /// Each message sent: the agent's name and the text.
@@ -321,14 +321,21 @@ impl Backend for Fake {
 
     async fn send_message(&self, agent: &Agent, input: SendMessageInput) -> Result<SentMessage> {
         // The room's link is its ID here.
-        let direct = input.room.starts_with("!dm");
+        let person = input.room.starts_with('@');
+        let direct = person || input.room.starts_with("!dm");
         self.authority.permissions().may_send(&input.room, direct).map_err(anyhow::Error::msg)?;
         self.sent.lock().unwrap().push((agent.name.clone(), input.text));
         Ok(SentMessage {
             room_id: "!design:example.org".into(),
             event_id: "$sent".into(),
             link: "https://matrix.to/#/!design:example.org/$sent?via=example.org".into(),
+            chat_created: person,
         })
+    }
+
+    async fn start_call(&self, _: &Agent, input: StartCallInput) -> Result<StartedCall> {
+        self.authority.permissions().may_call().map_err(anyhow::Error::msg)?;
+        Ok(StartedCall { room_id: Some(input.room), answer: CallAnswer::Started, already_going: false })
     }
 
     async fn open(&self, _: &Agent, input: OpenInput) -> Result<Opened> {
@@ -358,15 +365,15 @@ impl Vault for MemoryVault {
 
 /// How the user answers approval dialogs.
 #[derive(Clone, Copy)]
-enum Answer {
+pub(crate) enum Answer {
     Allow,
     Deny,
 }
 
-struct Harness {
-    base: String,
+pub(crate) struct Harness<B: Backend = Fake> {
+    pub base: String,
     authority: Arc<Authority>,
-    server: Arc<Server<Fake>>,
+    server: Arc<Server<B>>,
     log: Arc<AuditLog>,
     log_dir: std::path::PathBuf,
     http: reqwest::Client,
@@ -375,7 +382,16 @@ struct Harness {
 }
 
 async fn start(answer: Answer, vault: impl Vault) -> Harness {
+    let authority = Authority::new(Box::new(vault), mpsc::unbounded_channel().0);
+    authority.set_account(Some(ME.into()));
+    let fake = Fake { authority: authority.clone(), opened: Mutex::default(), sent: Mutex::default() };
+    serve(answer, fake, authority).await
+}
+
+/// Serve `backend` over HTTP, answering approvals with `answer`.
+pub(crate) async fn serve<B: Backend>(answer: Answer, backend: B, authority: Arc<Authority>) -> Harness<B> {
     let (consent, mut requests) = mpsc::unbounded_channel::<ConsentRequest>();
+    authority.set_consent(consent);
     let asked = Arc::new(Mutex::new(Vec::new()));
     let asked_now = asked.clone();
     tokio::spawn(async move {
@@ -384,10 +400,7 @@ async fn start(answer: Answer, vault: impl Vault) -> Harness {
             request.reply.send(matches!(answer, Answer::Allow)).ok();
         }
     });
-    let authority = Authority::new(Box::new(vault), consent);
-    authority.set_account(Some(ME.into()));
-    let fake = Fake { authority: authority.clone(), opened: Mutex::default(), sent: Mutex::default() };
-    let server = Arc::new(Server::new(fake));
+    let server = Arc::new(Server::new(backend));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let base = format!("http://127.0.0.1:{port}");
@@ -399,7 +412,7 @@ async fn start(answer: Answer, vault: impl Vault) -> Harness {
     Harness { base, authority, server, log, log_dir: dir, http, asked }
 }
 
-impl Drop for Harness {
+impl<B: Backend> Drop for Harness<B> {
     fn drop(&mut self) {
         std::fs::remove_dir_all(&self.log_dir).ok();
     }
@@ -418,8 +431,8 @@ fn query(url: &Url) -> HashMap<String, String> {
     url.query_pairs().into_owned().collect()
 }
 
-struct Tokens {
-    access: String,
+pub(crate) struct Tokens {
+    pub access: String,
     refresh: String,
     client_id: String,
 }
@@ -428,7 +441,7 @@ async fn json_of(response: reqwest::Response) -> Value {
     serde_json::from_slice(&response.bytes().await.unwrap()).unwrap_or(Value::Null)
 }
 
-impl Harness {
+impl<B: Backend> Harness<B> {
     async fn get(&self, url: &str) -> reqwest::Response {
         self.http.get(url).send().await.unwrap()
     }
@@ -489,7 +502,7 @@ impl Harness {
         panic!("the authorization never ended");
     }
 
-    async fn sign_in(&self) -> Tokens {
+    pub(crate) async fn sign_in(&self) -> Tokens {
         let client_id = self.register().await;
         let (_, landed) = self.authorize(&client_id, REDIRECT).await;
         let back = query(&landed.expect("sent back to the agent"));
@@ -646,6 +659,7 @@ async fn an_agent_finds_how_to_sign_in_and_does() {
 async fn every_tool_returns_what_its_schema_says() {
     let h = start(Answer::Allow, MemoryVault::default()).await;
     h.authority.set_files(true);
+    h.authority.set_calls(true);
     h.authority.set_sending(Sending::Everywhere);
     let token = h.sign_in().await.access;
     let (_, list) = h.rpc(&token, 1, "tools/list", json!({})).await;
@@ -676,6 +690,7 @@ async fn every_tool_returns_what_its_schema_says() {
         ("get_attachment", json!({ "message": message })),
         ("open", json!({ "link": "https://matrix.to/#/@anna:example.org" })),
         ("send_message", json!({ "room": room, "text": "Hello **team**", "reply_to": message, "in_thread": true })),
+        ("start_call", json!({ "room": room })),
     ];
     let mut listed: Vec<_> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
     let mut called: Vec<_> = calls.iter().map(|(tool, _)| *tool).collect();
@@ -1062,6 +1077,23 @@ async fn agents_send_only_where_the_user_lets_them() {
     assert_eq!(restarted.hidden_rooms(), ["!team:b", "!dm:b"]);
     restarted.show_room("!team:b");
     assert_eq!(restarted.hidden_rooms(), ["!dm:b"]);
+}
+
+#[tokio::test]
+async fn agents_ask_for_calls_only_while_the_user_lets_them() {
+    let vault = MemoryVault::default();
+    let h = start(Answer::Allow, vault.clone()).await;
+    let token = h.sign_in().await.access;
+    let call = async |id: i64| h.call(&token, id, "start_call", json!({ "room": "!team:b" })).await;
+    // Not at first, wherever they may send.
+    h.authority.set_sending(Sending::Everywhere);
+    let refused = call(1).await;
+    assert_eq!(refused["isError"], true);
+    assert!(refused["content"][0]["text"].as_str().unwrap().contains("Settings > AI agents"), "{refused}");
+    h.authority.set_calls(true);
+    assert_eq!(call(2).await["structuredContent"]["answer"], "started");
+    // Kept with the list.
+    assert!(Authority::new(Box::new(vault), mpsc::unbounded_channel().0).permissions().calls);
 }
 
 #[tokio::test]

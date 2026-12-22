@@ -117,6 +117,19 @@ impl Session {
         known_direct_chat(self.client(), self.started_chats(), user_id)
     }
 
+    /// The chat [`Self::direct_chat_with`] would use, without creating one:
+    /// also a room of just the two that isn't marked direct, or their
+    /// invitation to one.
+    pub async fn find_direct_chat(&self, user_id: &UserId) -> Option<OwnedRoomId> {
+        find_direct_chat(self.client(), self.started_chats(), user_id).await
+    }
+
+    /// Whether `room` is a direct chat, one just started included (the SDK
+    /// knows those only after the next sync).
+    pub async fn is_direct_chat(&self, room: &matrix_sdk::Room) -> bool {
+        self.started_chats().has(room.room_id()) || room.is_direct().await.unwrap_or(false)
+    }
+
     /// The joined members of a room: moderators first, then by name.
     pub async fn room_members(&self, room_id: &RoomId) -> Result<Vec<Person>> {
         let room = self.room(room_id)?;
@@ -246,6 +259,10 @@ impl StartedChats {
     fn rooms(&self) -> std::sync::MutexGuard<'_, HashMap<OwnedUserId, OwnedRoomId>> {
         self.rooms.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+
+    fn has(&self, room_id: &RoomId) -> bool {
+        self.rooms().values().any(|started| started == room_id)
+    }
 }
 
 /// The direct chat with `user_id`, created only when there is none.
@@ -353,11 +370,15 @@ mod tests {
         let them = user_id!("@them:x.io");
         let started = StartedChats::default();
 
+        assert_eq!(find_direct_chat(&client, &started, them).await, None);
         let (first, second) = tokio::join!(direct_chat(&client, &started, them), direct_chat(&client, &started, them));
         let again = direct_chat(&client, &started, them).await.unwrap();
 
         assert_eq!(first.unwrap(), again);
         assert_eq!(second.unwrap(), again);
+        // Known as a direct chat with them before any sync says so.
+        assert_eq!(find_direct_chat(&client, &started, them).await.as_ref(), Some(&again));
+        assert!(started.has(&again));
         server.verify().await;
     }
 

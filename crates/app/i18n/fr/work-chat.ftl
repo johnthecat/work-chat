@@ -664,7 +664,14 @@ agents-send-nowhere = Nulle part
 agents-files-title = Les agents peuvent télécharger les fichiers
 agents-files-description = Images, captures d’écran, documents et messages vocaux des messages. Ce qu’un agent ouvre part vers son service d’IA, comme les messages qu’il lit.
 agents-send-title = Les agents peuvent envoyer des messages dans
-agents-send-description = En votre nom, marqués comme écrits par l’agent. Ils sont envoyés sous forme d’avis, qui ne notifient personne. Jusqu’à 10 par minute.
+agents-send-description = En votre nom, marqués comme écrits par l’agent. Ils sont envoyés sous forme d’avis, qui ne notifient personne. Jusqu’à 10 par minute. Un message à une personne avec qui vous n’avez pas de discussion en crée une.
+agents-calls-title = Les agents peuvent lancer des appels
+agents-calls-description = Vous êtes consulté à chaque fois : un appel ne s’ouvre que si vous acceptez.
+agents-call-join-title = Rejoindre l’appel dans { $name } ?
+# { $agent } is the AI agent's name.
+agents-call-direct = « { $agent } » veut lancer cet appel pour vous. Cette personne sera prévenue, et votre micro et votre caméra pourront s’activer.
+agents-call-group = « { $agent } » veut lancer cet appel pour vous. Tous les membres de cette discussion seront prévenus, et votre micro et votre caméra pourront s’activer.
+agents-call-join = « { $agent } » veut que vous le rejoigniez. Votre micro et votre caméra pourront s’activer.
 agents-hide-rooms = Masquer des salons…
 agents-hide-title = Masquer aux agents IA
 agents-hidden-title = Salons masqués aux agents

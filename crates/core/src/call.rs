@@ -181,7 +181,7 @@ impl Session {
     ) -> Result<CallWidget> {
         crate::activity::act(format!("call ({intent:?}): room {room_id}"), async move {
             let room = self.room(room_id)?;
-            let direct = room.is_direct().await.unwrap_or(false);
+            let direct = self.is_direct_chat(&room).await;
             let intent = match (intent, direct, video) {
                 (CallIntent::Start, false, _) => Intent::StartCall,
                 (CallIntent::Join, false, _) => Intent::JoinExisting,

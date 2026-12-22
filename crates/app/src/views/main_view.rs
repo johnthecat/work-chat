@@ -59,6 +59,7 @@ use crate::{
     notify::{self, DesktopNotification, NotificationClicked},
     runtime, theme,
 };
+use work_chat_mcp::{CallPlace, CallRequest};
 
 /// At most one notification per chat in this window, so a burst of
 /// messages makes one sound.
@@ -614,7 +615,7 @@ impl MainView {
             }
             ChatEvent::Call(intent) => {
                 let room = chat.read(cx).room.clone();
-                super::call::open(self.session.clone(), room.id, room.name, *intent, cx);
+                self.open_call(room.id, room.name, *intent, cx);
             }
             ChatEvent::OpenLink(link) => self.open_link(link.clone(), window, cx),
             ChatEvent::Forward { event_id, thread } => {
@@ -1113,11 +1114,40 @@ impl MainView {
         cx.notify();
     }
 
+    /// Open a room's call, in its own window.
+    pub(crate) fn open_call(&self, room_id: OwnedRoomId, name: String, intent: CallIntent, cx: &mut Context<Self>) {
+        super::call::open(self.session.clone(), room_id, name, intent, cx);
+    }
+
+    /// The call an agent asked for, which the user agreed to; with someone
+    /// new, in a chat created for it.
+    pub(crate) fn agent_call(&mut self, request: CallRequest, cx: &mut Context<Self>) {
+        let CallRequest { place, name, intent, reply, .. } = request;
+        let user_id = match place {
+            CallPlace::Room(room_id) => {
+                self.open_call(room_id.clone(), name, intent, cx);
+                reply.send(Ok(Some(room_id))).ok();
+                return;
+            }
+            CallPlace::NewChat(user_id) => user_id,
+        };
+        let session = self.session.clone();
+        let create = async move { session.direct_chat_with(&user_id).await };
+        runtime::run(cx, create, move |this, result, cx| {
+            match &result {
+                Ok(room_id) => this.open_call(room_id.clone(), name, intent, cx),
+                Err(error) => this.show_notice(t!("main-start-chat-failed", error = format!("{error:#}")), cx),
+            }
+            reply.send(result.map(Some)).ok();
+        })
+        .detach();
+    }
+
     fn answer_call(&mut self, join: bool, cx: &mut Context<Self>) {
         let Some((call, _)) = self.incoming_call.take() else { return };
         cx.notify();
         if join {
-            return super::call::open(self.session.clone(), call.room_id, call.room_name, CallIntent::Join, cx);
+            return self.open_call(call.room_id, call.room_name, CallIntent::Join, cx);
         }
         let session = self.session.clone();
         let decline = async move { session.decline_call(&call.room_id, call.event_id).await };

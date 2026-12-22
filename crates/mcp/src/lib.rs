@@ -1,6 +1,6 @@
 //! An MCP server for Work Chat: AI agents (Claude Code and others) can read
-//! the user's chats, open them in the app, and send messages labelled as
-//! theirs where the user allows it.
+//! the user's chats, open them in the app, send messages labelled as theirs
+//! where the user allows it, and ask the user to start a call.
 //!
 //! It speaks protocol revision 2026-07-28 over Streamable HTTP on
 //! 127.0.0.1 ([`http`]), only while the user allows it in Settings. Agents
@@ -14,6 +14,8 @@
 
 mod audit;
 mod cimd;
+#[cfg(all(test, feature = "demo"))]
+mod demo_tests;
 pub mod http;
 pub mod oauth;
 pub mod permissions;
@@ -31,5 +33,5 @@ pub use oauth::{Agent, Authority, ConsentRequest, Vault};
 pub use permissions::{Permissions, Sending};
 pub use protocol::PROTOCOL_VERSION;
 pub use server::Server;
-pub use session::SessionBackend;
+pub use session::{CallPlace, CallRequest, SessionBackend};
 pub use tools::Backend;

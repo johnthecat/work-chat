@@ -99,7 +99,7 @@ impl Chat {
         chat
     }
 
-    fn direct(with: &'static str, now: u64) -> Self {
+    pub fn direct(with: &'static str, now: u64) -> Self {
         let mut chat = Self::new(&format!("dm-{with}"), now);
         chat.dm = Some(with);
         chat.members.push(with);

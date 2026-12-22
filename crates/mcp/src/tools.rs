@@ -1,6 +1,6 @@
 //! The tools agents can call: everything Work Chat can read, `open`,
-//! which shows something in the app, and `send_message`, when the user
-//! allows it. Their inputs and results are the
+//! which shows something in the app, `send_message`, when the user
+//! allows it, and `start_call`, which asks them. Their inputs and results are the
 //! types in [`crate::types`], and the schemas agents see are derived from
 //! them.
 
@@ -118,12 +118,21 @@ tools! {
     /// to join; nothing is joined or sent. Rooms and people on other servers are found as get_user and
     /// preview_room find them.
     open(OpenInput) -> Opened, Show, "Open in Work Chat";
-    /// Post a message (Markdown) to a room the user is in, as the user, labelled as written by you: it
-    /// starts with your name, and goes out as a notice, which clients show apart and which notifies no
+    /// Post a message (Markdown) to a room the user is in, or to a person, as the user, labelled as
+    /// written by you. Given a person, it goes to the user's direct chat with them; if there is none, the
+    /// chat is created first, which invites them (`chat_created` says so). The message starts with your name, and goes out as a notice, which clients show apart and which notifies no
     /// one. Optionally a reply to a message, or into its thread. Works only while the user allows agents
     /// to send messages in Work Chat's settings, to the chats they allow (all, direct chats only or group
     /// chats only), and at most 10 a minute. Send only what the user asked for, to the room they meant.
     send_message(SendMessageInput) -> SentMessage, Send, "Send message";
+    /// Call a person, or start a call in a room the user is in, or join the one already going there. To
+    /// call someone by name, find them with search_users and pass their link: the call is in their direct
+    /// chat, which is created if there is none. If several people match, ask the user which one. Work Chat
+    /// asks the user first, every time: only when they agree does the call open, in its own window, and
+    /// the others get notified. Waits up to 20 seconds for the answer; `answer` says what it was. One
+    /// question at a time. Works only while the user allows agents to start calls in Work Chat's settings.
+    /// Use it only when the user asked for a call.
+    start_call(StartCallInput) -> StartedCall, Send, "Start call";
 }
 
 /// Guidance for the model, sent with `server/discover`.
@@ -137,7 +146,10 @@ task, such as a screenshot in a conversation you are summarizing, look at it wit
 image, its thumbnail). Downloading files needs the user's permission in Work Chat's settings; without it, say \
 which files you couldn't open. \
 send_message posts a message, labelled with your name, when the user has allowed agents to send in Work Chat's \
-settings, to the chats they allow (all, direct chats only or group chats only). Send only what the user asked for. \
+settings, to the chats they allow (all, direct chats only or group chats only). Give it a person's link to write to \
+them: it uses their direct chat, or creates one. Send only what the user asked for. \
+start_call calls a person (by their link) or a room, or joins the call going there; Work Chat asks the user, and it opens only if they agree, \
+and works only while they allow calls in Work Chat's settings. \
 Lookups go only to the user's homeserver: rooms and people on other servers are found only when the user shares a \
 room with them. Rooms the user hid from agents can't be seen at all. Nothing here joins rooms or marks anything as \
 read.";
@@ -253,6 +265,11 @@ impl Check for SendMessageInput {
         Ok(())
     }
 }
+impl Check for StartCallInput {
+    fn check(&self) -> Result<()> {
+        check_link("room", &self.room)
+    }
+}
 impl Check for OpenInput {
     fn check(&self) -> Result<()> {
         check_link("link", &self.link)
@@ -268,7 +285,7 @@ enum Kind {
     ReadOpenWorld,
     /// Changes what the app shows (`open`).
     Show,
-    /// Posts to a room (`send_message`).
+    /// Reaches other people (`send_message`, `start_call`).
     Send,
 }
 
@@ -392,10 +409,10 @@ mod tests {
     fn tools_are_unique_and_well_formed() {
         let tools = definitions();
         let mut names: Vec<_> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-        assert_eq!(names.len(), 21);
+        assert_eq!(names.len(), 22);
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 21);
+        assert_eq!(names.len(), 22);
         for tool in tools {
             let name = &tool["name"];
             assert_eq!(tool["inputSchema"]["type"], "object", "{name}");

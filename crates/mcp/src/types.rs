@@ -196,7 +196,8 @@ pub struct OpenInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SendMessageInput {
-    /// The room: its Matrix link, ID or address. The user must be in it.
+    /// The room: its Matrix link, ID or address; the user must be in it. Or a person: their Matrix link
+    /// (https://matrix.to/#/@name:server) or ID, for the direct chat with them, created if there is none.
     #[schemars(length(min = 1))]
     pub room: String,
     /// The message, in Markdown. Your name is put in front of it for everyone to see.
@@ -208,6 +209,16 @@ pub struct SendMessageInput {
     /// Post into `reply_to`'s thread (starting one if it has none) as a plain message of it, not as a
     /// reply. False when left out.
     pub in_thread: Option<bool>,
+}
+
+/// A call to start or join.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartCallInput {
+    /// Whom to call: a person's Matrix link (https://matrix.to/#/@name:server) or ID, for a call in the
+    /// direct chat with them, created if there is none. Or a room's link, ID or address, to call everyone in it.
+    #[schemars(length(min = 1))]
+    pub room: String,
 }
 
 // Results.
@@ -852,4 +863,28 @@ pub struct SentMessage {
     pub event_id: String,
     /// Matrix link to it.
     pub link: String,
+    /// The direct chat was created for this message; the person is invited to it.
+    pub chat_created: bool,
+}
+
+/// What became of a call the user was asked about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CallAnswer {
+    /// The user agreed: the call opens in its own window.
+    Started,
+    /// The user said no. Don't ask again unless they tell you to.
+    Declined,
+    /// The user hasn't answered yet; the question stays on their screen.
+    Waiting,
+}
+
+/// A call the user was asked about.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct StartedCall {
+    /// The room of the call; null while a chat with the person doesn't exist.
+    pub room_id: Option<String>,
+    pub answer: CallAnswer,
+    /// A call was already going in the room, so the user was asked to join it.
+    pub already_going: bool,
 }

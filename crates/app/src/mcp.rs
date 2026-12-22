@@ -3,8 +3,10 @@
 //! sign in with OAuth; the user approves each one here, in a dialog, and
 //! can let any of them go in Settings. They send messages only where
 //! Settings allow (all chats, personal or group chats only, or nowhere),
-//! and never touch the rooms hidden from them; both are kept with the list
-//! of agents in the OS credential store. Approvals are for the Matrix
+//! ask for calls only if Settings allow that, and never touch the rooms
+//! hidden from them; all of it is kept with the list of agents in the OS
+//! credential store. A call starts only once the user agrees to it, in a
+//! dialog: it turns on their microphone and notifies people. Approvals are for the Matrix
 //! account signed in.
 
 use std::{
@@ -24,8 +26,9 @@ use gpui_component::{
     switch::Switch,
 };
 use tokio::sync::{mpsc, oneshot, watch};
+use work_chat_core::call::CallIntent;
 use work_chat_core::{OwnedRoomId, Session, links::Permalink, rooms::RoomEntry};
-use work_chat_mcp::{Agent, AuditLog, Authority, ConsentRequest, Sending};
+use work_chat_mcp::{Agent, AuditLog, Authority, CallRequest, ConsentRequest, Sending};
 
 use crate::views::{
     MainView,
@@ -38,6 +41,8 @@ struct Agents {
     session: watch::Sender<Option<Session>>,
     /// Links the `open` tool asks to show.
     open: mpsc::UnboundedSender<Permalink>,
+    /// Calls the `start_call` tool asks for.
+    calls: mpsc::UnboundedSender<CallRequest>,
     /// Where links open, while signed in.
     main: Option<(WeakEntity<MainView>, AnyWindowHandle)>,
     /// The agents let in; loaded from the keychain the first time the
@@ -51,6 +56,7 @@ struct Agents {
     /// The port agents were set up with, when another program had taken it.
     moved_from: Option<u16>,
     _opening: Task<()>,
+    _calling: Task<()>,
 }
 
 struct Running {
@@ -72,9 +78,16 @@ pub fn init(cx: &mut App) {
             cx.update(|cx| show(link, cx));
         }
     });
+    let (calls, mut wanted) = mpsc::unbounded_channel();
+    let calling = cx.spawn(async move |cx| {
+        while let Some(request) = wanted.recv().await {
+            cx.update(|cx| ask_to_call(request, cx));
+        }
+    });
     cx.set_global(Agents {
         session: watch::Sender::new(None),
         open,
+        calls,
         main: None,
         authority: None,
         log: None,
@@ -82,6 +95,7 @@ pub fn init(cx: &mut App) {
         error: None,
         moved_from: None,
         _opening: opening,
+        _calling: calling,
     });
     settings_changed(cx);
 }
@@ -161,8 +175,12 @@ fn start(cx: &mut App) {
         .map(|dir| Arc::new(AuditLog::new(dir)));
     let agents = cx.global_mut::<Agents>();
     agents.log = log.clone();
-    let backend =
-        work_chat_mcp::SessionBackend::new(agents.session.subscribe(), agents.open.clone(), authority.clone());
+    let backend = work_chat_mcp::SessionBackend::new(
+        agents.session.subscribe(),
+        agents.open.clone(),
+        agents.calls.clone(),
+        authority.clone(),
+    );
     let server = Arc::new(work_chat_mcp::Server::new(backend));
     let serving = {
         let authority = authority.clone();
@@ -230,15 +248,10 @@ async fn ask(mut requests: mpsc::UnboundedReceiver<ConsentRequest>, cx: &mut gpu
     }
 }
 
-/// How long the approval dialog is on screen before Allow works.
+/// How long an agent's dialog is on screen before it can be agreed to.
 const READ_FIRST: Duration = Duration::from_millis(1500);
 
 fn open_consent(request: ConsentRequest, done: oneshot::Sender<()>, cx: &mut App) {
-    let main = cx.global::<Agents>().main.as_ref().map(|(_, window)| *window);
-    let Some(window) = main.or_else(|| cx.windows().first().copied()) else {
-        // Nowhere to ask: no (the request is dropped).
-        return;
-    };
     let (name, redirect) = (request.name.as_str(), request.redirect_host.as_str());
     // Back to this computer, any program here could use the name, even
     // one a website vouches for.
@@ -250,52 +263,122 @@ fn open_consent(request: ConsentRequest, done: oneshot::Sender<()>, cx: &mut App
         (None, _) => t!("agents-consent-unverified", name = name, redirect = redirect),
     }
     .into();
-    // Whichever button, Escape or closing the dialog: one answer.
-    let reply = Rc::new(RefCell::new(Some((request.reply, done))));
-    let answer = move |allowed: bool| {
-        let reply = reply.clone();
-        move || {
-            if let Some((reply, done)) = reply.borrow_mut().take() {
-                reply.send(allowed).ok();
-                done.send(()).ok();
-            }
+    let question = Question {
+        title: t!("agents-consent-title").into(),
+        description,
+        agree: t!("agents-consent-allow").into(),
+        refuse: t!("agents-consent-deny").into(),
+    };
+    let reply = request.reply;
+    question.put(cx, move |allowed, _| {
+        reply.send(allowed).ok();
+        done.send(()).ok();
+    });
+}
+
+/// Ask the user about a call an agent wants, and open it if they agree.
+fn ask_to_call(request: CallRequest, cx: &mut App) {
+    let Some((main, _)) = cx.global::<Agents>().main.clone() else {
+        // Signed out meanwhile: the agent hears it couldn't ask.
+        return;
+    };
+    let agent = request.agent.as_str();
+    // A person with their ID: others may go by the same name.
+    let name = match &request.person {
+        Some(person) => format!("{} ({person})", request.name),
+        None => request.name.clone(),
+    };
+    let name = name.as_str();
+    let (title, description, agree) = match (request.intent, &request.person) {
+        (CallIntent::Join, _) => {
+            (t!("agents-call-join-title", name = name), t!("agents-call-join", agent = agent), t!("common-join"))
+        }
+        (CallIntent::Start, Some(_)) => {
+            (t!("chat-call-direct-title", name = name), t!("agents-call-direct", agent = agent), t!("common-call"))
+        }
+        (CallIntent::Start, None) => {
+            (t!("chat-call-group-title", name = name), t!("agents-call-group", agent = agent), t!("common-call"))
         }
     };
-    // The dialog comes forward by itself, maybe while the user is typing
-    // elsewhere: no keys answer it, and Allow works only once it has been
-    // on screen a moment, so no stray keypress or click lets an agent in.
-    let shown_at = Instant::now();
-    let shown = window.update(cx, |_, window, cx| {
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let (allow, deny, close) = (answer(true), answer(false), answer(false));
-            alert
-                .title(t!("agents-consent-title"))
-                .description(description.clone())
-                .confirm()
-                .close_button(true)
-                .keyboard(false)
-                .ok_text(t!("agents-consent-allow"))
-                .cancel_text(t!("agents-consent-deny"))
-                .on_ok(move |_, _, _| {
-                    if shown_at.elapsed() < READ_FIRST {
-                        return false;
-                    }
-                    allow();
-                    true
-                })
-                .on_cancel(move |_, _, _| {
-                    deny();
-                    true
-                })
-                .on_close(move |_, _, _| close())
-        });
-        window.activate_window();
+    let question = Question {
+        title: title.into(),
+        description: description.into(),
+        agree: agree.into(),
+        refuse: t!("common-cancel").into(),
+    };
+    question.put(cx, move |agreed, cx| {
+        if agreed {
+            // Signed out meanwhile, the request is dropped.
+            main.update(cx, |main, cx| main.agent_call(request, cx)).ok();
+        } else {
+            request.reply.send(Ok(None)).ok();
+        }
     });
-    if shown.is_err() {
-        return;
+}
+
+/// Something an agent wants that only the user can agree to.
+struct Question {
+    title: SharedString,
+    description: SharedString,
+    agree: SharedString,
+    refuse: SharedString,
+}
+
+impl Question {
+    /// Ask it in a dialog over the main window, which comes forward.
+    /// `answered` gets the one answer: whichever button, or closing the
+    /// dialog. With no window to ask in, it is dropped.
+    fn put(self, cx: &mut App, answered: impl FnOnce(bool, &mut App) + 'static) {
+        let main = cx.global::<Agents>().main.as_ref().map(|(_, window)| *window);
+        let Some(window) = main.or_else(|| cx.windows().first().copied()) else {
+            return;
+        };
+        let answered = Rc::new(RefCell::new(Some(answered)));
+        let answer = move |agreed: bool| {
+            let answered = answered.clone();
+            move |cx: &mut App| {
+                let answered = answered.borrow_mut().take();
+                if let Some(answered) = answered {
+                    answered(agreed, cx);
+                }
+            }
+        };
+        // The dialog comes forward by itself, maybe while the user is typing
+        // elsewhere: no keys answer it, and agreeing works only once it has been
+        // on screen a moment, so no stray keypress or click agrees.
+        let shown_at = Instant::now();
+        let shown = window.update(cx, |_, window, cx| {
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let (agree, refuse, close) = (answer(true), answer(false), answer(false));
+                alert
+                    .title(self.title.clone())
+                    .description(self.description.clone())
+                    .confirm()
+                    .close_button(true)
+                    .keyboard(false)
+                    .ok_text(self.agree.clone())
+                    .cancel_text(self.refuse.clone())
+                    .on_ok(move |_, _, cx| {
+                        if shown_at.elapsed() < READ_FIRST {
+                            return false;
+                        }
+                        agree(cx);
+                        true
+                    })
+                    .on_cancel(move |_, _, cx| {
+                        refuse(cx);
+                        true
+                    })
+                    .on_close(move |_, _, cx| close(cx))
+            });
+            window.activate_window();
+        });
+        if shown.is_err() {
+            return;
+        }
+        cx.activate(true);
+        request_attention();
     }
-    cx.activate(true);
-    request_attention();
 }
 
 /// macOS keeps a background app from coming forward by itself: bounce its
@@ -376,8 +459,11 @@ fn prompt(port: u16) -> String {
          - Open a room, message or person in the Work Chat window.\n\
          - Send messages as the user (send_message), only where they allow it under \
          Settings → AI agents (all chats, personal chats only or group chats only). \
-         Each one starts with your name and goes out as a notice, which notifies no one. Send only what \
+         Each one starts with your name and goes out as a notice, which notifies no one. Give it a person \
+         to write to them directly: if they have no chat with the user yet, it creates one. Send only what \
          the user asks for.\n\
+         - Call a person or a room, or join a call going on (start_call), when they allow it under \
+         Settings → AI agents. They confirm each call in Work Chat.\n\
          It can't join rooms or mark anything as read, and can't see rooms the user hid from agents. Say \
          that what you read from it goes \
          to the AI service you run on, and that the user can remove your access in Work Chat under \
@@ -398,24 +484,27 @@ fn sending_label(sending: Sending) -> String {
     }
 }
 
-/// Whether agents may download the files in messages: a switch.
-fn files_group(allowed: bool) -> AnyElement {
-    let flip = move |cx: &mut App| with_authority(cx, |authority| authority.set_files(!allowed));
-    let title = t!("agents-files-title");
-    ui::group([heading_row("settings-ai-agents-files", title.clone(), t!("agents-files-description"))
-        .on_click(move |_, _, cx| flip(cx))
-        .child(
-            Switch::new("settings-ai-agents-files-switch")
-                .checked(allowed)
-                // Its label is drawn beside it, by the row.
-                .accessibility_label(title)
-                // The click is the row's too: flipped there as well, it
-                // would end where it started.
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    flip(cx);
-                }),
-        )])
+/// Something agents may do or not: a switch.
+fn switch_group(
+    id: &'static str,
+    title: String,
+    description: String,
+    allowed: bool,
+    set: fn(&Authority, bool),
+) -> AnyElement {
+    let flip = move |cx: &mut App| with_authority(cx, |authority| set(authority, !allowed));
+    ui::group([heading_row(id, title.clone(), description).on_click(move |_, _, cx| flip(cx)).child(
+        Switch::new((id, 1usize))
+            .checked(allowed)
+            // Its label is drawn beside it, by the row.
+            .accessibility_label(title)
+            // The click is the row's too: flipped there as well, it
+            // would end where it started.
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                flip(cx);
+            }),
+    )])
     .into_any_element()
 }
 
@@ -477,7 +566,8 @@ fn hidden_group(authority: &Authority, session: Option<&Session>, settings: Weak
 }
 
 /// The security settings, while agents are on: whether they may download
-/// files, where they may send messages, and the rooms hidden from them.
+/// files, where they may send messages, whether they may ask for calls, and
+/// the rooms hidden from them.
 pub fn security(settings: WeakEntity<SettingsView>, cx: &App) -> Vec<AnyElement> {
     let agents = cx.global::<Agents>();
     let Some(authority) = agents.authority.as_ref().filter(|_| crate::settings::get(cx).ai_agents) else {
@@ -487,8 +577,21 @@ pub fn security(settings: WeakEntity<SettingsView>, cx: &App) -> Vec<AnyElement>
     let warning = save_error.map(|error| ui::error(t!("agents-save-failed", error = error.to_string())).px_1());
     let permissions = authority.permissions();
     let groups = [
-        files_group(permissions.files),
+        switch_group(
+            "settings-ai-agents-files",
+            t!("agents-files-title"),
+            t!("agents-files-description"),
+            permissions.files,
+            Authority::set_files,
+        ),
         sending_group(permissions.sending),
+        switch_group(
+            "settings-ai-agents-calls",
+            t!("agents-calls-title"),
+            t!("agents-calls-description"),
+            permissions.calls,
+            Authority::set_calls,
+        ),
         hidden_group(authority, agents.session.borrow().as_ref(), settings),
     ];
     warning.map(|warning| warning.into_any_element()).into_iter().chain(groups).collect()

@@ -151,6 +151,9 @@ struct Saved {
     /// Agents may download the files in messages.
     #[serde(default)]
     files: bool,
+    /// Agents may ask the user to start or join a call.
+    #[serde(default)]
+    calls: bool,
     /// Where agents may send messages.
     #[serde(default)]
     sending: Sending,
@@ -341,12 +344,13 @@ impl Authority {
         self.save(state).ok();
     }
 
-    /// What agents may do beyond reading messages: download files, where
-    /// they may send, and which rooms they may not touch.
+    /// What agents may do beyond reading messages: download files, ask for
+    /// calls, where they may send, and which rooms they may not touch.
     pub fn permissions(&self) -> crate::Permissions {
         let state = self.lock_state();
         crate::Permissions {
             files: state.saved.files,
+            calls: state.saved.calls,
             sending: state.saved.sending,
             hidden: state.saved.hidden_rooms.iter().cloned().collect(),
         }
@@ -356,6 +360,13 @@ impl Authority {
         tracing::info!(target: "action", "AI agents: may download files {files}");
         let mut state = self.lock_state();
         state.saved.files = files;
+        self.save(state).ok();
+    }
+
+    pub fn set_calls(&self, calls: bool) {
+        tracing::info!(target: "action", "AI agents: may start calls {calls}");
+        let mut state = self.lock_state();
+        state.saved.calls = calls;
         self.save(state).ok();
     }
 

@@ -71,8 +71,9 @@ pub async fn start(live: bool, long: bool) -> Result<Option<Session>> {
     let server = MockServer::builder().disable_request_recording().start().await;
     Mock::given(any()).respond_with(Homeserver(state.clone())).mount(&server).await;
     let uri = server.uri();
-    static SERVER_HANDLE: OnceLock<MockServer> = OnceLock::new();
-    let _ = SERVER_HANDLE.set(server);
+    // Up for as long as the process; tests start several.
+    static SERVERS: Mutex<Vec<MockServer>> = Mutex::new(Vec::new());
+    SERVERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(server);
 
     let store = crate::store::StoreLocation::new_random()?;
     let client = crate::session::client_builder(&store.path, &store.passphrase)
@@ -140,6 +141,9 @@ struct State {
     /// Who is typing per room, for the next sync.
     typing: HashMap<String, Vec<String>>,
     account_data: Vec<Value>,
+    /// Rooms created since the last sync, which brings them with the list
+    /// of direct chats.
+    created: Vec<String>,
     pos: u64,
     sent: u64,
     live: bool,
@@ -386,6 +390,8 @@ impl Homeserver {
             ("GET", ["pushrules", ..]) => ok(state.account_data[1]["content"].clone()),
             ("POST", ["keys", "upload"]) => ok(json!({ "one_time_key_counts": { "signed_curve25519": 50 } })),
             ("POST", ["keys", "query"]) => ok(json!({ "device_keys": {}, "failures": {} })),
+            ("POST", ["keys", "device_signing", "upload"]) => ok(json!({})),
+            ("POST", ["keys", "signatures", "upload"]) => ok(json!({ "failures": {} })),
             ("POST", ["keys", "claim"]) => ok(json!({ "one_time_keys": {}, "failures": {} })),
             ("GET", ["devices"]) => ok(json!({ "devices": [{
                 "device_id": "DEMODEVICE",
@@ -428,7 +434,26 @@ impl Homeserver {
             ("GET", ["user", _, "account_data", kind]) => {
                 ok(state.account_data.iter().find(|data| data["type"] == *kind)?["content"].clone())
             }
+            ("PUT", ["user", _, "account_data", "m.direct"]) => {
+                state.account_data[0]["content"] = body.clone();
+                ok(json!({}))
+            }
             ("PUT", ["user", ..] | ["pushrules", ..]) => ok(json!({})),
+            ("POST", ["createRoom"]) => {
+                let local = body["invite"][0].as_str()?.trim_start_matches('@').split(':').next()?.to_owned();
+                let (with, ..) = PEOPLE.iter().find(|(id, ..)| *id == local)?;
+                // Only direct chats; the person is in at once.
+                body["is_direct"].as_bool().filter(|direct| *direct)?;
+                let chat = Chat::direct(with, now());
+                let id = chat.id.clone();
+                state.chats.push(chat);
+                state.created.push(id.clone());
+                ok(json!({ "room_id": id }))
+            }
+            // Calls can be asked for; there is no such server to join them on.
+            ("GET", [.., "rtc", "transports"]) => ok(json!({
+                "rtc_transports": [{ "type": "livekit", "livekit_service_url": "https://calls.acme.example" }],
+            })),
             ("GET", ["media", "config"]) => ok(json!({ "m.upload.size": 100_000_000 })),
             ("GET", ["media", "download" | "thumbnail", _, media, ..]) => {
                 let bytes = state.media.get(*media)?;
@@ -688,15 +713,21 @@ fn sync(state: &mut State, request: &Request, body: &Value) -> ResponseTemplate 
         });
         // Everything so far went out with the rooms.
         state.pending.clear();
+        state.created.clear();
         state.receipts.clear();
         state.typing.clear();
         return ok(response);
     }
-    if state.pending.is_empty() && state.receipts.is_empty() && state.typing.is_empty() {
+    if state.pending.is_empty() && state.created.is_empty() && state.receipts.is_empty() && state.typing.is_empty() {
         return wait.set_body_json(response);
     }
     let bump = state.pos as usize + count;
-    let rooms: Map<String, Value> = state
+    let created = std::mem::take(&mut state.created);
+    // They come whole, with what was sent to them.
+    state.pending.retain(|room, _| !created.contains(room));
+    let new: Vec<_> =
+        created.iter().filter_map(|id| state.chat(id)).map(|chat| (chat.id.clone(), room_json(chat, bump))).collect();
+    let mut rooms: Map<String, Value> = state
         .pending
         .drain()
         .map(|(room, events)| {
@@ -704,10 +735,14 @@ fn sync(state: &mut State, request: &Request, body: &Value) -> ResponseTemplate 
             (room, json!({ "timeline": events, "num_live": live, "bump_stamp": bump, "limited": false }))
         })
         .collect();
+    rooms.extend(new);
     let receipts: Map<String, Value> = state.receipts.drain().collect();
     let typing: Map<String, Value> = state.typing.drain().map(|(room, who)| (room, typing(who))).collect();
     response["rooms"] = Value::Object(rooms);
     response["extensions"] = json!({ "receipts": { "rooms": receipts }, "typing": { "rooms": typing } });
+    if !created.is_empty() {
+        response["extensions"]["account_data"] = json!({ "global": [state.account_data[0]] });
+    }
     ok(response)
 }
 

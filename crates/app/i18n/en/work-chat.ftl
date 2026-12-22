@@ -664,7 +664,14 @@ agents-send-nowhere = Nowhere
 agents-files-title = Agents may download files
 agents-files-description = Images, screenshots, documents and voice messages from messages. What an agent opens goes to its AI service, like the messages it reads.
 agents-send-title = Agents may send messages to
-agents-send-description = As you, marked as written by the agent. They go out as notices, which notify no one. Up to 10 a minute.
+agents-send-description = As you, marked as written by the agent. They go out as notices, which notify no one. Up to 10 a minute. A message to someone you have no chat with starts one.
+agents-calls-title = Agents may start calls
+agents-calls-description = You’re asked each time: a call opens only if you agree.
+agents-call-join-title = Join the call in { $name }?
+# { $agent } is the AI agent's name.
+agents-call-direct = “{ $agent }” wants to start this call for you. They’ll be notified, and your microphone and camera may turn on.
+agents-call-group = “{ $agent }” wants to start this call for you. Everyone in this chat will be notified, and your microphone and camera may turn on.
+agents-call-join = “{ $agent }” wants you to join it. Your microphone and camera may turn on.
 agents-hide-rooms = Hide Rooms…
 agents-hide-title = Hide from AI agents
 agents-hidden-title = Rooms hidden from agents

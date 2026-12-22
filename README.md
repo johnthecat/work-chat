@@ -120,7 +120,8 @@ It is off by default, and each agent needs your approval in the app.
 | Search your messages, rooms and people, and your homeserver's public rooms | once you approve it |
 | Open a room, a message or a profile in the app | once you approve it |
 | Download files from messages: images, documents, voice messages | only with **Agents may download files** on (off by default) |
-| Send messages, as replies and in threads too | only where you choose: all chats, personal chats only, group chats only, or nowhere (the default) |
+| Send messages, as replies and in threads too | only where you choose: all chats, personal chats only, group chats only, or nowhere (the default). Writing to someone new starts a personal chat with them |
+| Call a person or a room | only with **Agents may start calls** on (off by default), and only once you agree to that call |
 
 A message an agent sends is a notice, which notifies no one. It starts with
 the agent's name, so every Matrix client shows who wrote it. All agents

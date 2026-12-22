@@ -49,7 +49,8 @@ Ground rules for everything here:
 - **Releases and updates:** a tag builds, attests and publishes every
   platform; the app updates itself from signed releases.
 - **AI agents:** an MCP server with OAuth and per-agent logs, off by default;
-  agents may send labelled notices where the user allows, never touch rooms
+  agents may send labelled notices where the user allows, ask to start
+  calls, never touch rooms
   hidden from them, and look things up only on the user's homeserver.
 - **Hardening:** a threat model ([SECURITY.md](../SECURITY.md)); links
   trusted only when they show their address, failing closed; files handed

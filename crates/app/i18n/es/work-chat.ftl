@@ -664,7 +664,14 @@ agents-send-nowhere = Ningún chat
 agents-files-title = Los agentes pueden descargar archivos
 agents-files-description = Imágenes, capturas de pantalla, documentos y mensajes de voz de los mensajes. Lo que abre un agente va a su servicio de IA, como los mensajes que lee.
 agents-send-title = Los agentes pueden enviar mensajes a
-agents-send-description = En tu nombre, marcados como escritos por el agente. Se envían como avisos, que no notifican a nadie. Hasta 10 por minuto.
+agents-send-description = En tu nombre, marcados como escritos por el agente. Se envían como avisos, que no notifican a nadie. Hasta 10 por minuto. Un mensaje a alguien con quien no tienes chat crea uno.
+agents-calls-title = Los agentes pueden iniciar llamadas
+agents-calls-description = Se te pregunta cada vez: la llamada solo se abre si aceptas.
+agents-call-join-title = ¿Unirse a la llamada en { $name }?
+# { $agent } is the AI agent's name.
+agents-call-direct = «{ $agent }» quiere iniciar esta llamada por ti. La otra persona recibirá un aviso, y tu micrófono y tu cámara pueden encenderse.
+agents-call-group = «{ $agent }» quiere iniciar esta llamada por ti. Todos en este chat recibirán un aviso, y tu micrófono y tu cámara pueden encenderse.
+agents-call-join = «{ $agent }» quiere que te unas. Tu micrófono y tu cámara pueden encenderse.
 agents-hide-rooms = Ocultar salas…
 agents-hide-title = Ocultar a los agentes de IA
 agents-hidden-title = Salas ocultas a los agentes

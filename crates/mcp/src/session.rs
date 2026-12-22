@@ -1,6 +1,7 @@
 //! The tools over the signed-in account: what the app has synced, and what
 //! the homeserver tells. Only `send_message` posts to a room, where the
-//! user allows it; nothing marks anything read. Rooms the user hid from
+//! user allows it, and only it creates one, a direct chat with a person
+//! who has none; `start_call` has the app ask the user. Nothing marks anything read. Rooms the user hid from
 //! agents are left out of everything, as if the user weren't in them.
 //!
 //! Agents' lookups go to the user's homeserver and no further: about rooms
@@ -21,12 +22,15 @@ use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use futures_util::{StreamExt as _, future::OptionFuture, stream};
 use matrix_sdk::{
     RoomState,
-    ruma::{EventId, OwnedEventId, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomId, UserId},
+    ruma::{
+        EventId, OwnedEventId, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, RoomId, UserId, api::error::ErrorKind,
+    },
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use work_chat_core::{
     OwnedRoomOrAliasId, OwnedUserId, Session,
     agent_messages::{self, Placement},
+    call::CallIntent,
     links::{Permalink, RoomTarget},
     media::MediaSize,
     room_settings, rooms, spaces, status,
@@ -53,18 +57,54 @@ const FIRST_VALUE: Duration = Duration::from_secs(10);
 /// The size thumbnails are asked for in.
 const THUMBNAIL: MediaSize = MediaSize::Thumbnail { width: 800, height: 800 };
 
-/// Most messages agents send in a minute, together.
+/// Most messages agents send and calls they ask for in a minute, together.
 const MAX_SENT_A_MINUTE: usize = 10;
+/// How long `start_call` waits for the user's answer, within the time a
+/// tool has.
+const CALL_ANSWER: Duration = Duration::from_secs(20);
+
+/// An agent wants a call: for the app to ask the user, who is the one to
+/// start it.
+pub struct CallRequest {
+    /// The agent's name, as the user let it in.
+    pub agent: String,
+    pub place: CallPlace,
+    /// The room's name, or the person's.
+    pub name: String,
+    /// Whom the call is with, in a direct chat.
+    pub person: Option<OwnedUserId>,
+    /// To start a call, or join the one going.
+    pub intent: CallIntent,
+    /// The room whose call opens, `None` when the user refused, or why it
+    /// failed. Dropped, they couldn't be asked.
+    pub reply: oneshot::Sender<Result<Option<OwnedRoomId>>>,
+    /// Agents ask about one call at a time: until this is dropped.
+    _turn: OwnedSemaphorePermit,
+}
+
+/// Where a call is to be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallPlace {
+    Room(OwnedRoomId),
+    /// The direct chat with someone the user has none with: to be created
+    /// once the user agrees to the call.
+    NewChat(OwnedUserId),
+}
 
 /// The tools over whichever session is signed in (none while signed out).
-/// `open` hands the link to the app, which shows it; `authority` keeps
-/// what the user lets agents do.
+/// `open` hands the link to the app, which shows it, and `calls` the
+/// calls it is to ask the user about; `authority` keeps what the user lets
+/// agents do.
 pub struct SessionBackend {
     session: watch::Receiver<Option<Session>>,
     open: mpsc::UnboundedSender<Permalink>,
+    calls: mpsc::UnboundedSender<CallRequest>,
     authority: Arc<Authority>,
-    /// When the messages of the last minute were sent.
+    /// When the messages of the last minute were sent, and the calls asked
+    /// for.
     sent: Mutex<VecDeque<Instant>>,
+    /// Held while the user is asked about a call.
+    asking: Arc<Semaphore>,
 }
 
 /// The signed-in session as agents may see it: without the rooms the user
@@ -106,9 +146,11 @@ impl SessionBackend {
     pub fn new(
         session: watch::Receiver<Option<Session>>,
         open: mpsc::UnboundedSender<Permalink>,
+        calls: mpsc::UnboundedSender<CallRequest>,
         authority: Arc<Authority>,
     ) -> Self {
-        Self { session, open, authority, sent: Mutex::new(VecDeque::new()) }
+        let asking = Arc::new(Semaphore::new(1));
+        Self { session, open, calls, authority, sent: Mutex::new(VecDeque::new()), asking }
     }
 
     fn session(&self) -> Result<View> {
@@ -116,7 +158,7 @@ impl SessionBackend {
         Ok(View { session, permissions: self.authority.permissions() })
     }
 
-    /// Count one more message sent, unless that makes too many this minute.
+    /// Count one more message sent or call asked for, unless that makes too many this minute.
     fn take_turn(&self) -> Result<()> {
         let now = Instant::now();
         let mut sent = self.sent.lock().unwrap();
@@ -125,7 +167,9 @@ impl SessionBackend {
         }
         if sent.len() >= MAX_SENT_A_MINUTE {
             let wait = 60 - sent.front().map_or(0, |at| now.duration_since(*at).as_secs());
-            bail!("too many messages: agents may send {MAX_SENT_A_MINUTE} a minute; try again in {wait} seconds");
+            bail!(
+                "too many messages and calls: agents may make {MAX_SENT_A_MINUTE} a minute; try again in {wait} seconds"
+            );
         }
         sent.push_back(now);
         Ok(())
@@ -638,9 +682,16 @@ impl Backend for SessionBackend {
 
     async fn send_message(&self, agent: &Agent, input: SendMessageInput) -> Result<SentMessage> {
         let session = self.session()?;
-        let (room, event, _) = room_of(&input.room)?;
-        ensure!(event.is_none(), "`room` is a message's link: give the room, and the message as `reply_to`");
-        let room = member_room(&session, &room, false).await?;
+        let (room, direct) = match place_of(&session, &input.room).await? {
+            Place::Room(room, person) => {
+                let direct = person.is_some() || session.is_direct_chat(&room).await;
+                (room, direct)
+            }
+            Place::NoChat(user_id) => {
+                ensure!(input.reply_to.is_none(), "there is no chat with {user_id} yet, so nothing to reply to");
+                return self.start_chat(&session, agent, &user_id, input.text.trim()).await;
+            }
+        };
         let reply_to =
             OptionFuture::from(input.reply_to.as_ref().map(|message| event_in(&session, room.room_id(), message)));
         let reply_to = reply_to.await.transpose()?;
@@ -649,18 +700,126 @@ impl Backend for SessionBackend {
             (Some(message), false) => Placement::ReplyTo(message),
             (Some(message), true) => Placement::Thread(message),
         };
-        let direct = room.is_direct().await.unwrap_or(false);
         // As the user has it now.
         self.authority.permissions().may_send(room.room_id().as_str(), direct).map_err(anyhow::Error::msg)?;
         self.take_turn()?;
         let event_id = agent_messages::send(&room, &agent.name, input.text.trim(), placement).await?;
-        let via = room.route().await.unwrap_or_default();
-        Ok(SentMessage {
-            room_id: room.room_id().to_string(),
-            link: event_link(room.room_id(), &event_id, &via),
-            event_id: event_id.to_string(),
-        })
+        Ok(sent(&room, &event_id, false).await)
     }
+
+    async fn start_call(&self, agent: &Agent, input: StartCallInput) -> Result<StartedCall> {
+        let session = self.session()?;
+        // As the user has it now.
+        self.authority.permissions().may_call().map_err(anyhow::Error::msg)?;
+        let place = place_of(&session, &input.room).await?;
+        ensure!(session.calls_available().await != Some(false), "the user's homeserver has no server for calls");
+        let (place, name, person, already_going) = match place {
+            Place::Room(room, person) => {
+                ensure!(!room.is_space(), "this is a space: calls are in rooms");
+                let name =
+                    room.display_name().await.map_or_else(|_| room.room_id().to_string(), |name| name.to_string());
+                let person = person.or_else(|| direct_user(&room).and_then(|id| OwnedUserId::try_from(id).ok()));
+                (CallPlace::Room(room.room_id().to_owned()), name, person, room.has_active_room_call())
+            }
+            Place::NoChat(user_id) => {
+                may_invite(&session, &user_id).await?;
+                let name = session.user_details(&user_id, None).await?.name;
+                let name = name.unwrap_or_else(|| user_id.to_string());
+                (CallPlace::NewChat(user_id.clone()), name, Some(user_id), false)
+            }
+        };
+        let turn = self.asking.clone().try_acquire_owned();
+        let turn =
+            turn.map_err(|_| anyhow!("the user is still being asked about another call; wait for their answer"))?;
+        self.take_turn()?;
+        let mut room_id = match &place {
+            CallPlace::Room(room_id) => Some(room_id.clone()),
+            CallPlace::NewChat(_) => None,
+        };
+        let intent = if already_going { CallIntent::Join } else { CallIntent::Start };
+        let (reply, answer) = oneshot::channel();
+        let request = CallRequest { agent: agent.name.clone(), place, name, person, intent, reply, _turn: turn };
+        let nowhere = || anyhow!("Work Chat has no window to ask the user in");
+        self.calls.send(request).map_err(|_| nowhere())?;
+        let answer = match tokio::time::timeout(CALL_ANSWER, answer).await {
+            Ok(Ok(answer)) => match answer? {
+                Some(opened) => {
+                    room_id = Some(opened);
+                    CallAnswer::Started
+                }
+                None => CallAnswer::Declined,
+            },
+            Ok(Err(_)) => return Err(nowhere()),
+            Err(_) => CallAnswer::Waiting,
+        };
+        Ok(StartedCall { room_id: room_id.map(|id| id.to_string()), answer, already_going })
+    }
+}
+
+impl SessionBackend {
+    /// Create the direct chat with someone the user has none with, and send
+    /// its first message. Everything that can refuse does so before the
+    /// chat exists.
+    async fn start_chat(&self, session: &View, agent: &Agent, user_id: &UserId, text: &str) -> Result<SentMessage> {
+        self.authority.permissions().may_send_to(true).map_err(anyhow::Error::msg)?;
+        may_invite(session, user_id).await?;
+        self.take_turn()?;
+        let room_id = session.direct_chat_with(user_id).await?;
+        let sent_first = async {
+            let room = session.joined_room(&room_id)?;
+            let event_id = agent_messages::send(&room, &agent.name, text, Placement::Room).await?;
+            anyhow::Ok(sent(&room, &event_id, true).await)
+        };
+        sent_first.await.with_context(|| format!("the chat {room_id} was created, but the message was not sent"))
+    }
+}
+
+/// Where a message or a call goes.
+enum Place {
+    /// A room the user is in; given as a person, the direct chat with them.
+    Room(matrix_sdk::Room, Option<OwnedUserId>),
+    /// A person the user has no chat with.
+    NoChat(OwnedUserId),
+}
+
+/// The place a room's or a person's link names.
+async fn place_of(session: &View, link: &str) -> Result<Place> {
+    match parse_link(link)? {
+        Permalink::Room { room, event, .. } => {
+            ensure!(event.is_none(), "`room` is a message's link: give the room's");
+            Ok(Place::Room(member_room(session, &room, false).await?, None))
+        }
+        Permalink::User(user_id) => {
+            ensure!(user_id != session.user_id(), "this is the user's own link: give someone else's, or a room's");
+            Ok(match session.find_direct_chat(&user_id).await {
+                Some(room_id) => Place::Room(member_room(session, &room_id.into(), false).await?, Some(user_id)),
+                None => Place::NoChat(user_id),
+            })
+        }
+    }
+}
+
+/// A message sent to `room`, as agents get it.
+async fn sent(room: &matrix_sdk::Room, event_id: &EventId, chat_created: bool) -> SentMessage {
+    let via = room.route().await.unwrap_or_default();
+    SentMessage {
+        room_id: room.room_id().to_string(),
+        link: event_link(room.room_id(), event_id, &via),
+        event_id: event_id.to_string(),
+        chat_created,
+    }
+}
+
+/// Whether an agent may have a chat created with `user_id`. The invitation
+/// reaches their server, so only for those it may be asked about. And not
+/// for someone the homeserver knows nothing of: a mistaken ID would leave
+/// the user with an empty chat.
+async fn may_invite(session: &Session, user_id: &UserId) -> Result<()> {
+    ask_about_user(session, user_id).await?;
+    let profile = session.client().account().fetch_user_profile_of(user_id).await;
+    let unknown = profile.is_err_and(|error| error.client_api_error_kind() == Some(&ErrorKind::NotFound));
+    ensure!(!unknown, "there is no {user_id}: find the person with search_users");
+    Ok(())
 }
 
 /// What a room link names: the room, the message if it names one, and
