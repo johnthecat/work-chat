@@ -9,8 +9,8 @@
 <p align="center">
   <a href="https://github.com/johnthecat/work-chat/releases/latest"><b>Download</b></a>
   for macOS, Linux and Windows
-  · <a href="#ai-agents">AI agents</a>
   · <a href="#features">Features</a>
+  · <a href="#ai-agents">AI agents</a>
   · <a href="#security">Security</a>
   · <a href="#install">Install</a>
 </p>
@@ -39,6 +39,59 @@
 - **Your server, an open standard.** Work Chat speaks Matrix, so it runs
   against your company's own homeserver (one with sliding sync, such as a
   current Synapse). It is open source under Apache-2.0.
+
+## Features
+
+- **Messages:** threads, replies (on a Mac, swipe a message left with two
+  fingers), reactions, edits with their history, pinned messages, polls,
+  spoilers, forwarding, drafts and jump to date.
+- **Search:** find messages on your device, in encrypted chats too. The
+  index is built locally from the last few months of history and is
+  encrypted on disk. It doesn't work on Windows yet.
+- **Voice messages and calls:** record and play voice messages, with a
+  waveform. Start or join [Element Call](https://github.com/element-hq/element-call)
+  (MatrixRTC) calls in their own window. Incoming calls ring.
+- **Files and media:** pictures open in the app, and on macOS videos play in
+  it. Any other file goes to your downloads folder when you click it, and
+  the app never opens or runs it. What you have seen is kept encrypted, up
+  to 1 GB unless you change it in **Settings → Storage and cache**.
+- **Live location:** share yours for 15 minutes, 1 hour or 8 hours, and see
+  other people's.
+- **Spaces and rooms:** create them, change their settings and roles, invite
+  people, browse public rooms, and report messages or people to your server
+  admins.
+- **Sign-in and devices:** password, SSO, or a QR code from a phone that's
+  already signed in. Verify devices by QR code or emoji, with key backup and
+  recovery.
+- **Notifications:** show the chat, sender and message, less of that, or
+  just "New message". Mute chats, and add keywords that alert you like a
+  mention.
+- **Looks and languages:** day, night or the system's look. English, Chinese
+  (Simplified), Hindi, Spanish, Arabic, French, Bengali, Portuguese (Brazil)
+  and Russian.
+
+<table>
+  <tr>
+    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/night-group.png"><img src="docs/screenshots/day-group.png" alt="An engineering chat with a pinned checklist, a thread, a reply and the unread marker"></picture></td>
+    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/night-poll.png"><img src="docs/screenshots/day-poll.png" alt="A launch chat with a press kit file and a poll"></picture></td>
+  </tr>
+  <tr>
+    <td align="center">Threads, replies and pinned messages</td>
+    <td align="center">Files and polls</td>
+  </tr>
+  <tr>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/night-info.png"><img src="docs/screenshots/day-info.png" alt="A chat with its info panel open: description, encryption and members with their roles"></picture></td>
+    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/night-space.png"><img src="docs/screenshots/day-space.png" alt="A company space with its rooms, some to join"></picture></td>
+  </tr>
+  <tr>
+    <td align="center">Chat info, members and roles</td>
+    <td align="center">Spaces for the whole company</td>
+  </tr>
+</table>
+
+The screenshots show a demo with made-up people and chats. Faces:
+AI-generated, from [Personified](https://allsvgicons.com/personified-free-avatars/)
+by All SVG Icons. What's planned next is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## AI agents
 
@@ -130,59 +183,6 @@ The server speaks MCP revision 2026-07-28 only, over Streamable HTTP.
 
 Every tool, result and error, and the sign-in flow, are described in
 [crates/mcp/README.md](crates/mcp/README.md).
-
-## Features
-
-- **Messages:** threads, replies (on a Mac, swipe a message left with two
-  fingers), reactions, edits with their history, pinned messages, polls,
-  spoilers, forwarding, drafts and jump to date.
-- **Search:** find messages on your device, in encrypted chats too. The
-  index is built locally from the last few months of history and is
-  encrypted on disk. It doesn't work on Windows yet.
-- **Voice messages and calls:** record and play voice messages, with a
-  waveform. Start or join [Element Call](https://github.com/element-hq/element-call)
-  (MatrixRTC) calls in their own window. Incoming calls ring.
-- **Files and media:** pictures open in the app, and on macOS videos play in
-  it. Any other file goes to your downloads folder when you click it, and
-  the app never opens or runs it. What you have seen is kept encrypted, up
-  to 1 GB unless you change it in **Settings → Storage and cache**.
-- **Live location:** share yours for 15 minutes, 1 hour or 8 hours, and see
-  other people's.
-- **Spaces and rooms:** create them, change their settings and roles, invite
-  people, browse public rooms, and report messages or people to your server
-  admins.
-- **Sign-in and devices:** password, SSO, or a QR code from a phone that's
-  already signed in. Verify devices by QR code or emoji, with key backup and
-  recovery.
-- **Notifications:** show the chat, sender and message, less of that, or
-  just "New message". Mute chats, and add keywords that alert you like a
-  mention.
-- **Looks and languages:** day, night or the system's look. English, Chinese
-  (Simplified), Hindi, Spanish, Arabic, French, Bengali, Portuguese (Brazil)
-  and Russian.
-
-<table>
-  <tr>
-    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/night-group.png"><img src="docs/screenshots/day-group.png" alt="An engineering chat with a pinned checklist, a thread, a reply and the unread marker"></picture></td>
-    <td width="50%"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/night-poll.png"><img src="docs/screenshots/day-poll.png" alt="A launch chat with a press kit file and a poll"></picture></td>
-  </tr>
-  <tr>
-    <td align="center">Threads, replies and pinned messages</td>
-    <td align="center">Files and polls</td>
-  </tr>
-  <tr>
-    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/night-info.png"><img src="docs/screenshots/day-info.png" alt="A chat with its info panel open: description, encryption and members with their roles"></picture></td>
-    <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/night-space.png"><img src="docs/screenshots/day-space.png" alt="A company space with its rooms, some to join"></picture></td>
-  </tr>
-  <tr>
-    <td align="center">Chat info, members and roles</td>
-    <td align="center">Spaces for the whole company</td>
-  </tr>
-</table>
-
-The screenshots show a demo with made-up people and chats. Faces:
-AI-generated, from [Personified](https://allsvgicons.com/personified-free-avatars/)
-by All SVG Icons. What's planned next is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Security
 
