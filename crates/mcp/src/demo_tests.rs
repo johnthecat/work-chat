@@ -86,7 +86,14 @@ struct Demo {
 /// The demo account with its chats loaded, calls and sending allowed.
 async fn demo(agrees: bool) -> Demo {
     let session = work_chat_core::demo::start(false, false).await.unwrap().unwrap();
-    until("the chats", || session.client().joined_rooms().len() >= 14).await;
+    let client = session.client();
+    until("the chats", || client.joined_rooms().len() >= 14).await;
+    // The first sync makes the rooms, and only then fills in what they are:
+    // spaces, then whose direct chats, which come last.
+    let space: &matrix_sdk::ruma::RoomId = "!acme:acme.example".try_into().unwrap();
+    let maya: &matrix_sdk::ruma::UserId = "@maya:acme.example".try_into().unwrap();
+    let filled_in = || client.get_room(space).is_some_and(|room| room.is_space()) && client.get_dm_room(maya).is_some();
+    until("what the chats are", filled_in).await;
     // The app encrypts only from an account that has it.
     session.client().encryption().bootstrap_cross_signing(None).await.unwrap();
     let authority = Authority::new(Box::new(NoVault), mpsc::unbounded_channel().0);
