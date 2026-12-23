@@ -21,18 +21,23 @@ Ground rules for everything here:
   live location. CI builds and tests both. Known gaps: video opens in the
   system player, no swipe to reply, Windows keeps notifications until
   cleared.
+- [ ] **Delete expired messages here too:** rooms can limit how long
+  messages are kept (MSC1763). The SDK finds the expired ones in the local
+  store (`find_expired_events`) but can't yet delete them, or take them out
+  of the search index.
 - [ ] **Try a real call end to end**, then **screen sharing** (Element Call
   has it; macOS needs the screen recording permission).
-- [ ] **Try QR sign-in and QR verification with Element X.** The test server
-  has MSC4108 turned off.
+- [ ] **Try QR sign-in and QR verification with Element X**, and signing in
+  by approving on another device. The test server has MSC4108 turned off.
 - [ ] **Sign the apps:** an Apple Developer ID (signed and notarized DMG) and
   Windows code signing. Until then the macOS updater can only check that an
   update's seal is intact, not who signed it.
 
 ## Done
 
-- **Sign-in and devices:** QR sign-in, linking a new device, QR and emoji
-  verification, key backup setup, identity reset, room key export/import.
+- **Sign-in and devices:** QR sign-in, approving a sign-in on another
+  device, linking a new device, QR and emoji verification, key backup
+  setup, identity reset, room key export/import.
 - **Messages:** local encrypted full-text search with highlights, spoilers,
   link previews (off by default, through the homeserver), polls with
   multiple choice and hidden results, avatars in threads, room events folded
@@ -50,8 +55,8 @@ Ground rules for everything here:
   platform; the app updates itself from signed releases.
 - **AI agents:** an MCP server with OAuth and per-agent logs, off by default;
   agents may send labelled notices where the user allows, ask to start
-  calls, never touch rooms
-  hidden from them, and look things up only on the user's homeserver.
+  calls, never touch rooms hidden from them, and look things up only on the
+  user's homeserver.
 - **Hardening:** a threat model ([SECURITY.md](../SECURITY.md)); links
   trusted only when they show their address, failing closed; files handed
   to other apps only as pictures or videos named for their content; decode

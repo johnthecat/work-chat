@@ -411,13 +411,17 @@ impl Homeserver {
             ("GET", ["presence", user, "status"]) => {
                 let local = user.trim_start_matches('@').split(':').next()?;
                 person(user)?;
-                ok(match chats::last_active(local) {
+                let mut presence = match chats::last_active(local) {
                     None => json!({ "presence": "online", "currently_active": true }),
                     Some(minutes) if minutes < 15 => {
                         json!({ "presence": "unavailable", "last_active_ago": minutes * 60_000 })
                     }
                     Some(minutes) => json!({ "presence": "offline", "last_active_ago": minutes * 60_000 }),
-                })
+                };
+                if local == "maya" {
+                    presence["status_msg"] = json!("User interviews all week");
+                }
+                ok(presence)
             }
             ("POST", ["user_directory", "search"]) => {
                 let term = body["search_term"].as_str().unwrap_or_default().to_lowercase();

@@ -225,9 +225,10 @@ pub struct ComposerView {
     typing_sent: Option<Instant>,
     /// A draft put back into the composer: seeing it is not typing.
     restored_draft: Option<String>,
-    /// The room's members, loaded the first time someone types `@`.
+    /// The room's members, loaded the first time someone types `@` and
+    /// kept up to date from then on.
     members: Option<Rc<Vec<Person>>>,
-    members_loading: bool,
+    _members_task: Option<Task<()>>,
     mention_query: Option<MentionQuery>,
     /// The people matching `mention_query`, found when it or the members
     /// change rather than on every redraw: a big room has thousands.
@@ -285,7 +286,7 @@ impl ComposerView {
             typing_sent: None,
             restored_draft: None,
             members: None,
-            members_loading: false,
+            _members_task: None,
             mention_query: None,
             mention_matches: Vec::new(),
             mention_ix: 0,
@@ -474,27 +475,33 @@ impl ComposerView {
             self.mention_matches = self.find_mention_matches();
             cx.notify();
         }
-        if self.mention_query.is_some() && self.members.is_none() && !self.members_loading {
+        if self.mention_query.is_some() && self._members_task.is_none() {
             self.load_members(cx);
         }
     }
 
     fn load_members(&mut self, cx: &mut Context<Self>) {
-        self.members_loading = true;
         let session = self.session.clone();
         let room_id = self.room.id.clone();
-        runtime::run(cx, async move { session.room_members(&room_id).await }, move |this, members, cx| {
-            this.members_loading = false;
-            match members {
-                Ok(members) => {
-                    this.members = Some(Rc::new(members));
+        let members = move || session.watch_members(&room_id);
+        self._members_task = Some(runtime::follow(cx, members, |this, members, cx| match members {
+            Ok(members) => {
+                let first = this.members.replace(Rc::new(members)).is_none();
+                // Not under someone choosing from the list: the next key
+                // they press finds the new people.
+                if first {
                     this.mention_matches = this.find_mention_matches();
+                    cx.notify();
                 }
-                Err(error) => tracing::warn!("could not load members: {error:#}"),
             }
-            cx.notify();
-        })
-        .detach();
+            Err(error) => {
+                tracing::warn!("could not load members: {error:#}");
+                // The next `@` tries again.
+                if this.members.is_none() {
+                    this._members_task = None;
+                }
+            }
+        }));
     }
 
     /// The people matching the `@name` being typed, best first.

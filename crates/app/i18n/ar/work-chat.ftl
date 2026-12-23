@@ -610,6 +610,7 @@ restore-failed-sign-in-note = تسجيل الدخول من جديد يبدأ م�
 login-sign-in = تسجيل الدخول
 login-browser = تسجيل الدخول عبر المتصفح (SSO)
 login-qr = تسجيل الدخول برمز QR
+login-elsewhere = تسجيل الدخول من جهاز آخر
 
 ## Signing in and linking a device with a QR code
 
@@ -618,6 +619,8 @@ qr-sign-in-title = امسح الرمز بجهاز مسجّل الدخول
 qr-sign-in-hint = على هاتفك، افتح Element، وانتقل إلى الإعدادات ← ربط جهاز جديد، وامسح هذا الرمز.
 qr-link-title = ربط جهاز جديد
 qr-link-hint = على الجهاز الجديد، اختر «تسجيل الدخول برمز QR» وامسح هذا الرمز. سيحصل على رسائلك ومفاتيحك، وسيتم التحقق منه.
+qr-elsewhere-title = وافِق من جهاز آخر
+qr-elsewhere-hint = امسح هذا الرمز بهاتفك، أو افتح العنوان في أي متصفح. وافِق فقط إذا أظهرت الصفحة هذا الرمز.
 qr-preparing = جارٍ الحصول على رمز…
 qr-check-code-prompt = يعرض الجهاز الآخر رمزًا من رقمين. اكتبه هنا.
 qr-approve-on-other-device = وافق على تسجيل الدخول على جهازك الآخر.

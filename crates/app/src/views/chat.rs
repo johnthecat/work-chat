@@ -25,6 +25,7 @@ use gpui_kit_assets::IconName as Lucide;
 use work_chat_core::{
     OwnedEventId, OwnedRoomId, OwnedUserId, Session,
     links::Permalink,
+    people::Seen,
     pins::PinnedMessage,
     rooms::RoomEntry,
     search::MessageHit,
@@ -173,7 +174,7 @@ pub struct ChatView {
     find: Option<FindBar>,
     live_shares: Entity<super::live_share::LiveShares>,
     /// In a direct chat, whether the other person is around.
-    presence: Option<work_chat_core::people::Presence>,
+    presence: Option<Seen>,
     _presence_task: Option<Task<()>>,
     /// The date picker for jumping back in time, while open.
     calendar: Option<Entity<gpui_component::calendar::CalendarState>>,
@@ -1004,7 +1005,7 @@ impl ChatView {
         cx.spawn(async move |this, cx| {
             loop {
                 let (session, partner) = (session.clone(), partner.clone());
-                let lookup = cx.update(|cx| runtime::spawn(cx, async move { session.presence(&partner).await }));
+                let lookup = cx.update(|cx| runtime::spawn(cx, async move { session.presence(&partner).await.seen }));
                 let Ok(presence) = lookup.await else { break };
                 if this
                     .update(cx, |this, cx| {
@@ -1184,9 +1185,9 @@ impl ChatView {
         let subtitle: SharedString = match typing.clone() {
             Some(text) => text.into(),
             None if self.room.is_direct => match self.presence {
-                Some(work_chat_core::people::Presence::Online) => t!("chat-online").into(),
-                Some(work_chat_core::people::Presence::Away) => t!("chat-away").into(),
-                Some(work_chat_core::people::Presence::LastSeen(secs)) => last_seen(secs).into(),
+                Some(Seen::Online) => t!("chat-online").into(),
+                Some(Seen::Away) => t!("chat-away").into(),
+                Some(Seen::LastSeen(secs)) => last_seen(secs).into(),
                 None => t!("chat-direct").into(),
             },
             None => {

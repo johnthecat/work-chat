@@ -1,6 +1,7 @@
 //! The QR sign-in panel: shows the code, asks for the check code from the
 //! other device, then waits for approval. Used by the sign-in screen (this
-//! app is the new device) and by Settings → Link a new device.
+//! app is the new device) and by Settings → Link a new device. The sign-in
+//! screen also uses it to sign in in another device's browser.
 
 use std::sync::Arc;
 
@@ -17,7 +18,7 @@ use gpui_component::{
 };
 use work_chat_core::{
     Feed,
-    qr_login::{CheckCode, QrEvent, QrStep},
+    qr_login::{CheckCode, QrEvent, QrStep, SignInLink},
 };
 
 use super::ui;
@@ -31,6 +32,9 @@ pub enum QrMode {
     SignIn,
     /// This app is signed in; a new device scans the code.
     LinkDevice,
+    /// This app is signing in; the user approves on a page they open on
+    /// another device.
+    Elsewhere,
 }
 
 /// How the QR sign-in ended.
@@ -96,7 +100,9 @@ impl<T: Send + 'static> QrPanel<T> {
         match event {
             QrEvent::Step(step) => {
                 match &step {
-                    QrStep::ShowCode(svg) => self.code_image = Some(code_image(svg)),
+                    QrStep::ShowCode(svg) | QrStep::OpenLink(SignInLink { qr: svg, .. }) => {
+                        self.code_image = Some(code_image(svg))
+                    }
                     QrStep::EnterCheckCode(_) => self.check.update(cx, |input, cx| input.focus(window, cx)),
                     QrStep::ApproveInBrowser(url) => crate::external::open_web(url.as_str()),
                     _ => {}
@@ -135,6 +141,7 @@ impl<T: Send + 'static> QrPanel<T> {
         match self.mode {
             QrMode::SignIn => (t!("qr-sign-in-title"), t!("qr-sign-in-hint")),
             QrMode::LinkDevice => (t!("qr-link-title"), t!("qr-link-hint")),
+            QrMode::Elsewhere => (t!("qr-elsewhere-title"), t!("qr-elsewhere-hint")),
         }
     }
 }
@@ -158,6 +165,7 @@ fn parse_check_code(typed: &str) -> Option<u8> {
 impl<T: Send + 'static> Render for QrPanel<T> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (title, scan_hint) = self.instructions();
+        let mono = gpui_component::ActiveTheme::theme(&**cx).mono_font_family.clone();
         // Centred, with room above and below: the step's whole body.
         let waiting = |text: String| ui::waiting(text).py_6().justify_center().into_any_element();
         let check = Button::new("qr-check").primary().label(t!("common-continue")).loading(self.checking);
@@ -170,6 +178,14 @@ impl<T: Send + 'static> Render for QrPanel<T> {
                 .items_center()
                 .child(ui::muted(scan_hint))
                 .children(self.code_image.clone().map(|image| code_tile(image, 240.)))
+                .into_any_element(),
+            QrStep::OpenLink(link) => v_flex()
+                .gap_3()
+                .items_center()
+                .child(ui::muted(scan_hint))
+                .children(self.code_image.clone().map(|image| code_tile(image, 200.)))
+                .child(div().text_body().text_center().child(link.url.to_string()))
+                .child(div().text_title().font_family(mono).child(link.code.clone()))
                 .into_any_element(),
             QrStep::EnterCheckCode(_) => v_flex()
                 .gap_3()

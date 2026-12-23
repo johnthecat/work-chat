@@ -10,7 +10,7 @@ use std::{
 use gpui::{App, AppContext as _, Context, Entity, Global, Image, ImageFormat, Task};
 use work_chat_core::{
     Connection, Session,
-    media::{Media, MediaSize},
+    media::{Media, MediaSize, Progress},
 };
 
 use crate::runtime;
@@ -37,7 +37,9 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub enum MediaState {
-    Loading,
+    /// Downloading, this far. Whoever shows that looks again by itself: the
+    /// cache tells of an image once, when it is there.
+    Loading(Progress),
     Ready(Arc<Image>),
     Failed,
 }
@@ -120,18 +122,21 @@ impl MediaCache {
         let Some(session) = self.session.clone() else { return MediaState::Failed };
         self.fetches += 1;
         let fetch = self.fetches;
+        let progress = Progress::default();
         let replaced = self
             .entries
             .entry(media.clone())
             .or_default()
-            .insert(size, Entry { state: MediaState::Loading, bytes: 0, used: now, fetch });
+            .insert(size, Entry { state: MediaState::Loading(progress.clone()), bytes: 0, used: now, fetch });
         if let Some(replaced) = replaced {
             self.total = self.total.saturating_sub(replaced.bytes);
         }
 
         let media = media.clone();
         let key = media.clone();
-        runtime::run(cx, async move { session.fetch_media(&media, size).await }, move |this, result, cx| {
+        let download = progress.clone();
+        let download = async move { session.fetch_media_with_progress(&media, size, download).await };
+        runtime::run(cx, download, move |this, result, cx| {
             // The session changed while downloading, or the image was asked
             // for again: this result is not the one awaited.
             let Some(entry) =
@@ -163,7 +168,7 @@ impl MediaCache {
             cx.notify();
         })
         .detach();
-        MediaState::Loading
+        MediaState::Loading(progress)
     }
 
     /// Drop the images used longest ago until the cache is within

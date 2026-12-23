@@ -565,6 +565,7 @@ restore-failed-sign-in-note = আবার সাইন ইন করলে এ�
 login-sign-in = সাইন ইন
 login-browser = ব্রাউজার দিয়ে সাইন ইন (SSO)
 login-qr = QR কোড দিয়ে সাইন ইন
+login-elsewhere = অন্য ডিভাইসে সাইন ইন করুন
 
 ## Signing in and linking a device with a QR code
 
@@ -573,6 +574,8 @@ qr-sign-in-title = সাইন ইন করা ডিভাইস দিয়
 qr-sign-in-hint = আপনার ফোনে Element খুলুন, Settings → Link new device-এ যান, এবং এই কোডটি স্ক্যান করুন।
 qr-link-title = নতুন ডিভাইস লিংক করুন
 qr-link-hint = নতুন ডিভাইসে “QR কোড দিয়ে সাইন ইন” বেছে নিন এবং এই কোডটি স্ক্যান করুন। এটি আপনার মেসেজ ও কী পাবে, এবং যাচাই করা হয়ে যাবে।
+qr-elsewhere-title = অন্য ডিভাইসে অনুমোদন করুন
+qr-elsewhere-hint = ফোন দিয়ে এটি স্ক্যান করুন, অথবা যেকোনো ব্রাউজারে ঠিকানাটি খুলুন। পৃষ্ঠায় এই কোডটি দেখালে তবেই অনুমোদন করুন।
 qr-preparing = কোড আনা হচ্ছে…
 qr-check-code-prompt = অন্য ডিভাইসে দুই অঙ্কের একটি কোড দেখাচ্ছে। সেটি এখানে লিখুন।
 qr-approve-on-other-device = আপনার অন্য ডিভাইসে সাইন ইন অনুমোদন করুন।

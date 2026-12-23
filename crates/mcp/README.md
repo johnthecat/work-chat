@@ -407,7 +407,7 @@ Result: `UserDetails`.
 | --- | --- | --- |
 | `user_id` | string | Matrix ID |
 | `display_name` | string \| null | Name (in the room, when given), without the status |
-| `status` | string \| null | Status kept in the name |
+| `status` | string \| null | Status kept in the name, else the one set with their presence |
 | `avatar` | string \| null | Photo, `mxc://…` |
 | `presence` | `{ state, last_active_seconds_ago }` \| null | `state` is `online`, `away` or `offline`. Null when the server doesn't share presence |
 | `verified` | boolean \| null | The user verified them; null when their keys are unknown |

@@ -60,9 +60,9 @@
 - **Spaces and rooms:** create them, change their settings and roles, invite
   people, browse public rooms, and report messages or people to your server
   admins.
-- **Sign-in and devices:** password, SSO, or a QR code from a phone that's
-  already signed in. Verify devices by QR code or emoji, with key backup and
-  recovery.
+- **Sign-in and devices:** password, SSO, a QR code from a phone that's
+  already signed in, or approval on any other device. Verify devices by QR
+  code or emoji, with key backup and recovery.
 - **Notifications:** show the chat, sender and message, less of that, or
   just "New message". Mute chats, and add keywords that alert you like a
   mention.

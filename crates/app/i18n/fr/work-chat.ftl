@@ -580,6 +580,7 @@ restore-failed-sign-in-note = Se reconnecter repart de zéro sur cet ordinateur 
 login-sign-in = Se connecter
 login-browser = Se connecter avec le navigateur (SSO)
 login-qr = Se connecter avec un code QR
+login-elsewhere = Se connecter sur un autre appareil
 
 ## Signing in and linking a device with a QR code
 
@@ -588,6 +589,8 @@ qr-sign-in-title = Scannez avec un appareil connecté
 qr-sign-in-hint = Sur votre téléphone, ouvrez Element, allez dans Paramètres → Associer un nouvel appareil, et scannez ce code.
 qr-link-title = Associer un nouvel appareil
 qr-link-hint = Sur le nouvel appareil, choisissez « Se connecter avec un code QR » et scannez ce code. Il recevra vos messages et vos clés, et sera vérifié.
+qr-elsewhere-title = Approuvez sur un autre appareil
+qr-elsewhere-hint = Scannez ceci avec votre téléphone ou ouvrez l’adresse dans n’importe quel navigateur. N’approuvez que si la page affiche ce code.
 qr-preparing = Obtention d’un code…
 qr-check-code-prompt = L’autre appareil affiche un code à deux chiffres. Saisissez-le ici.
 qr-approve-on-other-device = Approuvez la connexion sur votre autre appareil.

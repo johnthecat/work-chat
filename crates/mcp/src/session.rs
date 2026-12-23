@@ -341,7 +341,7 @@ impl Backend for SessionBackend {
     }
 
     async fn get_user(&self, _: &Agent, input: UserInput) -> Result<UserDetails> {
-        use work_chat_core::people::Presence as Seen;
+        use work_chat_core::people::Seen;
         let session = self.session()?;
         let user_id = match parse_link(&input.user)? {
             Permalink::User(user_id) => user_id,
@@ -351,7 +351,9 @@ impl Backend for SessionBackend {
         let room = OptionFuture::from(input.room.as_ref().map(|link| joined(&session, link))).await.transpose()?;
         let details = session.user_details(&user_id, room.as_ref().map(|room| room.room_id())).await?;
         let (display_name, status) = split_name(details.name.as_deref());
-        let presence = session.presence(&user_id).await.map(|presence| match presence {
+        let shared = session.presence(&user_id).await;
+        let status = status.or(shared.message);
+        let presence = shared.seen.map(|seen| match seen {
             Seen::Online => Presence { state: PresenceState::Online, last_active_seconds_ago: None },
             Seen::Away => Presence { state: PresenceState::Away, last_active_seconds_ago: None },
             Seen::LastSeen(seconds) => {

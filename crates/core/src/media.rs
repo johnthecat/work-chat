@@ -89,22 +89,52 @@ pub enum MediaSize {
     Original,
 }
 
+/// How far a download into memory got, to look at while it runs. Clones
+/// share it.
+#[derive(Clone, Debug, Default)]
+pub struct Progress(matrix_sdk::SharedObservable<matrix_sdk::TransmissionProgress>);
+
+impl Progress {
+    /// The part received, 0 to 1; `None` before the first of it, or when
+    /// the server didn't say how much there is.
+    pub fn fraction(&self) -> Option<f32> {
+        let progress = self.0.get();
+        (progress.current > 0 && progress.total > 0)
+            .then(|| (progress.current as f64 / progress.total as f64).min(1.) as f32)
+    }
+}
+
 impl Session {
     /// Download (and decrypt) media into memory.
     pub async fn fetch_media(&self, media: &Media, size: MediaSize) -> Result<Vec<u8>> {
-        let bytes = self.fetch_rendition(media, size).await?;
+        self.fetch_media_with_progress(media, size, Progress::default()).await
+    }
+
+    /// [`Self::fetch_media`], telling `progress` how far the download got.
+    pub async fn fetch_media_with_progress(
+        &self,
+        media: &Media,
+        size: MediaSize,
+        progress: Progress,
+    ) -> Result<Vec<u8>> {
+        let bytes = self.fetch_rendition(media, size, progress).await?;
         if media.is_encrypted() && size != MediaSize::Original {
             return tokio::task::spawn_blocking(move || shrink(bytes, size)).await.context("scaling an image");
         }
         Ok(bytes)
     }
 
-    async fn fetch_rendition(&self, media: &Media, size: MediaSize) -> Result<Vec<u8>> {
+    async fn fetch_rendition(&self, media: &Media, size: MediaSize, progress: Progress) -> Result<Vec<u8>> {
         let format = media.thumbnail(size).map_or(MediaFormat::File, |(width, height, method)| {
             MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(method, width.into(), height.into()))
         });
         let request = MediaRequestParameters { source: media.source.clone(), format };
-        self.client().media().get_media_content(&request, true).await.context("downloading media")
+        self.client()
+            .media()
+            .get_media_content(&request, true)
+            .with_recv_progress_observable(progress.0)
+            .await
+            .context("downloading media")
     }
 
     /// Like [`Self::fetch_media`], but the download stops once it is over
@@ -198,7 +228,7 @@ impl Session {
     /// and deletes the file. Dropping the stream stops the download.
     pub async fn stream_media_for_player(&self, media: &Media) -> Result<MediaStream> {
         let request = MediaRequestParameters { source: media.source.clone(), format: MediaFormat::File };
-        if let Some(video) = self.client().media_store().lock().await?.get_media_content(&request).await? {
+        if let Some(video) = self.client().media().get_cached_media_content(&request).await? {
             return MediaStream::cached(video);
         }
         let dir = open_dir()?.join("player").join(folder_name(media.uri()));
@@ -1004,6 +1034,27 @@ fn folder_name(uri: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn a_download_tells_how_far_it_got() {
+        use matrix_sdk::{
+            media::{MediaFormat, MediaRequestParameters},
+            ruma::{events::room::MediaSource, owned_mxc_uri},
+            test_utils::mocks::MatrixMockServer,
+        };
+        let server = MatrixMockServer::new().await;
+        server.mock_authed_media_download().ok_bytes(vec![7; 50_000]).mount().await;
+        let client = server.client_builder().build().await;
+        let source = MediaSource::Plain(owned_mxc_uri!("mxc://localhost/photo"));
+        let request = MediaRequestParameters { source, format: MediaFormat::File };
+
+        let progress = super::Progress::default();
+        assert_eq!(progress.fraction(), None);
+        let media = client.media();
+        let download = media.get_media_content(&request, false).with_recv_progress_observable(progress.0.clone());
+        assert_eq!(download.await.unwrap().len(), 50_000);
+        assert_eq!(progress.fraction(), Some(1.));
+    }
+
     use super::{MediaKind, download_name, folder_name, numbered};
     use super::{clear_media_cache, media_cache_size, set_media_cache_limit};
 

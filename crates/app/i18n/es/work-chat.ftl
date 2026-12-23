@@ -580,6 +580,7 @@ restore-failed-sign-in-note = Volver a iniciar sesión empieza de cero en este o
 login-sign-in = Iniciar sesión
 login-browser = Iniciar sesión con el navegador (SSO)
 login-qr = Iniciar sesión con código QR
+login-elsewhere = Iniciar sesión en otro dispositivo
 
 ## Signing in and linking a device with a QR code
 
@@ -588,6 +589,8 @@ qr-sign-in-title = Escanea con un dispositivo con la sesión iniciada
 qr-sign-in-hint = En tu teléfono, abre Element, ve a Ajustes → Vincular nuevo dispositivo y escanea este código.
 qr-link-title = Vincular un dispositivo nuevo
 qr-link-hint = En el nuevo dispositivo, elige «Iniciar sesión con código QR» y escanea este código. Recibirá tus mensajes y claves, y quedará verificado.
+qr-elsewhere-title = Aprueba en otro dispositivo
+qr-elsewhere-hint = Escanea esto con el teléfono o abre la dirección en cualquier navegador. Aprueba solo si la página muestra este código.
 qr-preparing = Obteniendo un código…
 qr-check-code-prompt = El otro dispositivo muestra un código de dos dígitos. Escríbelo aquí.
 qr-approve-on-other-device = Aprueba el inicio de sesión en tu otro dispositivo.

@@ -15,7 +15,7 @@ use matrix_sdk::{
 use crate::{Feed, Session, media::Media};
 
 /// A person, as shown in lists and search results.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Person {
     pub user_id: OwnedUserId,
     pub name: Option<String>,
@@ -132,17 +132,19 @@ impl Session {
 
     /// The joined members of a room: moderators first, then by name.
     pub async fn room_members(&self, room_id: &RoomId) -> Result<Vec<Person>> {
-        let room = self.room(room_id)?;
-        let members = room.members(RoomMemberships::JOIN).await.context("loading members")?;
-        let mut people: Vec<Person> = members
-            .iter()
-            .map(|member| Person {
-                power_level: power_level(member.normalized_power_level()),
-                ..Person::from_member(member)
-            })
-            .collect();
-        people.sort_by_cached_key(|person| (-person.power_level.unwrap_or(0), person.display_name().to_lowercase()));
-        Ok(people)
+        members(&self.room(room_id)?).await
+    }
+
+    /// [`Self::room_members`], again each time they change: someone joins,
+    /// leaves, or gets another name, photo or role.
+    pub fn watch_members(&self, room_id: &RoomId) -> Feed<Result<Vec<Person>>> {
+        let room = self.room(room_id);
+        Feed::spawn(move |sender| async move {
+            match room {
+                Ok(room) => watch_members(&room, sender).await,
+                Err(error) => drop(sender.send(Err(error))),
+            }
+        })
     }
 
     /// Some people of a room, as the room knows them (from the local store,
@@ -241,6 +243,53 @@ impl Session {
         {
             tracing::debug!(%error, "could not send typing notice");
         }
+    }
+}
+
+async fn members(room: &matrix_sdk::Room) -> Result<Vec<Person>> {
+    let members = room.members(RoomMemberships::JOIN).await.context("loading members")?;
+    let mut people: Vec<Person> = members
+        .iter()
+        .map(|member| Person {
+            power_level: power_level(member.normalized_power_level()),
+            ..Person::from_member(member)
+        })
+        .collect();
+    people.sort_by_cached_key(|person| (-person.power_level.unwrap_or(0), person.display_name().to_lowercase()));
+    Ok(people)
+}
+
+/// How long changes to a room's members are gathered before its list is
+/// read again: many can come at once, and a big room's list takes a while.
+const MEMBERS_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Send a room's members, then again whenever they differ.
+async fn watch_members(room: &matrix_sdk::Room, sender: tokio::sync::mpsc::UnboundedSender<Result<Vec<Person>>>) {
+    use tokio::sync::broadcast::error::RecvError;
+    // From before the first read, so no change falls between the two.
+    let mut changes = room.room_member_updates_sender.subscribe();
+    let mut shown = None;
+    loop {
+        match members(room).await {
+            Ok(people) if shown.as_ref() == Some(&people) => {}
+            Ok(people) => {
+                shown = Some(people.clone());
+                if sender.send(Ok(people)).is_err() {
+                    return;
+                }
+            }
+            Err(error) => {
+                if sender.send(Err(error)).is_err() {
+                    return;
+                }
+            }
+        }
+        // One that was missed (too many at once) is a change too.
+        if matches!(changes.recv().await, Err(RecvError::Closed)) {
+            return;
+        }
+        tokio::time::sleep(MEMBERS_SETTLE).await;
+        changes = changes.resubscribe();
     }
 }
 
@@ -383,6 +432,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_member_list_follows_who_joins_and_leaves() {
+        use matrix_sdk::{ruma::room_id, test_utils::mocks::MatrixMockServer};
+        use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!room:localhost");
+        let f = EventFactory::new().room(room_id);
+        let (ann, bob) = (user_id!("@ann:localhost"), user_id!("@bob:localhost"));
+        let ann_is_in = f.member(ann).display_name("Ann");
+        server.mock_get_members().ok(vec![ann_is_in.into_raw()]).mount().await;
+        let room = server.sync_joined_room(&client, room_id).await;
+
+        let (sender, mut lists) = tokio::sync::mpsc::unbounded_channel();
+        let watching = tokio::spawn(async move { watch_members(&room, sender).await });
+        let mut names = async || {
+            let list = tokio::time::timeout(std::time::Duration::from_secs(10), lists.recv()).await;
+            let people = list.expect("no list in time").unwrap().unwrap();
+            people.iter().map(|person| person.display_name().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(names().await, ["Ann"]);
+
+        let joined = f.member(bob).display_name("Bob");
+        server.sync_room(&client, JoinedRoomBuilder::new(room_id).add_timeline_event(joined)).await;
+        assert_eq!(names().await, ["Ann", "Bob"]);
+
+        let left = f.member(ann).membership(MembershipState::Leave);
+        server.sync_room(&client, JoinedRoomBuilder::new(room_id).add_timeline_event(left)).await;
+        assert_eq!(names().await, ["Bob"]);
+        watching.abort();
+    }
+
+    #[test]
+    fn a_status_message_is_one_short_line() {
+        assert_eq!(status_message("  On\n\nleave\t today "), Some("On leave today".to_owned()));
+        assert_eq!(status_message(" \n "), None);
+        assert_eq!(status_message(&"é".repeat(1000)).unwrap().chars().count(), MAX_STATUS);
+    }
+
+    #[tokio::test]
     async fn people_typing_cannot_pass_as_each_other() {
         use matrix_sdk::{ruma::room_id, test_utils::mocks::MatrixMockServer};
         use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
@@ -418,27 +507,46 @@ mod tests {
     }
 }
 
-/// Whether someone is around, as far as the server shares it.
+/// What the server shares of someone's presence.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Presence {
+    /// `None` when the server doesn't share it (many turn it off, and then
+    /// report everyone as plainly offline).
+    pub seen: Option<Seen>,
+    /// What they wrote about themselves, on one line, if anything.
+    pub message: Option<String>,
+}
+
+/// Whether someone is around.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Presence {
+pub enum Seen {
     Online,
     Away,
     /// Last active this many seconds ago.
     LastSeen(u64),
 }
 
+/// The longest status message shown, in characters: its writer sets it.
+const MAX_STATUS: usize = 200;
+
+/// A status message on one line, cut to [`MAX_STATUS`]; none if blank.
+fn status_message(message: &str) -> Option<String> {
+    let line = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short = line.chars().take(MAX_STATUS).collect::<String>();
+    (!short.is_empty()).then_some(short)
+}
+
 impl Session {
-    /// Someone's presence; `None` when the server doesn't share it (many
-    /// turn it off, and then report everyone as plainly offline).
-    pub async fn presence(&self, user_id: &UserId) -> Option<Presence> {
-        use matrix_sdk::ruma::{api::client::presence::get_presence, presence::PresenceState};
-        let response = self.client().send(get_presence::v3::Request::new(user_id.to_owned())).await.ok()?;
-        match response.presence {
-            PresenceState::Online => return Some(Presence::Online),
-            _ if response.currently_active == Some(true) => return Some(Presence::Online),
-            PresenceState::Unavailable => return Some(Presence::Away),
-            _ => {}
-        }
-        response.last_active_ago.map(|ago| Presence::LastSeen(ago.as_secs()))
+    /// Someone's presence; empty when the server doesn't share it.
+    pub async fn presence(&self, user_id: &UserId) -> Presence {
+        use matrix_sdk::ruma::presence::PresenceState;
+        let Ok(response) = self.client().fetch_presence(user_id).await else { return Presence::default() };
+        let seen = match response.presence {
+            PresenceState::Online => Some(Seen::Online),
+            _ if response.currently_active == Some(true) => Some(Seen::Online),
+            PresenceState::Unavailable => Some(Seen::Away),
+            _ => response.last_active_ago.map(|ago| Seen::LastSeen(ago.as_secs())),
+        };
+        Presence { seen, message: response.status_msg.as_deref().and_then(status_message) }
     }
 }

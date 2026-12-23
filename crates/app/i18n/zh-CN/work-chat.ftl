@@ -564,6 +564,7 @@ restore-failed-sign-in-note = 重新登录会在这台电脑上从头开始：�
 login-sign-in = 登录
 login-browser = 通过浏览器登录（SSO）
 login-qr = 使用二维码登录
+login-elsewhere = 在其他设备上登录
 
 ## Signing in and linking a device with a QR code
 
@@ -572,6 +573,8 @@ qr-sign-in-title = 用已登录的设备扫描
 qr-sign-in-hint = 在手机上打开 Element，进入“设置”→“关联新设备”，然后扫描此二维码。
 qr-link-title = 关联新设备
 qr-link-hint = 在新设备上选择“使用二维码登录”，然后扫描此二维码。新设备将获得你的消息和密钥，并会被验证。
+qr-elsewhere-title = 在其他设备上批准
+qr-elsewhere-hint = 用手机扫描此码，或在任意浏览器中打开该网址。仅当页面显示此代码时才批准。
 qr-preparing = 正在获取二维码…
 qr-check-code-prompt = 另一台设备上会显示一个两位数的验证码，请在这里输入。
 qr-approve-on-other-device = 请在你的另一台设备上批准登录。

@@ -467,7 +467,11 @@ impl MediaViewer {
             MediaCache::global(cx).update(cx, |cache, cx| cache.image(&current.item.media, MediaSize::Original, cx));
         let image = match state {
             MediaState::Ready(image) => image,
-            MediaState::Loading => return ui::centered(Spinner::new()).into_any_element(),
+            MediaState::Loading(progress) => {
+                // The download doesn't tell when it gets further.
+                window.request_animation_frame();
+                return ui::centered(downloading(progress.fraction())).into_any_element();
+            }
             MediaState::Failed => {
                 return ui::centered(div().text_color(night().text_muted).child(t!("viewer-image-failed")))
                     .into_any_element();
@@ -706,6 +710,15 @@ fn band() -> gpui::Div {
 /// A spinner on a dark disc, to show on any picture.
 fn spinner_disc() -> gpui::Div {
     div().p_3().rounded_full().bg(theme::black().opacity(0.45)).child(Spinner::new())
+}
+
+/// A spinner, over how much has downloaded once that is known. The bar keeps
+/// its place until then, so the spinner doesn't jump.
+fn downloading(fraction: Option<f32>) -> gpui::Div {
+    let part = div().h_full().rounded_full().bg(theme::accent()).w(gpui::relative(fraction.unwrap_or_default()));
+    let track = div().w(px(160.)).h(px(4.)).rounded_full();
+    let track = track.when(fraction.is_some(), |this| this.bg(theme::white().opacity(0.25)).child(part));
+    v_flex().items_center().gap_4().child(Spinner::new()).child(track)
 }
 
 /// The seek bar's track: what has played, over what has downloaded (the

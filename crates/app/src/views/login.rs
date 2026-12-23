@@ -25,7 +25,7 @@ pub struct LoginView {
     notice: Option<SharedString>,
     /// Fires (or is dropped) to abandon a browser sign-in in progress.
     cancel_browser: Option<tokio::sync::oneshot::Sender<()>>,
-    /// Signing in with a QR code, while it runs.
+    /// Signing in with a QR code or on another device, while it runs.
     qr: Option<Entity<QrPanel<Session>>>,
     _task: Option<Task<()>>,
 }
@@ -63,12 +63,16 @@ impl LoginView {
         }
     }
 
-    fn login_qr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn login_with(&mut self, mode: QrMode, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy() || self.qr.is_some() {
             return;
         }
         let homeserver = self.homeserver(cx);
-        let panel = cx.new(|cx| QrPanel::new(QrMode::SignIn, move || qr_login::login(homeserver), window, cx));
+        let start = move || match mode {
+            QrMode::Elsewhere => qr_login::login_elsewhere(homeserver),
+            _ => qr_login::login(homeserver),
+        };
+        let panel = cx.new(|cx| QrPanel::new(mode, start, window, cx));
         cx.subscribe(&panel, |this, _, outcome: &QrOutcome<Session>, cx| {
             this.qr = None;
             match outcome {
@@ -178,7 +182,8 @@ impl Render for LoginView {
         let button = |id: &'static str, label: String| Button::new(id).label(label).disabled(busy);
         let password = cx.listener(|this, _, _, cx| this.login_password(cx));
         let browser = cx.listener(|this, _, _, cx| this.login_browser(cx));
-        let qr = cx.listener(|this, _, window, cx| this.login_qr(window, cx));
+        let qr = cx.listener(|this, _, window, cx| this.login_with(QrMode::SignIn, window, cx));
+        let elsewhere = cx.listener(|this, _, window, cx| this.login_with(QrMode::Elsewhere, window, cx));
         card(
             v_flex()
                 .gap_3()
@@ -191,6 +196,7 @@ impl Render for LoginView {
                 .child(button("login-password", t!("login-sign-in")).primary().loading(busy).on_click(password))
                 .child(button("login-browser", t!("login-browser")).outline().on_click(browser))
                 .child(button("login-qr", t!("login-qr")).outline().on_click(qr))
+                .child(button("login-elsewhere", t!("login-elsewhere")).outline().on_click(elsewhere))
                 .children(message.map(|(text, color)| div().text_body().text_color(color).child(text)))
                 .children(self.cancel_browser.is_some().then(|| {
                     ui::cancel_button("login-cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_browser(cx)))

@@ -580,6 +580,7 @@ restore-failed-sign-in-note = Signing in again starts over on this computer: his
 login-sign-in = Sign in
 login-browser = Sign in with browser (SSO)
 login-qr = Sign in with QR code
+login-elsewhere = Sign in on another device
 
 ## Signing in and linking a device with a QR code
 
@@ -588,6 +589,8 @@ qr-sign-in-title = Scan with a signed-in device
 qr-sign-in-hint = On your phone, open Element, go to Settings → Link new device, and scan this code.
 qr-link-title = Link a new device
 qr-link-hint = On the new device, choose “Sign in with QR code” and scan this code. It will get your messages and keys, and will be verified.
+qr-elsewhere-title = Approve on another device
+qr-elsewhere-hint = Scan this with your phone, or open the address in any browser. Approve only if the page shows this code.
 qr-preparing = Getting a code…
 qr-check-code-prompt = The other device shows a two-digit code. Type it here.
 qr-approve-on-other-device = Approve the sign-in on your other device.

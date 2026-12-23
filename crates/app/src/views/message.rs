@@ -2235,7 +2235,7 @@ fn media_box(
         MediaState::Ready(image) => {
             img(image).size_full().rounded(radius).object_fit(ObjectFit::Cover).into_any_element()
         }
-        MediaState::Loading => div().size_full().rounded(radius).bg(theme::hover()).into_any_element(),
+        MediaState::Loading(_) => div().size_full().rounded(radius).bg(theme::hover()).into_any_element(),
         MediaState::Failed => div()
             .size_full()
             .rounded(radius)
