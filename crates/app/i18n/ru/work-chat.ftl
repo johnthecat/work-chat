@@ -406,6 +406,7 @@ profile-role-in-chat = Роль в этом чате
 profile-identity = Личность
 profile-identity-unknown = Неизвестна (нет ключей перекрёстной подписи)
 profile-chat = Чат
+profile-chats-in-common = Общие чаты
 profile-send-message = Написать сообщение
 profile-room-id = ID чата
 profile-invite-people = Пригласить людей

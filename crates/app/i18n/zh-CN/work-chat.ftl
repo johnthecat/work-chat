@@ -391,6 +391,7 @@ profile-role-in-chat = 在此聊天中的角色
 profile-identity = 身份
 profile-identity-unknown = 未知（没有交叉签名密钥）
 profile-chat = 聊天
+profile-chats-in-common = 共同的聊天
 profile-send-message = 发消息
 profile-room-id = 房间 ID
 profile-invite-people = 邀请成员

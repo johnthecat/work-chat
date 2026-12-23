@@ -397,6 +397,7 @@ profile-role-in-chat = Função nesta conversa
 profile-identity = Identidade
 profile-identity-unknown = Desconhecida (sem chaves de assinatura cruzada)
 profile-chat = Conversa
+profile-chats-in-common = Conversas em comum
 profile-send-message = Enviar mensagem
 profile-room-id = ID da sala
 profile-invite-people = Convidar pessoas

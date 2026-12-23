@@ -147,6 +147,12 @@ impl Session {
         })
     }
 
+    /// The group chats this user and `user_id` are both in, by name; spaces
+    /// and direct chats left out.
+    pub async fn chats_in_common(&self, user_id: &UserId) -> Result<Vec<ChatInCommon>> {
+        chats_in_common(self.client(), user_id).await
+    }
+
     /// Some people of a room, as the room knows them (from the local store,
     /// no request), in the order given; someone it doesn't know has only an
     /// id.
@@ -244,6 +250,105 @@ impl Session {
             tracing::debug!(%error, "could not send typing notice");
         }
     }
+}
+
+/// A chat shared with someone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatInCommon {
+    pub id: OwnedRoomId,
+    pub name: String,
+    pub avatar: Option<Media>,
+}
+
+/// The most answers read of a server that gives the shared rooms in parts:
+/// one that never says it is done must not be asked forever.
+const MAX_BATCHES: usize = 20;
+
+/// How many rooms are asked about at once.
+const ROOMS_AT_ONCE: usize = 8;
+
+async fn chats_in_common(client: &Client, user_id: &UserId) -> Result<Vec<ChatInCommon>> {
+    use futures_util::StreamExt as _;
+    use matrix_sdk::ruma::api::{Metadata as _, client::membership::get_mutual_rooms::v1::Request};
+    // Only rooms known here: there is a name to show, and a chat to open.
+    let mut groups = Vec::new();
+    for room in client.joined_rooms() {
+        if !room.is_space() && !room.is_direct().await.unwrap_or(false) {
+            groups.push(room);
+        }
+    }
+    // Matrix 1.19. Other homeservers can't tell: then each room is looked at.
+    let server_tells =
+        client.supported_versions().await.is_ok_and(|versions| Request::PATH_BUILDER.is_supported(&versions));
+    if server_tells {
+        let shared = mutual_rooms(client, user_id).await?;
+        groups.retain(|room| shared.contains(room.room_id()));
+    } else {
+        groups = futures_util::stream::iter(groups)
+            .map(|room| async move { has_joined(&room, user_id).await.then_some(room) })
+            .buffer_unordered(ROOMS_AT_ONCE)
+            .filter_map(std::future::ready)
+            .collect()
+            .await;
+    }
+    let mut chats: Vec<ChatInCommon> = groups
+        .into_iter()
+        .map(|room| ChatInCommon {
+            id: room.room_id().to_owned(),
+            name: crate::rooms::display_name(&room),
+            avatar: room.avatar_url().map(Media::from_mxc),
+        })
+        .collect();
+    chats.sort_by_cached_key(|chat| (chat.name.to_lowercase(), chat.id.clone()));
+    Ok(chats)
+}
+
+/// Whether `user_id` is in the room: from the local store when it knows,
+/// else by asking the homeserver about this one person. Loading the whole
+/// member list instead would take long in big rooms.
+async fn has_joined(room: &matrix_sdk::Room, user_id: &UserId) -> bool {
+    use matrix_sdk::ruma::{api::client::state::get_state_event_for_key::v3::Request, events::StateEventType};
+    #[derive(serde::Deserialize)]
+    struct Member {
+        membership: MembershipState,
+    }
+    let known = room.get_member_no_sync(user_id).await.ok().flatten();
+    if known.is_some_and(|member| *member.membership() == MembershipState::Join) {
+        return true;
+    }
+    if room.are_members_synced() {
+        return false;
+    }
+    let request = Request::new(room.room_id().to_owned(), StateEventType::RoomMember, user_id.to_string());
+    let config = matrix_sdk::config::RequestConfig::short_retry();
+    match room.client().send(request).with_request_config(config).await {
+        Ok(response) => serde_json::from_str::<Member>(response.event_or_content.get())
+            .is_ok_and(|member| member.membership == MembershipState::Join),
+        // Not found is the usual answer: they never were in the room.
+        Err(error) => {
+            tracing::debug!(%error, "no membership in one room");
+            false
+        }
+    }
+}
+
+/// The ids of the rooms shared with `user_id`, as the homeserver tells.
+async fn mutual_rooms(client: &Client, user_id: &UserId) -> Result<HashSet<OwnedRoomId>> {
+    let mut ids = HashSet::new();
+    let mut from: Option<String> = None;
+    for _ in 0..MAX_BATCHES {
+        let batch = client
+            .get_mutual_rooms(user_id, from.as_deref())
+            .await
+            .context("asking the homeserver for the chats in common")?;
+        ids.extend(batch.joined);
+        // A token that stays the same would ask for the same part again.
+        if batch.next_batch.is_none() || batch.next_batch == from {
+            break;
+        }
+        from = batch.next_batch;
+    }
+    Ok(ids)
 }
 
 async fn members(room: &matrix_sdk::Room) -> Result<Vec<Person>> {
@@ -429,6 +534,72 @@ mod tests {
         assert_eq!(find_direct_chat(&client, &started, them).await.as_ref(), Some(&again));
         assert!(started.has(&again));
         server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn chats_in_common_are_the_known_chats_from_every_batch() {
+        use matrix_sdk::{
+            ruma::{owned_room_id, room_id},
+            test_utils::mocks::MatrixMockServer,
+        };
+        use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+        let them = user_id!("@them:localhost");
+        let server = MatrixMockServer::new().await;
+        server.mock_versions().with_feature("uk.half-shot.msc2666.query_mutual_rooms.stable", true).ok().mount().await;
+        let client = server.client_builder().no_server_versions().build().await;
+        let own = client.user_id().unwrap().to_owned();
+        for (room_id, name) in [(room_id!("!b:localhost"), "beta"), (room_id!("!a:localhost"), "Alpha")] {
+            let f = EventFactory::new().room(room_id).sender(&own);
+            let room = JoinedRoomBuilder::new(room_id).add_state_event(f.room_name(name));
+            server.sync_room(&client, room).await;
+        }
+        let endpoint = || server.mock_get_mutual_rooms().match_user_id(them);
+        endpoint().match_from("more").ok(3, vec![owned_room_id!("!a:localhost")], None).expect(1).mount().await;
+        let first = vec![owned_room_id!("!b:localhost"), owned_room_id!("!unknown:localhost")];
+        endpoint().ok(3, first, Some("more")).up_to_n_times(1).expect(1).mount().await;
+
+        let chats = chats_in_common(&client, them).await.unwrap();
+        assert_eq!(chats.iter().map(|chat| chat.name.as_str()).collect::<Vec<_>>(), ["Alpha", "beta"]);
+    }
+
+    #[tokio::test]
+    async fn chats_in_common_are_worked_out_when_the_server_cant_tell() {
+        use matrix_sdk::{ruma::RoomId, test_utils::mocks::MatrixMockServer};
+        use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+        use serde_json::json;
+        use wiremock::{Mock, ResponseTemplate, matchers::path_regex};
+
+        let them = user_id!("@them:localhost");
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let own = client.user_id().unwrap().to_owned();
+        for name in ["known", "asked", "left", "stranger", "loaded"] {
+            let room_id = RoomId::parse(format!("!{name}:localhost")).unwrap();
+            let f = EventFactory::new().room(&room_id).sender(&own);
+            let mut room = JoinedRoomBuilder::new(&room_id).add_state_event(f.room_name(name));
+            if name == "known" {
+                room = room.add_state_event(f.member(them));
+            }
+            server.sync_room(&client, room).await;
+        }
+        // Its whole member list is here, without them: nothing to ask.
+        client.get_room(<&RoomId>::try_from("!loaded:localhost").unwrap()).unwrap().mark_members_synced();
+        let answer = async |room: &str, status: u16, body: serde_json::Value, times: u64| {
+            Mock::given(path_regex(format!("/rooms/!{room}:localhost/state/m.room.member/@them:localhost$")))
+                .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                .expect(times)
+                .mount(server.server())
+                .await;
+        };
+        answer("asked", 200, json!({ "membership": "join" }), 1).await;
+        answer("left", 200, json!({ "membership": "leave" }), 1).await;
+        answer("stranger", 404, json!({ "errcode": "M_NOT_FOUND", "error": "no such event" }), 1).await;
+        answer("known", 500, json!({}), 0).await;
+        answer("loaded", 500, json!({}), 0).await;
+
+        let chats = chats_in_common(&client, them).await.unwrap();
+        assert_eq!(chats.iter().map(|chat| chat.name.as_str()).collect::<Vec<_>>(), ["asked", "known"]);
     }
 
     #[tokio::test]

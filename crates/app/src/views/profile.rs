@@ -7,14 +7,14 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{
-    Icon,
+    Icon, Sizable as _,
     button::{Button, ButtonVariants as _},
-    v_flex,
+    h_flex, v_flex,
 };
 use work_chat_core::{
     OwnedRoomId, OwnedUserId, Session,
     media::Media,
-    people::Person,
+    people::{ChatInCommon, Person},
     rooms::{RoomDetails, UserDetails},
 };
 
@@ -39,6 +39,8 @@ pub enum ProfileEvent {
     Verify(OwnedUserId),
     /// Open (or start) the direct chat with this person.
     Message(OwnedUserId),
+    /// Open this chat.
+    OpenChat(OwnedRoomId),
     /// Invite people to this room.
     Invite {
         room_id: OwnedRoomId,
@@ -83,6 +85,10 @@ pub struct ProfilePanel {
     /// The direct chat this person is the other side of. Such a chat is
     /// shown as the person: the room behind it is a technicality.
     direct_chat: Option<RoomDetails>,
+    /// What a person wrote as their status (with their presence).
+    status: Option<SharedString>,
+    /// The groups shared with the person.
+    chats: Vec<ChatInCommon>,
     /// A room's members, once loaded.
     members: Option<Vec<Person>>,
     /// The panel shows the room's members alone, all of them.
@@ -93,6 +99,10 @@ pub struct ProfilePanel {
     /// it: closing it goes back to the chat.
     fills: bool,
     _task: Task<()>,
+    /// Loads `status`, once a person is shown.
+    _status_task: Option<Task<()>>,
+    /// Loads `chats`, too.
+    _chats_task: Option<Task<()>>,
     _members_task: Option<Task<()>>,
 }
 
@@ -174,7 +184,9 @@ impl ProfilePanel {
         let panel = cx.entity().downgrade();
         let (current, own) = (user.power_level.unwrap_or(0), user.own_power_level);
         let (roles, name, user_id) = (user.roles.clone(), user.display_name().to_owned(), user.id.clone());
-        let button = Button::new("change-role").ghost().icon(Lucide::Shield).label(t!("profile-change-role"));
+        let button = Button::new("change-role").small().dropdown_caret(true);
+        let button = button.label(t!("profile-role-with-level", role = role(current), level = current));
+        let button = button.tooltip(t!("profile-change-role"));
         super::float::dropdown("change-role-menu", button, false, move |menu, _, _| {
             roles.iter().fold(menu, |menu, &level| {
                 let (panel, name, user_id) = (panel.clone(), name.clone(), user_id.clone());
@@ -292,12 +304,16 @@ impl ProfilePanel {
             ProfileTarget::Room(room_id) => {
                 let session = session.clone();
                 let room_id = room_id.clone();
-                let members = async move { session.room_members(&room_id).await };
-                Some(runtime::run(cx, members, |this, result, cx| {
-                    this.members = Some(result.unwrap_or_else(|error| {
-                        tracing::warn!("could not load members: {error:#}");
-                        Vec::new()
-                    }));
+                let members = move || session.watch_members(&room_id);
+                Some(runtime::follow(cx, members, |this, members, cx| {
+                    match members {
+                        Ok(members) => this.members = Some(members),
+                        Err(error) => {
+                            tracing::warn!("could not load members: {error:#}");
+                            // Those shown stay, if any.
+                            this.members.get_or_insert_default();
+                        }
+                    }
                     cx.notify();
                 }))
             }
@@ -329,6 +345,7 @@ impl ProfilePanel {
         let task = runtime::run(cx, load, |this, result, cx| {
             (this.loaded, this.direct_chat) =
                 result.unwrap_or_else(|error| (Loaded::Failed(format!("{error:#}").into()), None));
+            this.load_about(cx);
             cx.notify();
         });
         Self {
@@ -338,13 +355,52 @@ impl ProfilePanel {
             own_user,
             loaded: Loaded::Loading,
             direct_chat: None,
+            status: None,
+            chats: Vec::new(),
             members: None,
             show_all_members: false,
             members_scroll: UniformListScrollHandle::new(),
             fills: false,
             _task: task,
+            _status_task: None,
+            _chats_task: None,
             _members_task: members_task,
         }
+    }
+
+    /// What only the server knows of the person shown, after the rest: it
+    /// may take a while, or not be told at all.
+    fn load_about(&mut self, cx: &mut Context<Self>) {
+        let Loaded::User(user) = &self.loaded else { return };
+        if user.id == self.own_user {
+            return;
+        }
+        let (session, user_id) = (self.session.clone(), user.id.clone());
+        let status = async move { Ok(session.presence(&user_id).await.message) };
+        self._status_task = Some(runtime::run(cx, status, |this, status, cx| {
+            this.status = status.ok().flatten().map(Into::into);
+            cx.notify();
+        }));
+        let (session, user_id) = (self.session.clone(), user.id.clone());
+        let chats = async move { session.chats_in_common(&user_id).await };
+        self._chats_task = Some(runtime::run(cx, chats, |this, chats, cx| {
+            match chats {
+                Ok(chats) => this.chats = chats,
+                Err(error) => tracing::warn!("could not load the chats in common: {error:#}"),
+            }
+            cx.notify();
+        }));
+    }
+
+    fn chats_section(&self, cx: &mut Context<Self>) -> Div {
+        let rows = self.chats.iter().enumerate().map(|(ix, chat)| {
+            let event = ProfileEvent::OpenChat(chat.id.clone());
+            ListItem::in_group(("chat-in-common", ix))
+                .leading(avatar(chat.id.as_str(), &chat.name, chat.avatar.as_ref(), px(32.), cx))
+                .title(div().text_body().child(chat.name.clone()))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
+        });
+        v_flex().gap_2().child(ui::section_title(t!("profile-chats-in-common")).pt_2()).child(well(rows))
     }
 
     fn members_section(&self, room_id: &OwnedRoomId, cx: &mut Context<Self>) -> impl IntoElement {
@@ -422,7 +478,24 @@ impl ProfilePanel {
             Some(false) => t!("common-not-verified"),
             None => t!("profile-identity-unknown"),
         };
+        // Kept in the name, as most do here, or set as such.
+        let status = super::name::status(&name).map(|status| SharedString::from(status.to_owned()));
+        let status = status.or_else(|| self.status.clone());
         let (message, verify) = (ProfileEvent::Message(user.id.clone()), ProfileEvent::Verify(user.id.clone()));
+        let mut facts = vec![ui::value_row(t!("profile-matrix-id"), user.id.to_string())];
+        // Roles mean nothing between two people.
+        if let Some(level) = user.power_level.filter(|_| !direct) {
+            let label = t!("profile-role-in-chat");
+            facts.push(if user.roles.is_empty() {
+                ui::value_row(label, t!("profile-role-with-level", role = role(level), level = level))
+            } else {
+                ui::value_row(label, h_flex().justify_end().child(self.role_menu(user, cx))).items_center().py_1p5()
+            });
+        }
+        facts.push(ui::value_row(t!("profile-identity"), identity));
+        if let Some(room) = &self.direct_chat {
+            facts.push(ui::value_row(t!("profile-chat"), encryption(room.is_encrypted)));
+        }
         v_flex()
             .gap_4()
             .p_4()
@@ -433,21 +506,9 @@ impl ProfilePanel {
                     div().text_heading().child(super::name::short(&name)),
                 )
                 .py_4()
-                .children(super::name::status(&name).map(|status| ui::muted(status.to_owned()).text_body())),
+                .children(status.map(|status| ui::muted(status).text_body())),
             )
-            .child(ui::field(t!("profile-matrix-id"), user.id.to_string()))
-            // Roles mean nothing between two people.
-            .when_some(user.power_level.filter(|_| !direct), |this, level| {
-                this.child(ui::field(
-                    t!("profile-role-in-chat"),
-                    t!("profile-role-with-level", role = role(level), level = level),
-                ))
-            })
-            .when(!user.roles.is_empty() && !direct, |this| this.child(self.role_menu(user, cx)))
-            .child(ui::field(t!("profile-identity"), identity))
-            .children(
-                self.direct_chat.as_ref().map(|room| ui::field(t!("profile-chat"), encryption(room.is_encrypted))),
-            )
+            .child(well(facts))
             // Already in the chat with them.
             .when(user.id != self.own_user && !direct, |this| {
                 this.child(
@@ -459,6 +520,8 @@ impl ProfilePanel {
             })
             .when(user.id != self.own_user, |this| this.child(self.moderation(user, cx)))
             .children(self.error.clone().map(ui::error))
+            // Last, as in Telegram: it can be long, and it comes in late.
+            .when(!self.chats.is_empty(), |this| this.child(self.chats_section(cx)))
     }
 
     fn room_details(&self, room: &RoomDetails, cx: &mut Context<Self>) -> Div {
@@ -577,6 +640,12 @@ fn photo(id: &str, name: &str, media: Option<&Media>, cx: &mut Context<ProfilePa
             }
         }))
         .into_any_element()
+}
+
+/// Rows in a box as in the settings, sunk into the panel: on the panel's own
+/// colour it wouldn't show.
+fn well<E: ui::GroupRow>(rows: impl IntoIterator<Item = E>) -> Div {
+    ui::group(rows).bg(theme::chat_bg())
 }
 
 /// How a chat is protected, in words.

@@ -400,6 +400,7 @@ profile-role-in-chat = Role in this chat
 profile-identity = Identity
 profile-identity-unknown = Unknown (no cross-signing keys)
 profile-chat = Chat
+profile-chats-in-common = Chats in common
 profile-send-message = Send message
 profile-room-id = Room ID
 profile-invite-people = Invite people

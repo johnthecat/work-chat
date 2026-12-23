@@ -397,6 +397,7 @@ profile-role-in-chat = इस चैट में रोल
 profile-identity = पहचान
 profile-identity-unknown = अज्ञात (कोई क्रॉस-साइनिंग कुंजी नहीं)
 profile-chat = चैट
+profile-chats-in-common = साझा चैट
 profile-send-message = मैसेज भेजें
 profile-room-id = रूम ID
 profile-invite-people = लोगों को इनवाइट करें

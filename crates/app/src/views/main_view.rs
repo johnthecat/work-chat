@@ -968,6 +968,7 @@ impl MainView {
             ProfileEvent::Open(target) => this.open_profile(target.clone(), window, cx),
             ProfileEvent::Verify(user_id) => this.verify_user(user_id.clone(), cx),
             ProfileEvent::Message(user_id) => this.message_person(user_id.clone(), cx),
+            ProfileEvent::OpenChat(room_id) => this.open_room(room_id, cx),
             ProfileEvent::ChangePhoto(room_id) => {
                 super::change_photo(this.session.clone(), Some(room_id.clone()), cx, |this, _, notice, cx| {
                     this.show_notice(notice, cx)

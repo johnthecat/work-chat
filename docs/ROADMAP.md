@@ -46,7 +46,8 @@ Ground rules for everything here:
 - **Calls:** Element Call in its own window (pinned and hash-checked), call
   events in the timeline, ringing for incoming calls.
 - **Live location:** show others', share your own for a set time.
-- **Rooms and people:** roles, room settings, spaces, reporting, presence.
+- **Rooms and people:** roles, room settings, spaces, reporting, presence,
+  chats in common.
 - **Platforms:** Linux and Windows versions of every macOS-only part.
 - **Languages:** English, Chinese (Simplified), Hindi, Spanish, Arabic,
   French, Bengali, Portuguese (Brazil) and Russian, picked in Settings or

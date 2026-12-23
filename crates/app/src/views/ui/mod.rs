@@ -25,6 +25,6 @@ pub mod text;
 pub use bar::{banner, header_bar};
 pub use button::{buttons, cancel_button, close_button, icon_button};
 pub use decor::{badge, divider, icon_disc, pill, progress, quote};
-pub use list::{ListItem, chevron, group, radio};
+pub use list::{GroupRow, ListItem, chevron, group, radio, value_row};
 pub use state::{centered, cover, empty, spinner_row, waiting};
 pub use text::{caption, error, field, hero, icon_line, link, muted, note, section_title, titled};

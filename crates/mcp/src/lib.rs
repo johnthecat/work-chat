@@ -12,6 +12,10 @@
 //! Rooms, people and messages are named by Matrix links, the ones people
 //! share (`https://matrix.to/#/…`, `matrix:` URIs).
 
+// The SDK's futures nest deep: checking those that await them passes the
+// default limit of 128 (the app's crate has the same).
+#![recursion_limit = "256"]
+
 mod audit;
 mod cimd;
 #[cfg(all(test, feature = "demo"))]

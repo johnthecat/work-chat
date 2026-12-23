@@ -419,6 +419,7 @@ profile-role-in-chat = الدور في هذه الدردشة
 profile-identity = الهوية
 profile-identity-unknown = غير معروفة (لا توجد مفاتيح توقيع متبادل)
 profile-chat = دردشة
+profile-chats-in-common = الدردشات المشتركة
 profile-send-message = إرسال رسالة
 profile-room-id = معرّف الغرفة
 profile-invite-people = دعوة أشخاص

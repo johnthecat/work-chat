@@ -385,6 +385,7 @@ impl Homeserver {
                 "unstable_features": {
                     "org.matrix.simplified_msc3575": true,
                     "org.matrix.msc4143.stable": true,
+                    "uk.half-shot.msc2666.query_mutual_rooms.stable": true,
                 },
             })),
             ("POST", ["org.matrix.simplified_msc3575", "sync"]) => sync(&mut state, request, &body),
@@ -422,6 +423,12 @@ impl Homeserver {
                     presence["status_msg"] = json!("User interviews all week");
                 }
                 ok(presence)
+            }
+            ("GET", ["mutual_rooms"]) => {
+                let (_, user) = request.url.query_pairs().find(|(key, _)| key == "user_id")?;
+                let shared = |chat: &&Chat| chat.members.iter().any(|member| user_id(member) == user);
+                let rooms: Vec<&str> = state.chats.iter().filter(shared).map(|chat| chat.id.as_str()).collect();
+                ok(json!({ "count": rooms.len(), "joined": rooms }))
             }
             ("POST", ["user_directory", "search"]) => {
                 let term = body["search_term"].as_str().unwrap_or_default().to_lowercase();

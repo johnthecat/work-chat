@@ -3,13 +3,13 @@
 use gpui::{
     AbsoluteLength, AnyElement, App, ClickEvent, DefiniteLength, Div, ElementId, InteractiveElement, Interactivity,
     IntoElement, ParentElement, RenderOnce, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _, px, relative,
 };
 use gpui_component::{Icon, h_flex, v_flex};
 use gpui_kit_assets::IconName as Lucide;
 
 use super::text::muted;
-use crate::theme;
+use crate::theme::{self, TextScale as _};
 
 /// A row of a list: something before it (an avatar, an icon), its title,
 /// a muted line under the title, and whatever follows (children: a time, a
@@ -200,6 +200,14 @@ pub fn group<E: GroupRow>(rows: impl IntoIterator<Item = E>) -> Div {
         first = false;
     }
     group
+}
+
+/// A row of a [`group`] that tells one thing: what it is on the left, the
+/// value on the right. Either goes on to more lines when it is long; the
+/// value has at least half the row.
+pub fn value_row(label: impl IntoElement, value: impl IntoElement) -> Div {
+    let value = muted(value).text_body().flex_1().min_w(relative(0.5)).text_right();
+    h_flex().items_start().gap_4().px_4().py_2p5().child(div().min_w_0().text_body().child(label)).child(value)
 }
 
 /// A radio button's circle.

@@ -391,6 +391,7 @@ profile-role-in-chat = এই চ্যাটে ভূমিকা
 profile-identity = পরিচয়
 profile-identity-unknown = অজানা (ক্রস-সাইনিং কী নেই)
 profile-chat = চ্যাট
+profile-chats-in-common = যেসব চ্যাটে দুজনেই আছেন
 profile-send-message = মেসেজ পাঠান
 profile-room-id = রুম ID
 profile-invite-people = লোকজনকে আমন্ত্রণ জানান
