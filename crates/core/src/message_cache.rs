@@ -41,13 +41,18 @@ async fn clear_message_cache(client: &Client) -> Result<()> {
     if let Some(cache) = client.event_cache() {
         cache.clear_all_rooms().await?;
     }
+    client.search_index().clear().await?;
     match client.event_cache_store().lock().await? {
-        // Deleted rows only free pages; compacting gives the room back.
+        // Deleted rows only free pages; compacting gives the room back. It
+        // needs some free disk space itself, so on a full disk it can fail:
+        // the messages are gone all the same, and the next start gives back
+        // what it can.
         MappedCrossProcessLockState::Clean(store) | MappedCrossProcessLockState::Dirty(store) => {
-            store.optimize().await?;
+            if let Err(error) = store.optimize().await {
+                tracing::warn!("could not compact the message store: {error}");
+            }
         }
     }
-    client.search_index().clear().await?;
     Ok(())
 }
 
@@ -95,7 +100,7 @@ mod tests {
     }
 
     /// Whether the on-disk search index works here. On Windows it doesn't:
-    /// matrix-sdk-search 0.20 keeps each room's index in a folder named after
+    /// matrix-sdk-search 0.21 keeps each room's index in a folder named after
     /// the room ID, and the colon every room ID has is not allowed in a
     /// Windows folder name, so nothing is ever indexed (and search finds
     /// nothing). Remove this once the SDK names those folders safely.

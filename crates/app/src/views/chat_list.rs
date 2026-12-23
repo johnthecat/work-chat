@@ -859,7 +859,7 @@ impl ChatList {
             .filter(|room| room.is_direct && !room.is_invite && !room.is_knocked && room.direct_target.is_some())
             .map(Arc::as_ref)
             .collect();
-        chats.sort_by_key(|room| std::cmp::Reverse(room.last_message.as_ref().map_or(0, |m| m.timestamp)));
+        chats.sort_by_key(|room| std::cmp::Reverse(room.last_message.as_ref().and_then(|last| last.timestamp)));
         let mut seen = std::collections::HashSet::new();
         chats
             .into_iter()
@@ -1203,7 +1203,7 @@ fn chat_row(room: &RoomEntry, selected: bool, draft: Option<&str>, cx: &mut gpui
         _ if room.is_knocked => (None, t!("list-request-sent")),
         None => (None, String::new()),
     };
-    let time = room.last_message.as_ref().map(|last| format::list_time(last.timestamp));
+    let time = room.last_message.as_ref().and_then(|last| last.timestamp).map(format::list_time);
     let icon = |name, size: f32, color| Icon::new(name).flex_none().size(px(size)).text_color(color);
     // How far the user's own latest message got, before its time.
     let delivery = match &room.last_message {

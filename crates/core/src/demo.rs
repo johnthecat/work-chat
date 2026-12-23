@@ -382,7 +382,10 @@ impl Homeserver {
         let response = match (method, api) {
             ("GET", ["versions"]) => ok(json!({
                 "versions": ["v1.1", "v1.2", "v1.3", "v1.4", "v1.5", "v1.6", "v1.7", "v1.8", "v1.9", "v1.10", "v1.11", "v1.12"],
-                "unstable_features": { "org.matrix.simplified_msc3575": true },
+                "unstable_features": {
+                    "org.matrix.simplified_msc3575": true,
+                    "org.matrix.msc4143.stable": true,
+                },
             })),
             ("POST", ["org.matrix.simplified_msc3575", "sync"]) => sync(&mut state, request, &body),
             ("GET", ["account", "whoami"]) => ok(json!({ "user_id": user_id(ME), "device_id": "DEMODEVICE" })),
@@ -452,7 +455,7 @@ impl Homeserver {
             }
             // Calls can be asked for; there is no such server to join them on.
             ("GET", [.., "rtc", "transports"]) => ok(json!({
-                "rtc_transports": [{ "type": "livekit", "livekit_service_url": "https://calls.acme.example" }],
+                "transports": [{ "type": "livekit", "livekit_service_url": "https://calls.acme.example" }],
             })),
             ("GET", ["media", "config"]) => ok(json!({ "m.upload.size": 100_000_000 })),
             ("GET", ["media", "download" | "thumbnail", _, media, ..]) => {

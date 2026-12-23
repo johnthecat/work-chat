@@ -136,7 +136,7 @@ impl RecoveryDialog {
     }
 
     fn failed(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
-        // A reset has already deleted the old backup; trying again is safe.
+        // Trying again is safe, however far it got.
         self.stage = Stage::Intro;
         self.error = Some(format!("{error:#}").into());
         cx.notify();

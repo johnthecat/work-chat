@@ -14,7 +14,7 @@ workspace = true
 matrix-sdk.workspace = true
 matrix-sdk-ui.workspace = true
 # Only for crypto types matrix-sdk does not re-export (IdentityState).
-matrix-sdk-base = { version = "=0.20.1", default-features = false, features = ["e2e-encryption"] }
+matrix-sdk-base = { version = "=0.21.0", default-features = false, features = ["e2e-encryption"] }
 tokio.workspace = true
 futures-util.workspace = true
 eyeball-im.workspace = true
@@ -81,4 +81,4 @@ minisign = "=0.11.0"
 work-chat-update-tools = { path = "../update-tools" }
 matrix-sdk = { workspace = true, features = ["testing"] }
 wiremock = { version = "=0.6.5", default-features = false }
-matrix-sdk-test = "=0.20.1"
+matrix-sdk-test = "=0.21.0"

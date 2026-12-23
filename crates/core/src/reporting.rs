@@ -1,7 +1,7 @@
 //! Reporting messages and people to the homeserver's admins.
 
 use anyhow::{Context as _, Result};
-use matrix_sdk::ruma::{EventId, RoomId, UserId, api::client::reporting::report_user};
+use matrix_sdk::ruma::{EventId, RoomId, UserId};
 
 use crate::Session;
 
@@ -27,8 +27,7 @@ impl Session {
     /// Report a person.
     pub async fn report_user(&self, user_id: &UserId, reason: &str) -> Result<()> {
         crate::activity::act(format!("report person: {user_id}"), async move {
-            let request = report_user::v3::Request::new(user_id.to_owned(), reason.trim().to_owned());
-            self.client().send(request).await.context("reporting the person").map(drop)
+            self.client().report_user(user_id, reason.trim().to_owned()).await.context("reporting the person").map(drop)
         })
         .await
     }

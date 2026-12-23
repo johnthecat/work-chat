@@ -1,7 +1,10 @@
 //! Key backup and the recovery key: setting them up for an account that has
 //! none, and starting over when the recovery key is lost.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use anyhow::{Context as _, Result};
 use matrix_sdk::{
@@ -28,16 +31,17 @@ impl Session {
         .await
     }
 
-    /// Start over without the recovery key: delete the key backup and make
-    /// new cross-signing keys. Messages only the old backup could unlock stay
+    /// Start over without the recovery key: make new cross-signing keys and
+    /// delete the key backup. Messages only the old backup could unlock stay
     /// unreadable, and other people see that this account's identity changed.
     ///
-    /// This already deletes the backup; [`IdentityReset::finish`] completes it.
+    /// When the server wants the user to confirm, nothing has changed yet:
+    /// [`IdentityReset::finish`] does it all, the backup last.
     pub async fn reset_identity(&self) -> Result<IdentityReset> {
         crate::activity::act("reset identity".to_owned(), async move {
             let handle =
                 self.client().encryption().recovery().reset_identity().await.context("resetting the identity")?;
-            Ok(IdentityReset { handle: handle.map(Arc::new), client: self.client().clone() })
+            Ok(IdentityReset { handle: handle.map(Arc::new), cancelled: Arc::default(), client: self.client().clone() })
         })
         .await
     }
@@ -47,6 +51,7 @@ impl Session {
 #[derive(Clone)]
 pub struct IdentityReset {
     handle: Option<Arc<IdentityResetHandle>>,
+    cancelled: Arc<AtomicBool>,
     client: Client,
 }
 
@@ -90,16 +95,58 @@ impl IdentityReset {
                     }
                     _ => anyhow::Error::from(error).context("confirming the reset"),
                 })?;
+                // A cancelled reset ends without an error, having changed
+                // nothing. Setting up recovery now would replace a recovery
+                // key that still works with one nobody gets to see.
+                anyhow::ensure!(!self.cancelled.load(Ordering::SeqCst), "the reset was cancelled");
             }
             self.client.encryption().recovery().enable().await.context("setting up the new recovery key")
         })
         .await
     }
 
-    /// Stop waiting for approval. The old backup is already gone.
+    /// Stop waiting for approval. The identity, the backup and the recovery
+    /// key stay as they were.
     pub async fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
         if let Some(handle) = &self.handle {
             handle.cancel().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
+    use wiremock::{Mock, ResponseTemplate, matchers::path_regex};
+
+    use super::*;
+
+    /// A cancelled reset leaves the old recovery key working, so nothing may
+    /// be set up in its place.
+    #[tokio::test]
+    async fn a_cancelled_reset_changes_nothing() {
+        let server = MatrixMockServer::new().await;
+        server.mock_upload_keys().ok().mount().await;
+        server.mock_query_keys().ok().mount().await;
+        let client = server.client_builder().build().await;
+        Mock::given(path_regex("/keys/device_signing/upload$"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+                "flows": [{ "stages": ["m.login.password"] }], "params": {}, "session": "reset",
+            })))
+            .mount(server.server())
+            .await;
+        let handle = client.encryption().recovery().reset_identity().await.unwrap().expect("no confirmation asked");
+        let reset = IdentityReset { handle: Some(Arc::new(handle)), cancelled: Arc::default(), client: client.clone() };
+        assert_eq!(reset.approval(), ResetApproval::Password);
+        let before = server.server().received_requests().await.unwrap().len();
+
+        reset.cancel().await;
+        let error = reset.finish(Some("password".to_owned())).await.unwrap_err();
+
+        assert_eq!(error.to_string(), "the reset was cancelled");
+        let after = server.server().received_requests().await.unwrap();
+        let writes: Vec<_> = after[before..].iter().filter(|r| r.method.as_str() != "GET").map(|r| &r.url).collect();
+        assert!(writes.is_empty(), "{writes:?}");
     }
 }

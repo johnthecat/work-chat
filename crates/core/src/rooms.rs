@@ -64,8 +64,9 @@ pub struct RoomEntry {
 pub struct LastMessage {
     pub from: Sender,
     pub text: Summary,
-    /// Milliseconds since the Unix epoch.
-    pub timestamp: u64,
+    /// Milliseconds since the Unix epoch; `None` for an invitation, which
+    /// comes without a time.
+    pub timestamp: Option<u64>,
 }
 
 /// Whose a chat's latest message is.
@@ -459,10 +460,11 @@ async fn convert_diff(
 /// epoch), as far as the app knows.
 pub async fn last_activity(room: &Room) -> Option<u64> {
     match room.latest_event().await {
-        LatestEventValue::Remote { timestamp, .. }
-        | LatestEventValue::Local { timestamp, .. }
-        | LatestEventValue::RemoteInvite { timestamp, .. } => Some(timestamp.0.into()),
-        LatestEventValue::None => None,
+        LatestEventValue::Remote { timestamp, .. } | LatestEventValue::Local { timestamp, .. } => {
+            Some(timestamp.0.into())
+        }
+        // The server doesn't say when an invitation was sent.
+        LatestEventValue::RemoteInvite { .. } | LatestEventValue::None => None,
     }
 }
 
@@ -477,7 +479,7 @@ async fn room_entry(room: &Room) -> RoomEntry {
                 _ if is_own => Sender::Own(own_delivery(room).await),
                 _ => Sender::Other(name),
             };
-            Some(LastMessage { from, text, timestamp: timestamp.0.into() })
+            Some(LastMessage { from, text, timestamp: Some(timestamp.0.into()) })
         }
         LatestEventValue::Local { timestamp, content, state, .. } => {
             let delivery = match state {
@@ -488,11 +490,11 @@ async fn room_entry(room: &Room) -> RoomEntry {
             Some(LastMessage {
                 from: Sender::Own(delivery),
                 text: content_summary(&content, Person::You, Some(room.own_user_id())),
-                timestamp: timestamp.0.into(),
+                timestamp: Some(timestamp.0.into()),
             })
         }
-        LatestEventValue::RemoteInvite { timestamp, .. } => {
-            Some(LastMessage { from: Sender::Event, text: Summary::Invitation, timestamp: timestamp.0.into() })
+        LatestEventValue::RemoteInvite { .. } => {
+            Some(LastMessage { from: Sender::Event, text: Summary::Invitation, timestamp: None })
         }
         LatestEventValue::None => None,
     };

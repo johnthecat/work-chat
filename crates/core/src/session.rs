@@ -224,11 +224,17 @@ const STORE_CONNECTIONS: usize = 4;
 /// caches at 16 MB, where the defaults allowed close to 500 MB.
 const STORE_PAGE_CACHE: u32 = 1_000_000;
 
-fn store_config(store_path: &Path, passphrase: &str) -> SqliteStoreConfig {
+/// `alone`: no other process has the store open ([`crate::store::instance_locked`]).
+fn store_config(store_path: &Path, passphrase: &str, alone: bool) -> SqliteStoreConfig {
     SqliteStoreConfig::new(store_path)
         .passphrase(Some(passphrase))
         .pool_max_size(STORE_CONNECTIONS)
         .cache_size(STORE_PAGE_CACHE)
+        // Gives the room of deleted messages and media back to the disk.
+        // Stores made before the SDK did this are rewritten once, as they
+        // open. That puts a new file in the old one's place, which must not
+        // happen under another process using it.
+        .convert_to_incremental_auto_vacuum(alone)
 }
 
 /// The SDK's locks between processes sharing a store. With the instance lock
@@ -259,11 +265,12 @@ pub(crate) fn client_builder(store_path: &Path, passphrase: &str) -> ClientBuild
     } else {
         (CollectStrategy::AllDevices, TrustRequirement::Untrusted)
     };
+    let alone = crate::store::instance_locked();
     Client::builder()
         .with_room_key_recipient_strategy(recipients)
         .with_decryption_settings(DecryptionSettings { sender_device_trust_requirement: sender_trust })
-        .sqlite_store_with_config_and_cache_path(store_config(store_path, passphrase), None::<&Path>)
-        .cross_process_store_config(cross_process_config(crate::store::instance_locked()))
+        .sqlite_store_with_config_and_cache_path(store_config(store_path, passphrase, alone), None::<&Path>)
+        .cross_process_store_config(cross_process_config(alone))
         // Message search: the index is encrypted with a key derived from the
         // store passphrase, and lives in the store folder so sign-out wipes it.
         .search_index_store(SearchIndexStoreKind::EncryptedDirectory(
