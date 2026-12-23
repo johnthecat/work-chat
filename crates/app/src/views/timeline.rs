@@ -711,7 +711,7 @@ impl TimelineView {
     /// The day of the row on top: its message's, or the date line's it is.
     /// Past the last row (the list is about to snap to its end), the newest.
     fn top_day(&self, cx: &App) -> Option<u64> {
-        let top = self.scroller.read(cx).logical_scroll_top().item_ix;
+        let top = self.scroller.read(cx).top_row();
         let day = |item: &TimelineEntry| match item {
             TimelineEntry::DateDivider { timestamp } => Some(*timestamp),
             TimelineEntry::Event(event) => Some(event.timestamp),

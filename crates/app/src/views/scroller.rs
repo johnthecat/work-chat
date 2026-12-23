@@ -48,14 +48,24 @@ pub struct ScrollerState {
     /// Rows came in: observers hear again once they're laid out, as what
     /// depends on their heights ([`Self::needs_more_above`]) changes then.
     unsettled: Rc<Cell<bool>>,
+    /// The first row drawn in the last frame.
+    first_drawn: Rc<Cell<Option<usize>>>,
+}
+
+/// The row at the top of the view: the one scrolled to, or at the end,
+/// which the list keeps no row for, the first it drew.
+fn top_row(list: &ListState, first_drawn: &Cell<Option<usize>>) -> usize {
+    let (asked, count) = (list.logical_scroll_top().item_ix, list.item_count());
+    if asked < count { asked } else { first_drawn.get().unwrap_or_default().min(count.saturating_sub(1)) }
 }
 
 impl gpui::EventEmitter<Scrolled> for ScrollerState {}
 
 impl ScrollerState {
-    /// A list of `item_count` rows that follows its newest one.
+    /// A list of `item_count` rows that follows its newest one. Rows too few
+    /// to fill the view stand at its foot.
     pub fn new(item_count: usize, cx: &mut Context<Self>) -> Self {
-        let list = ListState::new(item_count, ListAlignment::Top, OVERDRAW);
+        let list = ListState::new(item_count, ListAlignment::Bottom, OVERDRAW);
         list.set_follow_mode(FollowMode::Tail);
         let state = cx.weak_entity();
         // Notified after the list lets go of its state, which it holds
@@ -66,7 +76,7 @@ impl ScrollerState {
                 state.update(cx, Self::scrolled).ok();
             });
         });
-        Self { list, fling: Rc::default(), unsettled: Rc::default() }
+        Self { list, fling: Rc::default(), unsettled: Rc::default(), first_drawn: Rc::default() }
     }
 
     fn scrolled(&mut self, cx: &mut Context<Self>) {
@@ -81,11 +91,16 @@ impl ScrollerState {
             && !self.list.is_scrolled_to_end().unwrap_or(false)
     }
 
-    /// The row at the top of the view, and how far into it the list is
-    /// scrolled. Right after [`Self::scroll_to_end`] its row is the row count
-    /// until the list next lays out.
+    /// Where the list is scrolled to: the row at the top of the view, and how
+    /// far into it. At the end its row is the row count: see
+    /// [`Self::top_row`].
     pub fn logical_scroll_top(&self) -> ListOffset {
         self.list.logical_scroll_top()
+    }
+
+    /// The row at the top of the view, at the end too.
+    pub fn top_row(&self) -> usize {
+        top_row(&self.list, &self.first_drawn)
     }
 
     /// Whether less than the view's height of rows is above it, by the rows'
@@ -240,18 +255,19 @@ type RenderRow = Box<dyn FnMut(usize, &mut Window, &mut App) -> AnyElement>;
 /// Tells the state's observers once the rows that came in are laid out, and
 /// when layout moved the top row off `asked_top`, the one it had before
 /// (a jump near the end is clamped to it, the followed end snaps to its
-/// newest row), so what they show of [`ScrollerState::logical_scroll_top`]
-/// is never left behind. It comes after the list, so the list has laid out
+/// newest row), so what they show of [`ScrollerState::top_row`] is never
+/// left behind. It comes after the list, so the list has laid out
 /// by its turn.
 fn settled(
     state: WeakEntity<ScrollerState>,
     list: ListState,
     asked_top: usize,
     unsettled: Rc<Cell<bool>>,
+    first_drawn: Rc<Cell<Option<usize>>>,
 ) -> impl IntoElement {
     canvas(
         move |_, window, cx| {
-            let moved = list.logical_scroll_top().item_ix != asked_top;
+            let moved = top_row(&list, &first_drawn) != asked_top;
             if unsettled.replace(false) | moved {
                 window.defer(cx, move |_, cx| {
                     state.update(cx, |_, cx| cx.notify()).ok();
@@ -296,11 +312,14 @@ impl Styled for Scroller {
 
 impl RenderOnce for Scroller {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (list_state, fling, unsettled) = {
+        let (list_state, fling, unsettled, first_drawn) = {
             let state = self.state.read(cx);
-            (state.list.clone(), state.fling.clone(), state.unsettled.clone())
+            (state.list.clone(), state.fling.clone(), state.unsettled.clone(), state.first_drawn.clone())
         };
-        let asked_top = list_state.logical_scroll_top().item_ix;
+        let asked_top = top_row(&list_state, &first_drawn);
+        // The rows in view are placed from the top down.
+        first_drawn.set(None);
+        let first = first_drawn.clone();
         let mut renderer = self.renderer;
         // The padding at the ends goes on the first and the last rows: a
         // list measures how far it scrolls by its rows alone.
@@ -312,6 +331,10 @@ impl RenderOnce for Scroller {
                 .when(index == 0, |this| this.pt_2())
                 .when(index + 1 == item_count, |this| this.pb_2())
                 .child(renderer(index, window, cx))
+                .on_children_prepainted({
+                    let first = first.clone();
+                    move |_, _, _| first.set(first.get().or(Some(index)))
+                })
                 .into_any_element()
         })
         .size_full()
@@ -335,7 +358,7 @@ impl RenderOnce for Scroller {
                 }),
             )
             .vertical_scrollbar(&list_state)
-            .child(settled(self.state.downgrade(), list_state.clone(), asked_top, unsettled));
+            .child(settled(self.state.downgrade(), list_state.clone(), asked_top, unsettled, first_drawn));
 
         div().id(self.id).relative().size_full().min_h_0().overflow_hidden().child(viewport).refine_style(&self.style)
     }
@@ -352,7 +375,10 @@ mod tests {
 
     impl Render for Rows {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            Scroller::new("rows", self.0.clone(), |_, _, _| div().h(px(40.))).size_full()
+            Scroller::new("rows", self.0.clone(), |ix, _, _| {
+                div().h(px(40.)).debug_selector(move || format!("row-{ix}"))
+            })
+            .size_full()
         }
     }
 
@@ -387,15 +413,57 @@ mod tests {
         let seen = Rc::new(Cell::new(None));
         cx.update(|_, cx| {
             let seen = seen.clone();
-            cx.observe(&state, move |state, cx| seen.set(Some(state.read(cx).logical_scroll_top().item_ix))).detach();
+            cx.observe(&state, move |state, cx| seen.set(Some(state.read(cx).top_row()))).detach();
         });
 
         state.update(cx, |state, cx| state.scroll_to_item(49, cx));
         cx.run_until_parked();
 
-        let top = state.read_with(cx, |state, _| state.logical_scroll_top().item_ix);
+        let top = state.read_with(cx, |state, _| state.top_row());
         assert!(top < 49, "clamped to the end");
         assert_eq!(seen.get(), Some(top));
+    }
+
+    /// Too few rows to fill the view stand at its foot, by the composer; one
+    /// that comes in pushes them up.
+    #[gpui::test]
+    fn a_short_chat_stands_at_the_bottom(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let state = cx.new(|cx| ScrollerState::new(2, cx));
+        let (_, cx) = cx.add_window_view(|_, _| Rows(state.clone()));
+        cx.run_until_parked();
+        let view = state.read_with(cx, |state, _| state.list.viewport_bounds());
+        // The last row ends at the foot, less the padding there.
+        let foot = view.bottom() - px(8.);
+        assert_eq!(cx.debug_bounds("row-1").unwrap().bottom(), foot);
+        assert_eq!(cx.debug_bounds("row-0").unwrap().bottom(), foot - px(40.));
+        state.read_with(cx, |state, _| assert!(!state.is_scrolled_up() && state.top_row() == 0));
+
+        state.update(cx, |state, cx| state.splice(2..2, 1, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("row-2").unwrap().bottom(), foot);
+        assert_eq!(cx.debug_bounds("row-0").unwrap().bottom(), foot - px(80.));
+    }
+
+    /// At the end of a long chat, the row on top is the first one in view,
+    /// for the date over it.
+    #[gpui::test]
+    fn the_end_knows_its_top_row(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let state = cx.new(|cx| ScrollerState::new(50, cx));
+        let (_, cx) = cx.add_window_view(|_, _| Rows(state.clone()));
+        cx.run_until_parked();
+        let view = state.read_with(cx, |state, _| state.list.viewport_bounds().size.height);
+        let in_view = ((view - px(8.)) / px(40.)).ceil() as usize;
+        assert_eq!(state.read_with(cx, |state, _| state.top_row()), 50 - in_view);
+
+        // Scrolled up and back down again: the same.
+        state.update(cx, |state, cx| state.scroll_to_item(10, cx));
+        cx.run_until_parked();
+        assert_eq!(state.read_with(cx, |state, _| (state.top_row(), state.is_scrolled_up())), (10, true));
+        state.update(cx, |state, cx| state.scroll_to_end(cx));
+        cx.run_until_parked();
+        assert_eq!(state.read_with(cx, |state, _| (state.top_row(), state.is_scrolled_up())), (50 - in_view, false));
     }
 
     /// A fling's momentum stops at the end it ran into; the next gesture,
